@@ -46,12 +46,47 @@ pub(super) fn run_build_in_flow(
         accept_downloads,
         embedded,
     )?;
+    if options.strict
+        && let Some(error) = wrong_output_error(&outcome.report)
+    {
+        // The error carries the findings; a JSON caller gets one document.
+        if !presentation.json {
+            present_build_report(
+                &outcome.entry,
+                &outcome.report,
+                &outcome.progress,
+                presentation,
+            )?;
+        }
+        return Err(error);
+    }
     present_build_report(
         &outcome.entry,
         &outcome.report,
         &outcome.progress,
         presentation,
     )
+}
+
+/// The `--strict` failure for a build whose PDF is not what the document
+/// asks for. The PDF is still published: the caller decides what it is worth.
+fn wrong_output_error(report: &build::BuildReport) -> Option<TexeError> {
+    let found = report
+        .warnings
+        .iter()
+        .filter(|warning| build::fidelity::is_fidelity_kind(&warning.kind))
+        .map(|warning| format!("{}: {}", warning.kind, warning.message))
+        .collect::<Vec<_>>();
+    (!found.is_empty()).then(|| TexeError::Stage {
+        message: format!(
+            "{} was built, but it is not what the document asks for\n  {}",
+            report.artifact.display(),
+            found.join("\n  ")
+        ),
+        action: "build without `--frozen` and `--offline` so texe can add what is missing to \
+                 texe.lock, or drop `--strict` to accept the PDF"
+            .to_string(),
+    })
 }
 
 pub(super) fn execute_build(
@@ -168,14 +203,25 @@ pub(super) fn present_build_report(
     if presentation.quiet {
         return Ok(());
     }
+    // What makes the PDF wrong is never folded into "3 more warnings".
+    let (wrong_output, warnings): (Vec<_>, Vec<_>) = report
+        .warnings
+        .iter()
+        .partition(|warning| build::fidelity::is_fidelity_kind(&warning.kind));
     if progress.is_live() {
-        for warning in report.warnings.iter().take(3) {
+        for warning in &wrong_output {
+            ux::prompt(cliclack::log::error(format!(
+                "The PDF is not what the document asks for. {}",
+                warning.message
+            )))?;
+        }
+        for warning in warnings.iter().take(3) {
             ux::prompt(cliclack::log::warning(&warning.message))?;
         }
-        if report.warning_count > 3 {
+        if warnings.len() > 3 {
             ux::prompt(cliclack::log::warning(format!(
                 "{} more; use texe build --verbose to see all",
-                human_count(report.warning_count - 3, "warning", "warnings")
+                human_count(warnings.len() - 3, "warning", "warnings")
             )))?;
         }
         return Ok(());
@@ -186,6 +232,9 @@ pub(super) fn present_build_report(
             "{} is up to date; no project files changed",
             report.artifact.display()
         );
+        for warning in &wrong_output {
+            println!("WRONG OUTPUT: {}", warning.message);
+        }
     } else {
         println!(
             "built {} in {}",
@@ -211,16 +260,19 @@ pub(super) fn present_build_report(
                 "s"
             },
         );
+        for warning in &wrong_output {
+            println!("WRONG OUTPUT: {}", warning.message);
+        }
         if report.warning_count == 0 {
             println!("no warnings");
         } else {
-            for warning in report.warnings.iter().take(3) {
+            for warning in warnings.iter().take(3) {
                 println!("warning: {}", warning.message);
             }
-            if report.warning_count > 3 {
+            if warnings.len() > 3 {
                 println!(
                     "{} more; run `texe build --verbose` to show all",
-                    human_count(report.warning_count - 3, "warning", "warnings")
+                    human_count(warnings.len() - 3, "warning", "warnings")
                 );
             } else {
                 println!(
@@ -231,7 +283,7 @@ pub(super) fn present_build_report(
         }
         if presentation.verbose {
             println!("package environment: {}", report.environment_fingerprint);
-            for warning in report.warnings.iter().skip(3) {
+            for warning in warnings.iter().skip(3) {
                 println!("warning: {}", warning.message);
             }
         }

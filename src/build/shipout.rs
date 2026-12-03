@@ -147,7 +147,7 @@ impl BuildContext<'_> {
                 || self.compile_once(&trace_path),
             )?;
             state.engine_passes += reported_passes(&run.stdout);
-            match self.reconcile_run(&run, &trace_path, frozen)? {
+            match self.reconcile_run(state, &run, &trace_path, frozen)? {
                 Convergence::Changed => {
                     state.convergence_rounds += 1;
                     self.refresh_environment(state)?;

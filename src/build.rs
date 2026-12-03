@@ -1,7 +1,9 @@
 mod bibliography;
+pub(crate) mod fidelity;
 mod format;
 pub(crate) mod generated;
 mod index;
+mod languages;
 pub(crate) mod process;
 pub(crate) mod shared_tree;
 pub(crate) mod shipout;
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::TexeError;
 use crate::config::ProjectManifest;
@@ -22,11 +24,13 @@ use crate::guard::BuildGuard;
 use crate::lockfile::{project_lock_bytes, restore_package_lock};
 use crate::package::{
     Convergence, EnsureLockRequest, PackageEnvironment, PqtyClient, ReconcileRequest,
+    Reconciliation, Requirements,
 };
 use crate::progress::{PhaseKind, Progress};
 use crate::state;
 use crate::toolchain::ResolvedToolchain;
 use bibliography::BibliographyState;
+use fidelity::RegistryMisses;
 use format::ManagedFormat;
 use index::IndexState;
 
@@ -70,6 +74,9 @@ pub struct BuildOptions {
     pub force: bool,
     /// Forbid network access and require every runtime/package cache entry.
     pub offline: bool,
+    /// Fail when the PDF cannot be what the document asks for (missing
+    /// hyphenation patterns or font definitions) instead of warning.
+    pub strict: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -90,7 +97,7 @@ pub struct BuildReport {
     pub warnings: Vec<BuildWarning>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildWarning {
     pub kind: String,
     pub message: String,
@@ -112,6 +119,7 @@ struct BuildContext<'a> {
     environment_path: PathBuf,
     state_path: PathBuf,
     auxiliary_cache_path: PathBuf,
+    registry_misses_path: PathBuf,
     timestamp: BuildTimestamp,
     progress: Progress,
 }
@@ -125,6 +133,19 @@ struct BuildState {
     bibliography: BibliographyState,
     index: IndexState,
     auxiliary_cache_key: String,
+    /// Font definition questions in the trace of the last engine run.
+    probes: Vec<trace::Probe>,
+    languages: LanguageState,
+}
+
+#[derive(Debug, Default)]
+struct LanguageState {
+    /// What the registry snapshot is known not to have.
+    registry_misses: RegistryMisses,
+    /// The languages the document selects, as far as this build has seen.
+    requests: BTreeSet<languages::LanguageRequest>,
+    /// Hyphenation names this build already added to the lock.
+    required: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -305,6 +326,9 @@ pub fn build_project(
     if cacheable
         && !options.force
         && let Some(mut report) = context.current_build()
+        // A PDF with a substituted language or font is only up to date for
+        // a build that cannot repair it; any other build locks what it lacks.
+        && (report.warnings.is_empty() || frozen_packages || options.offline)
     {
         if let Some(environment) = &portable {
             report.environment_fingerprint = environment["id"].as_str().unwrap().into();
@@ -358,11 +382,13 @@ pub fn build_project(
         }
         context.frozen_build(&mut state, frozen_packages)?
     };
-    let warnings = collect_warnings(
-        &context
-            .output_dir
-            .join(format!("{}.log", job_stem(&manifest.project.entry)?)),
-    );
+    let log_path = context
+        .output_dir
+        .join(format!("{}.log", job_stem(&manifest.project.entry)?));
+    // What makes the PDF differ from the document leads the list.
+    let wrong_output = context.wrong_output_warnings(&state, &log_path);
+    let mut warnings = wrong_output.clone();
+    warnings.extend(collect_warnings(&log_path));
     let project_lock = project_lock_bytes(
         project_root,
         &context.lock,
@@ -412,6 +438,7 @@ pub fn build_project(
         &published,
         &state.environment.fingerprint,
         rendered_sources.as_deref(),
+        &wrong_output,
     ) {
         eprintln!("texe: warning: could not save build cache: {error}");
     }
@@ -475,6 +502,7 @@ mod engine;
 mod environment;
 mod errors;
 mod filesystem;
+mod processor_errors;
 mod warnings;
 
 use artifact::{BuildTimestamp, PublishedBuild, publish_artifact, resolve_build_timestamp};
@@ -531,6 +559,7 @@ impl<'a> BuildContext<'a> {
             environment_path: build_root.join("pqty.env.json"),
             state_path: build_root.join(state::STATE_NAME),
             auxiliary_cache_path: build_root.join(auxiliary::CACHE_NAME),
+            registry_misses_path: build_root.join(fidelity::MISSES_NAME),
             build_root,
             discovery_dir,
             output_dir,
@@ -572,9 +601,34 @@ impl<'a> BuildContext<'a> {
             environment_fingerprint: recorded.environment_fingerprint,
             cached: true,
             duration_millis: 0,
-            warning_count: 0,
-            warnings: Vec::new(),
+            // An unchanged build is still a wrong PDF if the last one was.
+            warning_count: recorded.wrong_output.len(),
+            warnings: recorded.wrong_output,
         })
+    }
+
+    /// What the finished build could not honour: selected languages without
+    /// hyphenation patterns and font families without a definition.
+    fn wrong_output_warnings(&self, state: &BuildState, log_path: &Path) -> Vec<BuildWarning> {
+        if !self.manages_languages() {
+            return Vec::new();
+        }
+        let log = generated::text_local(log_path, generated::MAX_METADATA).unwrap_or_default();
+        let requests = state.languages.requests.iter().cloned().collect::<Vec<_>>();
+        fidelity::warnings(
+            &log,
+            &requests,
+            &languages::available(&state.environment.languages, &self.texmf()),
+            &state.languages.registry_misses,
+            &trace::missing_font_definitions(&log),
+        )
+    }
+
+    /// Whether texe generates the format, and so owns its hyphenation
+    /// patterns. Shipout carries a sealed format, and a system TeX its own.
+    fn manages_languages(&self) -> bool {
+        self.toolchain.engine != "shipout"
+            && (self.toolchain.managed.is_some() || self.manifest.packages.remote)
     }
 
     /// Record what this build read and produced, so the next one can decide in
@@ -585,13 +639,14 @@ impl<'a> BuildContext<'a> {
         published: &PublishedBuild,
         environment_fingerprint: &str,
         rendered_sources: Option<&str>,
+        wrong_output: &[BuildWarning],
     ) -> Result<(), TexeError> {
         record_if_sources_unchanged(
             self.project_root,
             self.manifest,
             &self.state_path,
             rendered_sources,
-            || self.record_unchanged_build(published, environment_fingerprint),
+            || self.record_unchanged_build(published, environment_fingerprint, wrong_output),
         )
     }
 
@@ -599,6 +654,7 @@ impl<'a> BuildContext<'a> {
         &self,
         published: &PublishedBuild,
         environment_fingerprint: &str,
+        wrong_output: &[BuildWarning],
     ) -> Result<(), TexeError> {
         let Some(fingerprint) = state::build_fingerprint(
             self.project_root,
@@ -616,6 +672,7 @@ impl<'a> BuildContext<'a> {
             environment_fingerprint,
             self.project_root,
             &published.paths(),
+            wrong_output,
         )
     }
 
@@ -662,11 +719,27 @@ impl<'a> BuildContext<'a> {
                 })
             })?;
         }
-        let environment = self.progress.phase(
+        let mut environment = self.progress.phase(
             PhaseKind::Package,
             "fetching/materializing package environment",
             || self.materialize_environment(),
         )?;
+        let mut languages = LanguageState {
+            registry_misses: RegistryMisses::read(
+                &self.registry_misses_path,
+                &locked_registry(&self.lock),
+            ),
+            ..LanguageState::default()
+        };
+        // The languages the sources declare go into the lock before the
+        // format is generated, so a first build makes its format once.
+        if self.lock_languages(&environment, &mut languages, None, frozen_packages)? {
+            environment = self.progress.phase(
+                PhaseKind::Package,
+                "fetching/materializing hyphenation patterns",
+                || self.materialize_environment(),
+            )?;
+        }
         let managed_format = format::ensure(
             self.project_root,
             self.toolchain,
@@ -688,7 +761,114 @@ impl<'a> BuildContext<'a> {
             bibliography: BibliographyState::from_cache(auxiliary_cache.bibliography),
             index: IndexState::from_cache(auxiliary_cache.index),
             auxiliary_cache_key,
+            probes: Vec::new(),
+            languages,
         })
+    }
+
+    /// Add the hyphenation patterns of the languages the document selects to
+    /// the lock. `run` adds the language definitions an engine pass loaded to
+    /// what the sources declare. Returns whether the lock changed; the caller
+    /// then materializes the environment and regenerates the format.
+    ///
+    /// A frozen build changes nothing here: what it lacks is reported with
+    /// the finished build (`fidelity`).
+    fn lock_languages(
+        &self,
+        environment: &PackageEnvironment,
+        state: &mut LanguageState,
+        run: Option<&EngineRun>,
+        frozen: bool,
+    ) -> Result<bool, TexeError> {
+        if !self.manages_languages() {
+            return Ok(false);
+        }
+        let texmf = self.texmf();
+        let mut requests = languages::requested(
+            self.project_root,
+            &self.lock,
+            &texmf,
+            &self.manifest.languages.hyphenation,
+        );
+        if let Some(run) = run
+            && let Ok(recorder) = generated::text_local(&run.fls_path, generated::MAX_METADATA)
+        {
+            requests.extend(languages::loaded(&recorder, &texmf));
+        }
+        state.requests.extend(requests);
+        if frozen {
+            return Ok(false);
+        }
+        let available = languages::available(&environment.languages, &texmf);
+        let asked = state
+            .requests
+            .iter()
+            .flat_map(|request| fidelity::unserved(request, &available, &state.registry_misses))
+            .filter(|name| !state.required.contains(*name))
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>();
+        if asked.is_empty() {
+            return Ok(false);
+        }
+        let declared =
+            self.progress
+                .phase(PhaseKind::Package, "resolving hyphenation patterns", || {
+                    self.tools
+                        .declared_languages(self.project_root, &self.lock, &asked)
+                })?;
+        let undeclared = asked.difference(&declared).cloned().collect::<Vec<_>>();
+        if !undeclared.is_empty() {
+            state.registry_misses.languages.extend(undeclared);
+            state
+                .registry_misses
+                .write(self.project_root, &self.registry_misses_path)?;
+        }
+        // A language named in texe.toml is a requirement, not a guess.
+        for request in state
+            .requests
+            .iter()
+            .filter(|request| request.origin == languages::Origin::Configured)
+        {
+            if !request
+                .candidates
+                .iter()
+                .any(|name| available.contains(name) || declared.contains(name))
+            {
+                return Err(TexeError::Stage {
+                    message: format!(
+                        "texe.toml lists `{}` under [languages] hyphenation, but this TeX Live \
+                         snapshot has no hyphenation patterns of that name",
+                        request.name
+                    ),
+                    action: "use a TeX Live hyphenation name such as `ngerman`, `ukenglish` or \
+                             `french`, or a Babel language name"
+                        .to_string(),
+                });
+            }
+        }
+        if declared.is_empty() {
+            return Ok(false);
+        }
+        let names = declared.iter().cloned().collect::<Vec<_>>();
+        self.progress.phase(
+            PhaseKind::Package,
+            format!("adding hyphenation patterns: {}", names.join(", ")),
+            || {
+                self.tools.require(
+                    self.project_root,
+                    self.manifest,
+                    self.toolchain,
+                    &self.lock,
+                    &Requirements {
+                        languages: &names,
+                        ..Requirements::default()
+                    },
+                    &self.progress,
+                )
+            },
+        )?;
+        state.required.extend(declared);
+        Ok(true)
     }
 
     /// Whether this build needs a dedicated discovery phase before the frozen
@@ -727,23 +907,8 @@ impl<'a> BuildContext<'a> {
             )?;
             state.engine_passes += 1;
             let trace_path = self.build_root.join("discovery.trace.json");
-            trace::create(&trace::TraceRequest {
-                project_root: self.project_root,
-                tools: self.tools,
-                toolchain: self.toolchain,
-                environment_path: &self.environment_path,
-                texmf: &self.texmf(),
-                output_dir: &self.discovery_dir,
-                log_path: &run.log_path,
-                recorder_path: &run.fls_path,
-                managed_format_root: state
-                    .managed_format
-                    .as_ref()
-                    .map(|format| format.root.as_path()),
-                discovery: true,
-                trace_path: &trace_path,
-            })?;
-            match self.reconcile_run(&run, &trace_path, false)? {
+            self.create_run_trace(state, &run, &trace_path, true, false)?;
+            match self.reconcile_run(state, &run, &trace_path, false)? {
                 Convergence::Stable => {
                     if self.require_runtime_providers(state, &run, false)? {
                         continue;
@@ -769,23 +934,8 @@ impl<'a> BuildContext<'a> {
                         },
                     )?;
                     state.engine_passes += 1;
-                    trace::create(&trace::TraceRequest {
-                        project_root: self.project_root,
-                        tools: self.tools,
-                        toolchain: self.toolchain,
-                        environment_path: &self.environment_path,
-                        texmf: &self.texmf(),
-                        output_dir: &self.discovery_dir,
-                        log_path: &verified.log_path,
-                        recorder_path: &verified.fls_path,
-                        managed_format_root: state
-                            .managed_format
-                            .as_ref()
-                            .map(|format| format.root.as_path()),
-                        discovery: true,
-                        trace_path: &trace_path,
-                    })?;
-                    match self.reconcile_run(&verified, &trace_path, false)? {
+                    self.create_run_trace(state, &verified, &trace_path, true, false)?;
+                    match self.reconcile_run(state, &verified, &trace_path, false)? {
                         Convergence::Changed => {
                             state.convergence_rounds += 1;
                             self.refresh_environment(state)?;
@@ -853,8 +1003,8 @@ impl<'a> BuildContext<'a> {
             )?;
             state.engine_passes += 1;
             let trace_path = self.build_root.join("frozen.trace.json");
-            self.create_run_trace(state, &run, &trace_path, false)?;
-            match self.reconcile_run(&run, &trace_path, frozen)? {
+            self.create_run_trace(state, &run, &trace_path, false, frozen)?;
+            match self.reconcile_run(state, &run, &trace_path, frozen)? {
                 Convergence::Stable => {
                     if self.require_runtime_providers(state, &run, frozen)? {
                         previous_auxiliary = None;
@@ -911,12 +1061,13 @@ impl<'a> BuildContext<'a> {
 
     fn create_run_trace(
         &self,
-        state: &BuildState,
+        state: &mut BuildState,
         run: &EngineRun,
         trace_path: &Path,
         discovery: bool,
+        frozen: bool,
     ) -> Result<(), TexeError> {
-        trace::create(&trace::TraceRequest {
+        state.probes = trace::create(&trace::TraceRequest {
             project_root: self.project_root,
             tools: self.tools,
             toolchain: self.toolchain,
@@ -935,7 +1086,10 @@ impl<'a> BuildContext<'a> {
                 .map(|format| format.root.as_path()),
             discovery,
             trace_path,
-        })
+            // A frozen build cannot add what a probe finds.
+            font_definition_probes: (!frozen).then_some(&state.languages.registry_misses.files),
+        })?;
+        Ok(())
     }
 
     fn process_auxiliary_tools(
@@ -1031,6 +1185,9 @@ impl<'a> BuildContext<'a> {
         Ok(())
     }
 
+    /// Add what the engine run showed to be missing beyond its traced
+    /// inputs: font providers named by its log, and the hyphenation patterns
+    /// of the languages it loaded. Returns whether the environment changed.
     fn require_runtime_providers(
         &self,
         state: &mut BuildState,
@@ -1041,14 +1198,23 @@ impl<'a> BuildContext<'a> {
             .into_iter()
             .filter(|provider| !state.required_runtime_providers.contains(provider))
             .collect::<Vec<_>>();
-        if providers.is_empty() {
-            return Ok(false);
+        if !providers.is_empty() && frozen {
+            return Err(TexeError::Packages {
+                message: format!(
+                    "the document needs the font package(s) {}, which texe.lock does not \
+                     contain, and `--frozen` forbids changing the lock",
+                    providers.join(", ")
+                ),
+                action: "build once without `--frozen` to add them to texe.lock, then commit \
+                         the lock"
+                    .to_string(),
+                network: false,
+            });
         }
-        if frozen {
-            return Err(TexeError::Build(format!(
-                "frozen build requires additional runtime provider(s): {}",
-                providers.join(", ")
-            )));
+        let languages_changed =
+            self.lock_languages(&state.environment, &mut state.languages, Some(run), frozen)?;
+        if providers.is_empty() && !languages_changed {
+            return Ok(false);
         }
         state.convergence_rounds += 1;
         if state.convergence_rounds > MAX_CONVERGENCE_ROUNDS {
@@ -1056,57 +1222,123 @@ impl<'a> BuildContext<'a> {
                 "package environment did not converge after {MAX_CONVERGENCE_ROUNDS} rounds"
             )));
         }
-        self.progress.phase(
-            PhaseKind::Package,
-            format!("adding runtime provider(s): {}", providers.join(", ")),
-            || {
-                self.tools.require_providers(
-                    self.project_root,
-                    self.manifest,
-                    self.toolchain,
-                    &self.lock,
-                    &providers,
-                    &self.progress,
-                )
-            },
-        )?;
-        state.required_runtime_providers.extend(providers);
+        if !providers.is_empty() {
+            self.progress.phase(
+                PhaseKind::Package,
+                format!("adding runtime provider(s): {}", providers.join(", ")),
+                || {
+                    self.tools.require(
+                        self.project_root,
+                        self.manifest,
+                        self.toolchain,
+                        &self.lock,
+                        &Requirements {
+                            providers: &providers,
+                            ..Requirements::default()
+                        },
+                        &self.progress,
+                    )
+                },
+            )?;
+            state.required_runtime_providers.extend(providers);
+        }
         self.refresh_environment(state)?;
         Ok(true)
     }
 
     fn reconcile_run(
         &self,
+        state: &mut BuildState,
         run: &EngineRun,
         trace_path: &Path,
         frozen: bool,
     ) -> Result<Convergence, TexeError> {
-        self.progress
-            .phase(
-                PhaseKind::Package,
-                "reconciling runtime package trace",
-                || {
-                    self.tools.reconcile(&ReconcileRequest {
-                        project_root: self.project_root,
-                        manifest: self.manifest,
-                        toolchain: self.toolchain,
-                        lock: &self.lock,
-                        trace: trace_path,
-                        frozen,
-                        progress: &self.progress,
-                    })
-                },
-            )
-            .map_err(|error| {
-                package_error_with_engine_context(
-                    error,
-                    self.project_root,
-                    &self.manifest.project.entry,
-                    self.toolchain,
-                    run,
+        loop {
+            let reconciliation = self
+                .progress
+                .phase(
+                    PhaseKind::Package,
+                    "reconciling runtime package trace",
+                    || {
+                        self.tools.reconcile(&ReconcileRequest {
+                            project_root: self.project_root,
+                            manifest: self.manifest,
+                            toolchain: self.toolchain,
+                            lock: &self.lock,
+                            trace: trace_path,
+                            frozen,
+                            progress: &self.progress,
+                        })
+                    },
                 )
-            })
+                .map_err(|error| {
+                    package_error_with_engine_context(
+                        error,
+                        self.project_root,
+                        &self.manifest.project.entry,
+                        self.toolchain,
+                        run,
+                    )
+                })?;
+            let unresolved = match reconciliation {
+                Reconciliation::Stable => return Ok(Convergence::Stable),
+                Reconciliation::Changed => return Ok(Convergence::Changed),
+                Reconciliation::Unresolved(unresolved) => unresolved,
+            };
+            // A font definition no provider ships is an answer, not a
+            // failure: LaTeX substitutes, as it does under a full TeX Live.
+            // Take those questions out of the trace and reconcile the rest.
+            let requested = unresolved
+                .iter()
+                .map(|input| input.requested.clone())
+                .collect::<Vec<_>>();
+            if trace::drop_unanswered_probes(
+                self.project_root,
+                trace_path,
+                &requested,
+                &mut state.probes,
+                &mut state.languages.registry_misses.files,
+            )? {
+                state
+                    .languages
+                    .registry_misses
+                    .write(self.project_root, &self.registry_misses_path)?;
+                continue;
+            }
+            return Err(package_error_with_engine_context(
+                TexeError::Packages {
+                    message: format!(
+                        "the document loads {} file(s) that are neither in the project nor \
+                         provided by this TeX Live snapshot{}",
+                        unresolved.len(),
+                        crate::package::unresolved_runtime_input_summary(&unresolved)
+                    ),
+                    action: "check the spelling of the file or package name; for a file of \
+                             your own, put it in the project or list its folder under \
+                             `[inputs].roots`"
+                        .to_string(),
+                    network: false,
+                },
+                self.project_root,
+                &self.manifest.project.entry,
+                self.toolchain,
+                run,
+            ));
+        }
     }
+}
+
+/// The registry metadata digest a pqty lock is bound to.
+fn locked_registry(lock: &Path) -> String {
+    generated::read_local(lock, generated::MAX_METADATA)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|lock| {
+            lock["registries"][0]["metadata_digest"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn capture_render_sources(

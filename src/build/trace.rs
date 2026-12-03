@@ -53,9 +53,22 @@ pub(super) struct TraceRequest<'a> {
     pub(super) managed_format_root: Option<&'a Path>,
     pub(super) discovery: bool,
     pub(super) trace_path: &'a Path,
+    /// Ask the registry for the font definitions LaTeX looked for and did not
+    /// find, except those already known to be absent from the registry
+    /// snapshot. `None` (a frozen build) asks nothing.
+    pub(super) font_definition_probes: Option<&'a BTreeSet<String>>,
 }
 
-pub(super) fn create(request: &TraceRequest<'_>) -> Result<(), TexeError> {
+/// A question to the registry rather than a requirement: LaTeX continues
+/// without the file, so an input no provider ships must not fail the build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Probe {
+    pub(super) requested: String,
+    /// The spelling to ask for when this one has no provider.
+    pub(super) fallback: Option<String>,
+}
+
+pub(super) fn create(request: &TraceRequest<'_>) -> Result<Vec<Probe>, TexeError> {
     let recorder = super::generated::optional(
         request.project_root,
         request.output_dir,
@@ -138,6 +151,46 @@ pub(super) fn create(request: &TraceRequest<'_>) -> Result<(), TexeError> {
             });
         }
     }
+    let probes = request
+        .font_definition_probes
+        .map(|absent| add_font_definition_probes(&mut trace, &log, absent))
+        .unwrap_or_default();
+    write_trace(request.project_root, request.trace_path, &mut trace)?;
+    Ok(probes)
+}
+
+/// Ask the registry for the font definitions the log reports missing.
+fn add_font_definition_probes(
+    trace: &mut InputTrace,
+    log: &str,
+    absent: &BTreeSet<String>,
+) -> Vec<Probe> {
+    let traced = trace
+        .inputs
+        .iter()
+        .map(|input| input.requested.clone())
+        .collect::<BTreeSet<_>>();
+    let mut probes = Vec::new();
+    for probe in font_definition_probes(log, absent) {
+        if traced.contains(&probe.requested) {
+            continue;
+        }
+        trace.inputs.push(TraceInput {
+            requested: probe.requested.clone(),
+            resolved: None,
+            scope: "package".to_string(),
+            kind: Some("tex".to_string()),
+        });
+        probes.push(probe);
+    }
+    probes
+}
+
+fn write_trace(
+    project_root: &Path,
+    trace_path: &Path,
+    trace: &mut InputTrace,
+) -> Result<(), TexeError> {
     trace.inputs.sort_by(|left, right| {
         (&left.scope, &left.requested, &left.resolved).cmp(&(
             &right.scope,
@@ -147,11 +200,100 @@ pub(super) fn create(request: &TraceRequest<'_>) -> Result<(), TexeError> {
     });
     trace.inputs.dedup();
     let mut bytes = serde_json::to_vec_pretty(&trace).map_err(|source| TexeError::Json {
-        path: request.trace_path.to_path_buf(),
+        path: trace_path.to_path_buf(),
         source,
     })?;
     bytes.push(b'\n');
-    super::generated::write(request.project_root, request.trace_path, &bytes)
+    super::generated::write(project_root, trace_path, &bytes)
+}
+
+/// Font definition files LaTeX looked for and did not find, as it names them
+/// (`OT1ptm.fd`). Selecting a family without its package (`\fontfamily{ptm}`,
+/// a class that sets `\rmdefault`) only logs this and substitutes a font.
+pub(super) fn missing_font_definitions(log: &str) -> BTreeSet<String> {
+    logical_log_lines(log)
+        .iter()
+        .filter_map(|line| missing_nfss_definition(line))
+        .collect()
+}
+
+/// The registry questions for a log's missing font definitions. LaTeX reads
+/// the lowercase name first and the name as written second, so ask in that
+/// order and never for a name the registry snapshot is known not to have.
+fn font_definition_probes(log: &str, absent: &BTreeSet<String>) -> Vec<Probe> {
+    let mut probes = Vec::new();
+    for name in missing_font_definitions(log) {
+        let folded = name.to_ascii_lowercase();
+        let as_written = (name != folded && !absent.contains(&name)).then_some(name);
+        let probe = if absent.contains(&folded) {
+            let Some(requested) = as_written else {
+                continue;
+            };
+            Probe {
+                requested,
+                fallback: None,
+            }
+        } else {
+            Probe {
+                requested: folded,
+                fallback: as_written,
+            }
+        };
+        if !probes.contains(&probe) {
+            probes.push(probe);
+        }
+    }
+    probes
+}
+
+/// Remove the probes convergence could not answer from a trace, recording
+/// them as absent and asking for their fallback spelling instead. Returns
+/// false, leaving the trace alone, when anything else is unresolved too: a
+/// real missing input still fails the build.
+pub(super) fn drop_unanswered_probes(
+    project_root: &Path,
+    trace_path: &Path,
+    unresolved: &[String],
+    probes: &mut Vec<Probe>,
+    absent: &mut BTreeSet<String>,
+) -> Result<bool, TexeError> {
+    if unresolved.is_empty()
+        || !unresolved
+            .iter()
+            .all(|requested| probes.iter().any(|probe| probe.requested == *requested))
+    {
+        return Ok(false);
+    }
+    let mut trace = read_trace(trace_path)?;
+    for requested in unresolved {
+        let Some(position) = probes
+            .iter()
+            .position(|probe| probe.requested == *requested)
+        else {
+            continue;
+        };
+        let probe = probes.remove(position);
+        trace
+            .inputs
+            .retain(|input| input.resolved.is_some() || input.requested != probe.requested);
+        absent.insert(probe.requested);
+        if let Some(fallback) = probe.fallback
+            && !trace.inputs.iter().any(|input| input.requested == fallback)
+        {
+            trace.inputs.push(TraceInput {
+                requested: fallback.clone(),
+                resolved: None,
+                scope: "package".to_string(),
+                kind: Some("tex".to_string()),
+            });
+            probes.push(Probe {
+                requested: fallback,
+                fallback: None,
+            });
+        }
+    }
+    write_trace(project_root, trace_path, &mut trace)?;
+    Ok(true)
 }
 
 struct ClassificationRoot {
@@ -475,9 +617,6 @@ fn missing_package_inputs(log: &str, texmf: &Path) -> Vec<(String, String)> {
         if let Some(requested) = missing_pdftex_encoding_file(line) {
             missing.insert((requested, "encoding".to_string()));
         }
-        if let Some(requested) = missing_nfss_definition(line) {
-            missing.insert((requested, "tex".to_string()));
-        }
         if let Some(requested) = missing_lua_module(line) {
             missing.insert((requested, "data".to_string()));
         }
@@ -657,17 +796,21 @@ fn missing_pdftex_encoding_file(line: &str) -> Option<String> {
     .then(|| requested.to_string())
 }
 
+/// `OT1ptm.fd` from `LaTeX Font Info:    No file OT1ptm.fd. on input line 3.`
+/// (or the bare `No file OT1ptm.fd.` older kernels wrote).
 fn missing_nfss_definition(line: &str) -> Option<String> {
-    let requested = line.strip_prefix("No file ")?.strip_suffix('.')?.trim();
+    let tail = &line[line.find("No file ")? + "No file ".len()..];
+    let requested = tail.split_whitespace().next()?;
+    let requested = requested.strip_suffix('.').unwrap_or(requested);
     if !requested.to_ascii_lowercase().ends_with(".fd")
-        || requested.contains(['/', '\\', '#', '{', '}', ' '])
+        || requested.len() <= ".fd".len()
         || !requested
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+'))
     {
         return None;
     }
-    Some(requested.to_ascii_lowercase())
+    Some(requested.to_string())
 }
 
 fn missing_babel_language(line: &str) -> Option<String> {
@@ -861,17 +1004,156 @@ fn missing_lua_module(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::Path;
 
     #[cfg(unix)]
     use crate::build::trace::canonical_root;
+    use crate::build::trace::{
+        InputTrace, Probe, TRACE_SCHEMA, TraceInput, drop_unanswered_probes,
+        font_definition_probes, missing_babel_language, missing_font_definitions,
+        missing_font_metric, missing_fontspec_file, missing_package_inputs,
+        missing_pdftex_type1_provider, read_trace, runtime_provider_requirements,
+    };
     #[cfg(windows)]
     use crate::build::trace::{equivalent_root_alias, recorder_spelling_matches};
-    use crate::build::trace::{
-        missing_babel_language, missing_font_metric, missing_fontspec_file, missing_package_inputs,
-        missing_pdftex_type1_provider, runtime_provider_requirements,
-    };
+
+    /// The line the LaTeX kernel writes when a family has no definition file:
+    /// the build carries on in Computer Modern.
+    const SUBSTITUTED_FAMILIES: &str = "\
+LaTeX Font Info:    No file OT1ptm.fd. on input line 3.
+LaTeX Font Warning: Font shape `OT1/ptm/m/n' undefined
+(Font)              using `OT1/cmr/m/n' instead on input line 3.
+LaTeX Font Info:    No file OMSptm.fd. on input line 5.
+LaTeX Font Info:    No file t1custom.fd. on input line 7.
+No file LGRcmr.fd.
+LaTeX Info: No file main.aux.
+No file ../escape.fd.
+";
+
+    fn names(values: &[&str]) -> BTreeSet<String> {
+        values.iter().map(ToString::to_string).collect()
+    }
+
+    fn probe(requested: &str, fallback: Option<&str>) -> Probe {
+        Probe {
+            requested: requested.to_string(),
+            fallback: fallback.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn substituted_font_families_are_read_from_the_kernel_log_line() {
+        assert_eq!(
+            missing_font_definitions(SUBSTITUTED_FAMILIES),
+            names(&["LGRcmr.fd", "OMSptm.fd", "OT1ptm.fd", "t1custom.fd"])
+        );
+        // A missing font definition is a question, never a hard requirement.
+        assert_eq!(
+            missing_package_inputs(SUBSTITUTED_FAMILIES, Path::new("/missing-texmf")),
+            []
+        );
+    }
+
+    #[test]
+    fn font_definitions_are_asked_for_as_latex_reads_them() {
+        assert_eq!(
+            font_definition_probes(SUBSTITUTED_FAMILIES, &BTreeSet::new()),
+            [
+                probe("lgrcmr.fd", Some("LGRcmr.fd")),
+                probe("omsptm.fd", Some("OMSptm.fd")),
+                probe("ot1ptm.fd", Some("OT1ptm.fd")),
+                probe("t1custom.fd", None),
+            ]
+        );
+        // What the registry is known not to have is not asked again.
+        assert_eq!(
+            font_definition_probes(
+                SUBSTITUTED_FAMILIES,
+                &names(&["lgrcmr.fd", "omsptm.fd", "OMSptm.fd", "t1custom.fd"])
+            ),
+            [
+                probe("LGRcmr.fd", None),
+                probe("ot1ptm.fd", Some("OT1ptm.fd"))
+            ]
+        );
+    }
+
+    #[test]
+    fn unanswered_font_probes_leave_the_trace_and_are_remembered() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let trace_path = directory.path().join("trace.json");
+        let input = |requested: &str, resolved: Option<&str>| TraceInput {
+            requested: requested.to_string(),
+            resolved: resolved.map(str::to_string),
+            scope: "package".to_string(),
+            kind: Some("tex".to_string()),
+        };
+        let trace = InputTrace {
+            schema: TRACE_SCHEMA.to_string(),
+            producer: None,
+            environment_fingerprint: None,
+            inputs: vec![
+                input("article.cls", Some("tex/latex/base/article.cls")),
+                input("omsxyz.fd", None),
+                input("ot1ptm.fd", None),
+            ],
+        };
+        fs::write(&trace_path, serde_json::to_vec(&trace).unwrap()).expect("trace");
+        let mut probes = vec![
+            probe("omsxyz.fd", Some("OMSxyz.fd")),
+            probe("ot1ptm.fd", None),
+        ];
+        let mut absent = BTreeSet::new();
+
+        // Something that is not a probe is unresolved too: a real failure.
+        assert!(
+            !drop_unanswered_probes(
+                directory.path(),
+                &trace_path,
+                &["omsxyz.fd".to_string(), "mystyle.sty".to_string()],
+                &mut probes,
+                &mut absent,
+            )
+            .unwrap()
+        );
+        assert!(absent.is_empty());
+
+        assert!(
+            drop_unanswered_probes(
+                directory.path(),
+                &trace_path,
+                &["omsxyz.fd".to_string()],
+                &mut probes,
+                &mut absent,
+            )
+            .unwrap()
+        );
+        assert_eq!(absent, names(&["omsxyz.fd"]));
+        assert_eq!(probes, [probe("ot1ptm.fd", None), probe("OMSxyz.fd", None)]);
+        let requested = read_trace(&trace_path)
+            .unwrap()
+            .inputs
+            .into_iter()
+            .map(|input| input.requested)
+            .collect::<Vec<_>>();
+        assert_eq!(requested, ["OMSxyz.fd", "article.cls", "ot1ptm.fd"]);
+
+        // The spelling as written has no provider either: nothing is left to ask.
+        assert!(
+            drop_unanswered_probes(
+                directory.path(),
+                &trace_path,
+                &["OMSxyz.fd".to_string()],
+                &mut probes,
+                &mut absent,
+            )
+            .unwrap()
+        );
+        assert_eq!(absent, names(&["OMSxyz.fd", "omsxyz.fd"]));
+        assert_eq!(probes, [probe("ot1ptm.fd", None)]);
+    }
 
     #[cfg(unix)]
     #[test]
@@ -982,7 +1264,6 @@ No file LGRcmr.fd.
                 ("ectt1000.tfm".to_string(), "font-metric".to_string()),
                 ("english.ldf".to_string(), "tex".to_string()),
                 ("ieee.bbx".to_string(), "bibliography".to_string()),
-                ("lgrcmr.fd".to_string(), "tex".to_string()),
                 ("lgrenc.def".to_string(), "tex".to_string()),
                 ("luaotfload-main.lua".to_string(), "data".to_string()),
                 ("putb8a.pfb".to_string(), "type1-font".to_string()),

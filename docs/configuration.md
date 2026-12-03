@@ -58,8 +58,8 @@ identical shaping across different library versions.
 The system provider is outside texe's reproducibility guarantee: host
 executables, formats, packages, and fonts can all affect the output.
 
-To build with [Shipout](https://github.com/backmatter/shipout), put the
-`shipout` executable on your `PATH` and select it:
+Shipout is an experimental engine that is not publicly available yet. If you
+have a `shipout` executable, put it on your `PATH` and select it:
 
 ```toml
 [toolchain]
@@ -198,11 +198,58 @@ Shipout builds keep their own tree.
 
 Locked formats retain Knuth's English patterns as language zero and enable
 additional languages whose registry declarations and complete pattern files are
-already in the package closure. The declarations come from the exact pqty lock,
-so frozen offline builds do not fetch language metadata. texe generates the
-TeX and Lua language configuration from that metadata and preserves declared
-synonyms, minima and Lua-specific restrictions. This does not infer or install
-arbitrary languages from document text.
+in the package closure. The declarations come from the exact pqty lock, so
+frozen offline builds do not fetch language metadata. texe generates the TeX
+and Lua language configuration from that metadata and preserves declared
+synonyms, minima and Lua-specific restrictions.
+
+A build adds the hyphenation patterns of the languages the document selects
+to `texe.lock`, as it adds the packages the document loads. texe reads the
+languages from Babel and Polyglossia: package and class options,
+`\babelprovide`, `\setdefaultlanguage`, `\setmainlanguage`,
+`\setotherlanguage(s)`, `\selectlanguage`, `\foreignlanguage` and the
+`otherlanguage` and `hyphenrules` environments, plus the language definitions
+an engine pass actually loads. Babel's own locale data maps each name to its
+TeX Live pattern set (`ngerman` to `ngerman-x-latest`, `british` to
+`ukenglish`). A language TeX Live ships no patterns for, such as Vietnamese,
+builds as it does under TeX Live.
+
+Earlier versions did not read languages from the document, and a German,
+French or Spanish paper was silently hyphenated with English patterns.
+
+List a language under `[languages]` when the document selects it in a way texe
+cannot see, for example through a macro of your own:
+
+```toml
+[languages]
+hyphenation = ["ngerman", "ukenglish"]
+```
+
+Each entry is a TeX Live hyphenation name or a Babel language name. A name
+this TeX Live snapshot has no patterns for stops the build.
+
+### Builds that cannot be what the document asks for
+
+LaTeX does not stop when the patterns of a selected language or the definition
+of a selected font family are missing: it substitutes English patterns or
+Computer Modern and produces a PDF. A normal build prevents this by adding what
+is missing to `texe.lock`, including the package behind a font family selected
+without one (`\renewcommand{\rmdefault}{ptm}`, `\fontfamily{phv}`).
+
+A build that may not change its lock (`--frozen`, `--offline`, a hosted build
+of an existing lock) cannot. It reports the substitution instead, first among
+its warnings and again on every build with nothing to do:
+
+| Warning kind | Meaning |
+| --- | --- |
+| `missing-hyphenation-patterns` | A selected language is hyphenated with the wrong patterns. |
+| `missing-font-definition` | A selected font family was replaced with another font. |
+
+`texe build --strict` turns either into a failed build (exit code 6) after the
+PDF is published, for CI and verification runs that must not accept such a
+PDF. A frozen build cannot ask the registry whether a font definition exists
+at all, so it reports every missing definition unless an earlier unfrozen
+build in the same build directory found that TeX Live has none.
 
 Each generated format records the files initex read (from `-recorder`) with
 their SHA-256, relative to the format staging, the locked package tree or the

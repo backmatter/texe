@@ -62,10 +62,12 @@ fn read_project_lock(
     let bytes = generated::optional(project_root, project_root, &path, generated::MAX_METADATA)?;
     let Some(bytes) = bytes else {
         if frozen {
-            return Err(TexeError::Build(format!(
-                "--frozen requires an existing {}",
-                path.display()
-            )));
+            return Err(TexeError::Stage {
+                message: format!("--frozen requires an existing {}", path.display()),
+                action: "build once without `--frozen` to resolve the paper and create \
+                         texe.lock, then commit it"
+                    .to_string(),
+            });
         }
         return Ok(None);
     };

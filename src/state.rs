@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
-use crate::build::generated;
+use crate::build::{BuildWarning, generated};
 use crate::config::ProjectManifest;
 use crate::lockfile::LOCK_NAME;
 use crate::toolchain::ToolchainIdentity;
@@ -35,6 +35,11 @@ pub struct BuildState {
     /// when it finished. A hand-edited or deleted artifact fails this check
     /// and forces a rebuild.
     pub outputs: Vec<OutputDigest>,
+    /// Why the published PDF is not what the document asks for (missing
+    /// hyphenation patterns or font definitions). Kept so a build with
+    /// nothing to do repeats it instead of reporting a clean result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrong_output: Vec<BuildWarning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +62,7 @@ pub fn write(
     environment_fingerprint: &str,
     project_root: &Path,
     outputs: &[PathBuf],
+    wrong_output: &[BuildWarning],
 ) -> Result<(), TexeError> {
     let mut recorded_outputs = outputs
         .iter()
@@ -88,6 +94,7 @@ pub fn write(
         fingerprint: fingerprint.to_string(),
         environment_fingerprint: environment_fingerprint.to_string(),
         outputs: recorded_outputs,
+        wrong_output: wrong_output.to_vec(),
     };
     let mut bytes = serde_json::to_vec_pretty(&state).map_err(|source| TexeError::Json {
         path: path.to_path_buf(),
@@ -1000,6 +1007,7 @@ engine = "pdflatex"
             "sha256:environment",
             root,
             &[artifact.clone(), root.join("main.synctex.gz")],
+            &[],
         )
         .expect("state is recorded");
 
@@ -1048,14 +1056,25 @@ engine = "pdflatex"
                 "fingerprint",
                 "environment",
                 root,
-                std::slice::from_ref(&artifact)
+                std::slice::from_ref(&artifact),
+                &[],
             )
             .is_err()
         );
         fs::remove_file(&artifact).unwrap();
         fs::hard_link(&research, &artifact).unwrap();
         assert_eq!(verify_outputs(root, std::slice::from_ref(&output)), None);
-        assert!(write(&state_path, "fingerprint", "environment", root, &[artifact]).is_err());
+        assert!(
+            write(
+                &state_path,
+                "fingerprint",
+                "environment",
+                root,
+                &[artifact],
+                &[]
+            )
+            .is_err()
+        );
         assert_eq!(fs::read(&research).unwrap(), original);
         assert!(!state_path.exists());
     }
@@ -1081,7 +1100,8 @@ engine = "pdflatex"
                 "fingerprint",
                 "environment",
                 root,
-                std::slice::from_ref(&artifact)
+                std::slice::from_ref(&artifact),
+                &[],
             )
             .is_err()
         );
@@ -1221,6 +1241,7 @@ engine = "pdflatex"
                 fingerprint: "fp".into(),
                 environment_fingerprint: "env".into(),
                 outputs,
+                wrong_output: Vec::new(),
             };
             let state_path = root.join("state.json");
             fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();

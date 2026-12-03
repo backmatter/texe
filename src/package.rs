@@ -9,7 +9,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
 use crate::build::generated;
-use crate::build::process::{checked_output, raw_output_streaming};
+use crate::build::process::{checked_output, raw_output, raw_output_streaming};
 use crate::config::ProjectManifest;
 use crate::progress::Progress;
 use crate::toolchain::{ResolvedToolchain, locked_format_bootstrap_providers, resolve_executable};
@@ -112,6 +112,50 @@ pub(crate) enum Convergence {
     Changed,
 }
 
+/// What reconciling an engine trace with the lock found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reconciliation {
+    Stable,
+    Changed,
+    /// The trace names inputs the registry cannot add; the lock is unchanged.
+    Unresolved(Vec<UnresolvedInput>),
+}
+
+/// A traced input that convergence could not turn into a locked package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnresolvedInput {
+    pub(crate) requested: String,
+    pub(crate) reason: String,
+}
+
+impl UnresolvedInput {
+    fn from_report(value: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            requested: value.get("requested")?.as_str()?.to_string(),
+            reason: value
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown")
+                .to_string(),
+        })
+    }
+}
+
+/// Additions to an exact lock.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Requirements<'a> {
+    pub(crate) providers: &'a [String],
+    pub(crate) files: &'a [String],
+    /// TeX Live hyphenation language names or synonyms.
+    pub(crate) languages: &'a [String],
+}
+
+impl Requirements<'_> {
+    fn is_empty(&self) -> bool {
+        self.providers.is_empty() && self.files.is_empty() && self.languages.is_empty()
+    }
+}
+
 pub(crate) struct EnsureLockRequest<'a> {
     pub(crate) project_root: &'a Path,
     pub(crate) manifest: &'a ProjectManifest,
@@ -188,7 +232,11 @@ impl PqtyClient {
             project_root,
             &[],
         )
-        .map_err(|error| error.context("could not inspect pqty capabilities"))?;
+        .map_err(|error| {
+            TexeError::Toolchain(format!(
+                "could not read the package manager's capabilities: {error}"
+            ))
+        })?;
         serde_json::from_slice(&output.stdout).map_err(|source| TexeError::Json {
             path: PathBuf::from("<pqty capabilities>"),
             source,
@@ -244,20 +292,49 @@ impl PqtyClient {
             if existing.is_some() {
                 return Ok(());
             }
-            return Err(TexeError::Build(format!(
-                "--frozen requires an existing lock: {}",
-                lock.display()
-            )));
+            return Err(TexeError::Stage {
+                message: format!("--frozen requires an existing lock: {}", lock.display()),
+                action: "build once without `--frozen` to resolve the paper and create \
+                         texe.lock, then commit it"
+                    .to_string(),
+            });
         }
         // Runtime requirements are intentionally monotonic. A warm engine
         // trace cannot prove that an input is unnecessary on a clean build,
         // because TeX sources may load files conditionally on auxiliary state.
-        let mut requirements = locked_consumer_requirements(lock);
+        //
+        // The lock's own requirements go back to pqty unchanged: a project
+        // whose sources ask for the same packages then refreshes its lock
+        // without reading the registry, hashing a container or moving the
+        // environment fingerprint. Folding the files convergence discovered
+        // into that request made every project's second build resolve again
+        // and repeat discovery.
+        let locked = locked_requirements(lock);
+        let mut requirements = locked.explicit;
         requirements.extend(baseline_consumer_requirements(
             request.manifest,
             request.toolchain,
         )?);
-        self.write_lock(request, &requirements)
+        self.write_lock(request, &requirements)?;
+        // A changed package scan resolves the closure again from the sources
+        // and those requirements alone. Put back what earlier engine runs
+        // loaded, or a new `\usepackage` would cost another round of
+        // discovery for everything found before it.
+        let dropped = files_absent_from_lock(lock, &locked.runtime_files);
+        if dropped.is_empty() {
+            return Ok(());
+        }
+        self.require(
+            request.project_root,
+            request.manifest,
+            request.toolchain,
+            lock,
+            &Requirements {
+                files: &dropped,
+                ..Requirements::default()
+            },
+            request.progress,
+        )
     }
 
     fn write_lock(
@@ -304,12 +381,54 @@ impl PqtyClient {
             arguments.push(OsString::from("--remote"));
             arguments.push(OsString::from("latest"));
         }
+        let pinned_registry = arguments
+            .iter()
+            .any(|argument| argument == "--tlpdb-sha256");
         append_consumer_requirement_arguments(&mut arguments, requirements);
         append_registry_transport_argument(&mut arguments, toolchain);
         append_store_argument(&mut arguments, project_root, manifest);
+        // A registry snapshot pinned by its digest cannot change, so what is
+        // already downloaded answers first. pqty otherwise asks the registry
+        // host whether its metadata moved on every resolution, which made a
+        // fully cached project fail without a network.
+        let mut uncached = None;
+        if pinned_registry && !self.offline {
+            let mut cached = arguments.clone();
+            cached.insert(0, OsString::from("--offline"));
+            if let Ok(output) = raw_output(
+                &self.manager,
+                &cached,
+                project_root,
+                &self.process_environment(),
+            ) {
+                if output.status.success() {
+                    return Ok(());
+                }
+                uncached = uncached_requirement(&String::from_utf8_lossy(&output.stderr));
+            }
+        }
         self.checked_output_with_progress(&arguments, project_root, progress)
             .map(|_| ())
-            .map_err(|error| error.context("could not create pqty lock"))
+            .map_err(|error| {
+                let error = self.package_failure("resolving the paper's packages", error);
+                // The host that could not be reached matters less than what
+                // the paper was missing when texe turned to it.
+                match (error, uncached) {
+                    (
+                        TexeError::Packages {
+                            message,
+                            action,
+                            network: true,
+                        },
+                        Some(needed),
+                    ) => TexeError::Packages {
+                        message: format!("{message}\n  needed: {needed}"),
+                        action,
+                        network: true,
+                    },
+                    (error, _) => error,
+                }
+            })
     }
 
     fn project_arguments(
@@ -371,7 +490,7 @@ impl PqtyClient {
         append_store_argument(&mut arguments, project_root, manifest);
         self.checked_output_with_progress(&arguments, project_root, progress)
             .map(|_| ())
-            .map_err(|error| error.context("could not install pqty environment"))?;
+            .map_err(|error| self.package_failure("installing the paper's packages", error))?;
         filename_database::refresh(texmf)
     }
 
@@ -404,7 +523,7 @@ impl PqtyClient {
         append_registry_transport_argument(&mut arguments, toolchain);
         self.checked_output_with_progress(&arguments, project_root, progress)
             .map(|_| ())
-            .map_err(|error| error.context("could not install shared pqty environment"))?;
+            .map_err(|error| self.package_failure("installing the paper's packages", error))?;
         filename_database::refresh(texmf)
     }
 
@@ -425,7 +544,7 @@ impl PqtyClient {
         self.append_offline(&mut arguments);
         let environment = self.process_environment();
         let output = checked_output(&self.manager, &arguments, project_root, &environment)
-            .map_err(|error| error.context("could not inspect pqty environment"))?;
+            .map_err(|error| self.package_failure("reading the locked packages", error))?;
         if output.stdout.len() as u64 > generated::MAX_METADATA {
             return Err(TexeError::Build(
                 "The package environment exceeds its metadata size limit".into(),
@@ -449,7 +568,7 @@ impl PqtyClient {
     pub(crate) fn reconcile(
         &self,
         request: &ReconcileRequest<'_>,
-    ) -> Result<Convergence, TexeError> {
+    ) -> Result<Reconciliation, TexeError> {
         let project_root = request.project_root;
         let manifest = request.manifest;
         let toolchain = request.toolchain;
@@ -471,8 +590,8 @@ impl PqtyClient {
             self.append_offline(&mut arguments);
             let environment = self.process_environment();
             checked_output(&self.manager, &arguments, project_root, &environment)
-                .map(|_| Convergence::Stable)
-                .map_err(|error| error.context("frozen package trace does not match pqty.lock"))
+                .map(|_| Reconciliation::Stable)
+                .map_err(|error| frozen_trace_failure(&error))
         } else {
             let mut arguments = vec![
                 OsString::from("--no-config"),
@@ -495,11 +614,14 @@ impl PqtyClient {
                             source,
                         }
                     } else {
-                        TexeError::Process {
-                            tool: self.manager.clone(),
-                            status: output.status.code(),
-                            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                        }
+                        self.package_failure(
+                            "adding packages the document loads while it compiles",
+                            TexeError::Process {
+                                tool: self.manager.clone(),
+                                status: output.status.code(),
+                                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                            },
+                        )
                     }
                 })?;
             if report.schema != CONVERGENCE_REPORT_SCHEMA {
@@ -509,35 +631,41 @@ impl PqtyClient {
                 )));
             }
             match report.status.as_str() {
-                "stable" if output.status.success() => Ok(Convergence::Stable),
-                "changed" if output.status.success() => Ok(Convergence::Changed),
-                "unresolved" => Err(TexeError::Build(format!(
-                    "pqty could not resolve {} runtime package input(s){}",
-                    report.unresolved.len(),
-                    unresolved_runtime_input_summary(&report.unresolved)
-                ))),
-                status => Err(TexeError::Process {
-                    tool: self.manager.clone(),
-                    status: output.status.code(),
-                    stderr: format!(
-                        "unexpected convergence status {status}; {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ),
-                }),
+                "stable" if output.status.success() => Ok(Reconciliation::Stable),
+                "changed" if output.status.success() => Ok(Reconciliation::Changed),
+                "unresolved" => Ok(Reconciliation::Unresolved(
+                    report
+                        .unresolved
+                        .iter()
+                        .filter_map(UnresolvedInput::from_report)
+                        .collect(),
+                )),
+                status => Err(self.package_failure(
+                    "adding packages the document loads while it compiles",
+                    TexeError::Process {
+                        tool: self.manager.clone(),
+                        status: output.status.code(),
+                        stderr: format!(
+                            "unexpected convergence status {status}; {}",
+                            String::from_utf8_lossy(&output.stderr).trim()
+                        ),
+                    },
+                )),
             }
         }
     }
 
-    pub(crate) fn require_providers(
+    /// Add files, providers and hyphenation languages to an exact lock.
+    pub(crate) fn require(
         &self,
         project_root: &Path,
         manifest: &ProjectManifest,
         toolchain: &ResolvedToolchain,
         lock: &Path,
-        providers: &[String],
+        requirements: &Requirements<'_>,
         progress: &Progress,
     ) -> Result<(), TexeError> {
-        if providers.is_empty() {
+        if requirements.is_empty() {
             return Ok(());
         }
         generated::read(project_root, project_root, lock, generated::MAX_METADATA)?;
@@ -549,15 +677,79 @@ impl PqtyClient {
             OsString::from("--lock"),
             lock.as_os_str().to_os_string(),
         ];
-        for provider in providers {
-            arguments.push(OsString::from("--provider"));
-            arguments.push(OsString::from(provider));
+        for (flag, values) in [
+            ("--provider", requirements.providers),
+            ("--file", requirements.files),
+            ("--language", requirements.languages),
+        ] {
+            for value in values {
+                arguments.push(OsString::from(flag));
+                arguments.push(OsString::from(value));
+            }
         }
         append_registry_transport_argument(&mut arguments, toolchain);
         append_store_argument(&mut arguments, project_root, manifest);
         self.checked_output_with_progress(&arguments, project_root, progress)
             .map(|_| ())
-            .map_err(|error| error.context("could not add runtime package providers"))
+            .map_err(|error| self.package_failure("adding packages the document needs", error))
+    }
+
+    /// Which of `names` the lock's registry snapshot declares hyphenation
+    /// patterns for, under that name or a synonym. Reads registry metadata
+    /// only; nothing is downloaded or changed.
+    pub(crate) fn declared_languages(
+        &self,
+        project_root: &Path,
+        lock: &Path,
+        names: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, TexeError> {
+        generated::read(project_root, project_root, lock, generated::MAX_METADATA)?;
+        let mut pending = names.clone();
+        // pqty names the first language it cannot resolve; ask again without it.
+        while !pending.is_empty() {
+            let mut arguments = vec![
+                OsString::from("--no-config"),
+                OsString::from("languages"),
+                OsString::from("--lock"),
+                lock.as_os_str().to_os_string(),
+            ];
+            for name in &pending {
+                arguments.push(OsString::from("--language"));
+                arguments.push(OsString::from(name));
+            }
+            self.append_offline(&mut arguments);
+            let output = raw_output(
+                &self.manager,
+                &arguments,
+                project_root,
+                &self.process_environment(),
+            )?;
+            if output.status.success() {
+                break;
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let Some(undeclared) = undeclared_language(&stderr, &pending) else {
+                return Err(self.package_failure(
+                    "looking up hyphenation patterns",
+                    TexeError::Process {
+                        tool: self.manager.clone(),
+                        status: output.status.code(),
+                        stderr: stderr.trim().to_string(),
+                    },
+                ));
+            };
+            pending.remove(&undeclared);
+        }
+        Ok(pending)
+    }
+
+    fn package_failure(&self, doing: &str, error: TexeError) -> TexeError {
+        match error {
+            TexeError::Process { status, stderr, .. } => {
+                describe_package_failure(doing, &stderr, status, self.offline)
+            }
+            error => error,
+        }
     }
 
     fn raw_output_with_progress(
@@ -627,24 +819,32 @@ impl LockedConsumerRequirements {
     }
 }
 
-fn locked_consumer_requirements(lock: &Path) -> LockedConsumerRequirements {
+/// What an existing lock asks to keep across a refresh.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LockedRequirements {
+    /// The requirements the lock itself records.
+    explicit: LockedConsumerRequirements,
+    /// Files convergence added to closure entries because an engine run
+    /// loaded them: the locked owner's exact path, or the request when the
+    /// lock does not show which file answered it.
+    runtime_files: BTreeSet<String>,
+}
+
+fn locked_requirements(lock: &Path) -> LockedRequirements {
     let Ok(bytes) = generated::read_local(lock, generated::MAX_METADATA) else {
-        return LockedConsumerRequirements::default();
+        return LockedRequirements::default();
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return LockedConsumerRequirements::default();
+        return LockedRequirements::default();
     };
-    let mut requirements = value
+    let explicit = value
         .get("consumer_requirements")
         .map(|value| LockedConsumerRequirements {
             providers: string_set(value, "providers"),
             files: string_set(value, "files"),
         })
         .unwrap_or_default();
-    // Convergence records dynamically loaded files on closure entries. Keep
-    // these roots across scans too, or a prose edit drops them and forces
-    // another discovery/convergence cycle. Static dependencies remain free to
-    // disappear when the source no longer requests them.
+    let mut runtime_files = BTreeSet::new();
     if let Some(closure) = value.get("closure").and_then(serde_json::Value::as_array) {
         for entry in closure {
             for request in string_set(entry, "runtime_requests") {
@@ -660,16 +860,186 @@ fn locked_consumer_requirements(lock: &Path) -> LockedConsumerRequirements {
                     .map(str::to_string)
                     .collect::<BTreeSet<_>>();
                 if owned_paths.is_empty() {
-                    requirements.files.insert(request);
+                    runtime_files.insert(request);
                 } else {
                     // Keep the locked owner's exact paths when another
                     // provider also ships the same basename.
-                    requirements.files.extend(owned_paths);
+                    runtime_files.extend(owned_paths);
                 }
             }
         }
     }
-    requirements
+    LockedRequirements {
+        explicit,
+        runtime_files,
+    }
+}
+
+/// The `files` (exact TDS paths, or bare names) that no provider in the lock
+/// ships.
+fn files_absent_from_lock(lock: &Path, files: &BTreeSet<String>) -> Vec<String> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let Some(value) = generated::read_local(lock, generated::MAX_METADATA)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let mut paths = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for path in value
+        .get("closure")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("files").and_then(serde_json::Value::as_array))
+        .flatten()
+        .filter_map(|file| file.get("tds_path").and_then(serde_json::Value::as_str))
+    {
+        paths.insert(path);
+        names.insert(path.rsplit('/').next().unwrap_or(path));
+    }
+    files
+        .iter()
+        .filter(|file| !paths.contains(file.as_str()) && !names.contains(file.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// The language pqty reported as undeclared, when it is one that was asked for.
+fn undeclared_language(stderr: &str, asked: &BTreeSet<String>) -> Option<String> {
+    stderr.lines().find_map(|line| {
+        let name = line
+            .split_once("for required language ")
+            .map(|(_, name)| name)
+            .or_else(|| {
+                line.split_once("required language ")
+                    .and_then(|(_, rest)| rest.strip_suffix(" is ambiguous"))
+            })?
+            .trim();
+        asked.contains(name).then(|| name.to_string())
+    })
+}
+
+/// What an `--offline` pqty run found missing from the local caches, in the
+/// user's words.
+fn uncached_requirement(stderr: &str) -> Option<String> {
+    stderr.lines().find_map(|line| {
+        let (_, missing) = line.split_once("offline mode requires cached ")?;
+        Some(
+            missing
+                .trim()
+                .replace(
+                    "Registry Snapshot metadata for",
+                    "the TeX Live package index from",
+                )
+                .replace("container content for provider", "the package"),
+        )
+    })
+}
+
+/// Turn a failed pqty run into what the user was waiting for and what to do,
+/// instead of the helper's name and exit status.
+fn describe_package_failure(
+    doing: &str,
+    stderr: &str,
+    status: Option<i32>,
+    offline: bool,
+) -> TexeError {
+    let lines = stderr
+        .lines()
+        .map(|line| line.trim().strip_prefix("pqty: ").unwrap_or(line.trim()))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    if let Some(missing) = uncached_requirement(stderr) {
+        return TexeError::Packages {
+            message: if offline {
+                format!(
+                    "{doing} needs {missing}, which has not been downloaded yet, and \
+                     `--offline` forbids downloads"
+                )
+            } else {
+                format!("{doing} needs {missing}, which has not been downloaded yet")
+            },
+            action: "build once without `--offline` while connected; after that the same \
+                     paper builds without a network"
+                .to_string(),
+            network: !offline,
+        };
+    }
+    // pqty reports a failed download as `fetch <url>: <reason>`, bare or
+    // after the attempt it belongs to. The last attempt is the current state.
+    if let Some((url, reason)) = lines.iter().rev().find_map(|line| {
+        let start = line.find("fetch http")?;
+        line[start + "fetch ".len()..].split_once(": ")
+    }) {
+        let host = url
+            .split_once("://")
+            .map_or(url, |(_, rest)| rest)
+            .split('/')
+            .next()
+            .unwrap_or(url);
+        return TexeError::Packages {
+            message: format!("could not download from {host} while {doing}\n  {url}\n  {reason}"),
+            action: "check the connection and build again; everything already downloaded is \
+                     kept. A paper whose packages are all downloaded builds without a network. \
+                     `--offline` forbids downloads and `--frozen` forbids changing texe.lock, so \
+                     neither can fetch what is missing"
+                .to_string(),
+            network: true,
+        };
+    }
+    if let Some(names) = lines.iter().find_map(|line| {
+        line.split_once("cannot lock unresolved package request(s): ")
+            .map(|(_, names)| names.trim())
+    }) {
+        return TexeError::Packages {
+            message: format!(
+                "the paper loads {names}, which is neither in the project nor in this TeX Live \
+                 snapshot"
+            ),
+            action: "check the spelling of the package or class name; for a file of your own, \
+                     put it in the project or list its folder under `[inputs].roots`"
+                .to_string(),
+            network: false,
+        };
+    }
+    let detail = if lines.is_empty() {
+        status.map_or_else(
+            || "the package manager was stopped before it finished".to_string(),
+            |code| format!("the package manager exited with status {code}"),
+        )
+    } else {
+        lines.join("\n  ")
+    };
+    TexeError::Packages {
+        message: format!("{doing} failed\n  {detail}"),
+        action: "run `texe doctor` to check the project and tools, then build again".to_string(),
+        network: false,
+    }
+}
+
+fn frozen_trace_failure(error: &TexeError) -> TexeError {
+    let detail = match error {
+        TexeError::Process { stderr, .. } => stderr
+            .lines()
+            .map(|line| line.trim().strip_prefix("pqty: ").unwrap_or(line.trim()))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n  "),
+        error => error.to_string(),
+    };
+    TexeError::Packages {
+        message: format!(
+            "the document loaded files that texe.lock does not contain, and `--frozen` forbids \
+             changing the lock\n  {detail}"
+        ),
+        action: "build once without `--frozen` to add them to texe.lock, then commit the lock"
+            .to_string(),
+        network: false,
+    }
 }
 
 fn baseline_consumer_requirements(
@@ -733,18 +1103,11 @@ fn package_input_roots(manifest: &ProjectManifest) -> Vec<PathBuf> {
     roots
 }
 
-fn unresolved_runtime_input_summary(unresolved: &[serde_json::Value]) -> String {
+pub(crate) fn unresolved_runtime_input_summary(unresolved: &[UnresolvedInput]) -> String {
     let details = unresolved
         .iter()
         .take(8)
-        .filter_map(|input| {
-            let requested = input.get("requested")?.as_str()?;
-            let reason = input
-                .get("reason")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("unknown");
-            Some(format!("{requested} ({reason})"))
-        })
+        .map(|input| format!("{} ({})", input.requested, input.reason))
         .collect::<Vec<_>>();
     if details.is_empty() {
         return String::new();
@@ -857,31 +1220,6 @@ fn append_registry_transport_argument(
     }
 }
 
-trait ErrorContext {
-    fn context(self, context: &str) -> TexeError;
-}
-
-impl ErrorContext for TexeError {
-    fn context(self, context: &str) -> TexeError {
-        match self {
-            TexeError::Process {
-                tool,
-                status,
-                stderr,
-            } => TexeError::Process {
-                tool,
-                status,
-                stderr: if stderr.is_empty() {
-                    context.to_string()
-                } else {
-                    format!("{context}: {stderr}")
-                },
-            },
-            error => TexeError::Build(format!("{context}: {error}")),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -889,31 +1227,154 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use crate::ProjectManifest;
     use crate::package::{
         CAPABILITIES_SCHEMA, CONVERGENCE_REPORT_SCHEMA, Capabilities, ENVIRONMENT_SCHEMA,
-        LOCK_SCHEMA, LockedConsumerRequirements, PROGRESS_SCHEMA, PqtyClient, TRACE_REPORT_SCHEMA,
-        TRACE_SCHEMA, append_consumer_requirement_arguments, locked_consumer_requirements,
-        package_input_roots, unresolved_runtime_input_summary,
+        LOCK_SCHEMA, LockedConsumerRequirements, LockedRequirements, PROGRESS_SCHEMA, PqtyClient,
+        TRACE_REPORT_SCHEMA, TRACE_SCHEMA, UnresolvedInput, append_consumer_requirement_arguments,
+        describe_package_failure, files_absent_from_lock, locked_requirements, package_input_roots,
+        undeclared_language, unresolved_runtime_input_summary,
     };
+    use crate::ux::ErrorCategory;
+    use crate::{ProjectManifest, TexeError};
 
     #[test]
     fn unresolved_runtime_inputs_name_the_actionable_requests() {
-        let unresolved = vec![
-            serde_json::json!({
-                "requested": "Version.tex",
-                "reason": "no-provider"
-            }),
-            serde_json::json!({
-                "requested": "example.sty",
-                "reason": "ambiguous-provider"
-            }),
-        ];
+        let unresolved = [
+            serde_json::json!({"requested": "Version.tex", "reason": "no-provider"}),
+            serde_json::json!({"requested": "example.sty", "reason": "ambiguous-provider"}),
+            serde_json::json!({"reason": "no request to name"}),
+        ]
+        .iter()
+        .filter_map(UnresolvedInput::from_report)
+        .collect::<Vec<_>>();
 
         assert_eq!(
             unresolved_runtime_input_summary(&unresolved),
             ": Version.tex (no-provider), example.sty (ambiguous-provider)"
         );
+    }
+
+    #[test]
+    fn a_failed_download_names_the_host_and_not_the_helper() {
+        let error = describe_package_failure(
+            "resolving the paper's packages",
+            "pqty: fetch https://texlive.info/tlnet-archive/2026/07/26/tlnet/tlpkg/texlive.tlpdb.xz: io: Cannot assign requested address\n",
+            Some(1),
+            false,
+        );
+        assert_eq!(error.category(), ErrorCategory::Network);
+        let message = error.to_string();
+        assert!(
+            message.starts_with("could not download from texlive.info"),
+            "{message}"
+        );
+        assert!(
+            message.contains("Cannot assign requested address"),
+            "{message}"
+        );
+        assert!(!message.contains("pqty"), "{message}");
+        assert!(!message.contains("status"), "{message}");
+        let action = error.action().unwrap();
+        assert!(action.contains("`--offline` forbids downloads"), "{action}");
+        assert!(
+            action.contains("`--frozen` forbids changing texe.lock"),
+            "{action}"
+        );
+    }
+
+    #[test]
+    fn a_download_that_failed_after_retries_is_a_network_failure() {
+        let error = describe_package_failure(
+            "adding packages the document needs",
+            "pqty: container fetch failed for dehyph-exptl across 1 checked source(s), after 3 attempt(s):\n  \
+             https://texlive.info/a/dehyph-exptl.tar.xz (attempt 1): fetch https://texlive.info/a/dehyph-exptl.tar.xz: timeout: connect\n  \
+             https://texlive.info/a/dehyph-exptl.tar.xz (attempt 3): fetch https://texlive.info/a/dehyph-exptl.tar.xz: timeout: connect\n",
+            Some(1),
+            false,
+        );
+        assert_eq!(error.category(), ErrorCategory::Network);
+        assert_eq!(
+            error.to_string(),
+            "could not download from texlive.info while adding packages the document needs\n  \
+             https://texlive.info/a/dehyph-exptl.tar.xz\n  timeout: connect"
+        );
+    }
+
+    #[test]
+    fn an_offline_cache_miss_says_what_has_not_been_downloaded() {
+        let stderr =
+            "pqty: offline mode requires cached container content for provider hyphen-german\n";
+        let offline = describe_package_failure("installing packages", stderr, Some(1), true);
+        assert_eq!(offline.category(), ErrorCategory::Build);
+        assert_eq!(
+            offline.to_string(),
+            "installing packages needs the package hyphen-german, which has not been downloaded \
+             yet, and `--offline` forbids downloads"
+        );
+        // texe tried the cache first on its own: the user asked for nothing.
+        let online = describe_package_failure("installing packages", stderr, Some(1), false);
+        assert!(!online.to_string().contains("--offline"), "{online}");
+    }
+
+    #[test]
+    fn an_unknown_package_is_named() {
+        let error = describe_package_failure(
+            "resolving the paper's packages",
+            "pqty: cannot lock unresolved package request(s): nonexistentpkgxyz.sty\n",
+            Some(1),
+            false,
+        );
+        assert!(matches!(error, TexeError::Packages { network: false, .. }));
+        assert!(
+            error.to_string().contains("nonexistentpkgxyz.sty"),
+            "{error}"
+        );
+        assert!(error.action().unwrap().contains("spelling"));
+    }
+
+    #[test]
+    fn an_unrecognised_failure_keeps_its_text_without_the_helper_status() {
+        let error = describe_package_failure(
+            "installing packages",
+            "pqty: disk is full\n",
+            Some(1),
+            false,
+        );
+        assert_eq!(
+            error.to_string(),
+            "installing packages failed\n  disk is full"
+        );
+        let silent = describe_package_failure("installing packages", "", None, false);
+        assert!(
+            silent.to_string().contains("stopped before it finished"),
+            "{silent}"
+        );
+    }
+
+    #[test]
+    fn the_language_pqty_rejects_is_found_among_those_asked() {
+        let asked = ["ngerman".to_string(), "klingon".to_string()]
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            undeclared_language(
+                "pqty: no AddHyphen declaration for required language klingon\n",
+                &asked
+            ),
+            Some("klingon".to_string())
+        );
+        assert_eq!(
+            undeclared_language("pqty: required language ngerman is ambiguous\n", &asked),
+            Some("ngerman".to_string())
+        );
+        assert_eq!(
+            undeclared_language(
+                "pqty: no AddHyphen declaration for required language other",
+                &asked
+            ),
+            None
+        );
+        assert_eq!(undeclared_language("pqty: fetch failed", &asked), None);
     }
 
     #[test]
@@ -956,7 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn refreshed_locks_preserve_runtime_requirements_not_seen_by_a_warm_build() {
+    fn refreshed_locks_keep_their_explicit_requirements() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let lock = directory.path().join("pqty.lock");
         fs::write(
@@ -973,9 +1434,9 @@ mod tests {
         )
         .expect("lock");
 
-        let requirements = locked_consumer_requirements(&lock);
+        let requirements = locked_requirements(&lock);
         assert_eq!(
-            requirements,
+            requirements.explicit,
             LockedConsumerRequirements {
                 providers: ["runtime-font".to_string(), "static-package".to_string()]
                     .into_iter()
@@ -983,8 +1444,9 @@ mod tests {
                 files: ["fonts/map/runtime.map".to_string()].into_iter().collect(),
             }
         );
+        assert!(requirements.runtime_files.is_empty());
         let mut arguments = Vec::new();
-        append_consumer_requirement_arguments(&mut arguments, &requirements);
+        append_consumer_requirement_arguments(&mut arguments, &requirements.explicit);
         assert_eq!(
             arguments,
             [
@@ -999,58 +1461,83 @@ mod tests {
         );
     }
 
+    /// Passing converged files as lock requirements made the second build of
+    /// every project resolve again and change its environment fingerprint.
     #[test]
-    fn refreshed_locks_preserve_converged_files_without_explicit_requirements() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let lock = directory.path().join("pqty.lock");
-        fs::write(
-            &lock,
-            serde_json::to_vec(&serde_json::json!({
-                "closure": [
-                    {"provider": "l3backend", "runtime_requests": ["l3backend-pdftex.def", ""]},
-                    {"provider": "static-only", "runtime_requests": []},
-                    {"provider": "duplicate", "runtime_requests": ["l3backend-pdftex.def"]}
-                ]
-            }))
-            .expect("lock JSON"),
-        )
-        .expect("lock");
-        assert_eq!(
-            locked_consumer_requirements(&lock),
-            LockedConsumerRequirements {
-                providers: BTreeSet::new(),
-                files: ["l3backend-pdftex.def".to_string()].into_iter().collect(),
-            }
-        );
-    }
-
-    #[test]
-    fn converged_files_keep_exact_ownership_for_ambiguous_basenames() {
+    fn converged_files_are_not_explicit_requirements() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let lock = directory.path().join("pqty.lock");
         fs::write(
             &lock,
             serde_json::to_vec(&serde_json::json!({
                 "consumer_requirements": {"providers": ["bootstrap"]},
+                "closure": [
+                    {"provider": "l3backend", "runtime_requests": ["l3backend-pdftex.def", ""]},
+                    {"provider": "static-only", "runtime_requests": []},
+                    {"provider": "duplicate", "runtime_requests": ["l3backend-pdftex.def"]},
+                    {
+                        "provider": "selected",
+                        "runtime_requests": ["shared.def"],
+                        "files": [{"tds_path": "tex/selected/shared.def"}]
+                    }
+                ]
+            }))
+            .expect("lock JSON"),
+        )
+        .expect("lock");
+        let requirements = locked_requirements(&lock);
+        assert_eq!(
+            requirements.explicit,
+            LockedConsumerRequirements {
+                providers: ["bootstrap".to_string()].into_iter().collect(),
+                files: BTreeSet::new(),
+            }
+        );
+        // The locked owner's exact path survives an ambiguous basename.
+        assert_eq!(
+            requirements.runtime_files,
+            [
+                "l3backend-pdftex.def".to_string(),
+                "tex/selected/shared.def".to_string()
+            ]
+            .into_iter()
+            .collect()
+        );
+    }
+
+    #[test]
+    fn only_converged_files_a_refresh_dropped_are_required_again() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let lock = directory.path().join("pqty.lock");
+        fs::write(
+            &lock,
+            serde_json::to_vec(&serde_json::json!({
                 "closure": [{
-                    "provider": "selected",
-                    "runtime_requests": ["shared.def"],
-                    "files": [{"tds_path": "tex/selected/shared.def"}]
+                    "provider": "psnfss",
+                    "files": [
+                        {"tds_path": "tex/latex/psnfss/ot1ptm.fd"},
+                        {"tds_path": "tex/selected/shared.def"}
+                    ]
                 }]
             }))
             .expect("lock JSON"),
         )
         .expect("lock");
-        let requirements = locked_consumer_requirements(&lock);
+        let kept = [
+            "ot1ptm.fd".to_string(),
+            "tex/selected/shared.def".to_string(),
+            "tex/other/shared.def".to_string(),
+            "l3backend-pdftex.def".to_string(),
+        ]
+        .into_iter()
+        .collect();
         assert_eq!(
-            requirements.files,
-            ["tex/selected/shared.def".to_string()]
-                .into_iter()
-                .collect()
+            files_absent_from_lock(&lock, &kept),
+            ["l3backend-pdftex.def", "tex/other/shared.def"]
         );
         assert_eq!(
-            requirements.providers,
-            ["bootstrap".to_string()].into_iter().collect()
+            files_absent_from_lock(&lock, &BTreeSet::new()),
+            Vec::<String>::new()
         );
     }
 
@@ -1058,16 +1545,10 @@ mod tests {
     fn absent_or_invalid_locks_have_no_requirements_to_preserve() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let lock = directory.path().join("pqty.lock");
-        assert_eq!(
-            locked_consumer_requirements(&lock),
-            LockedConsumerRequirements::default()
-        );
+        assert_eq!(locked_requirements(&lock), LockedRequirements::default());
 
         fs::write(&lock, b"not JSON").expect("invalid lock");
-        assert_eq!(
-            locked_consumer_requirements(&lock),
-            LockedConsumerRequirements::default()
-        );
+        assert_eq!(locked_requirements(&lock), LockedRequirements::default());
     }
 
     #[test]
@@ -1166,7 +1647,7 @@ roots = ["shared", "bibliography"]
         let lock = root.join("pqty.lock");
         symlink(&research, &lock).unwrap();
         assert_eq!(
-            locked_consumer_requirements(&lock),
+            locked_requirements(&lock).explicit,
             LockedConsumerRequirements::default()
         );
         let error = client
@@ -1176,7 +1657,7 @@ roots = ["shared", "bibliography"]
         fs::remove_file(&lock).unwrap();
         fs::hard_link(&research, &lock).unwrap();
         assert_eq!(
-            locked_consumer_requirements(&lock),
+            locked_requirements(&lock).explicit,
             LockedConsumerRequirements::default()
         );
         let error = client

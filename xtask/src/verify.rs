@@ -310,10 +310,114 @@ fn platform(selected_bin: Option<&Path>) -> Result<()> {
     )?;
     successful(&doctor)?;
     require_schema(&doctor, "texe.doctor-report/v1")?;
+    faithful_output(&repo, root, &bin)?;
     println!(
         "platform journey passed: both templates and engines, Biber, Unicode paths, offline \
-         behavior, suite compatibility, and byte-identical empty-cache frozen reproduction"
+         behavior, suite compatibility, byte-identical empty-cache frozen reproduction, and \
+         locked hyphenation patterns and font definitions"
     );
+    Ok(())
+}
+
+/// A language and a font family no `\usepackage` names are locked by a
+/// normal build, and reported by a build that may not change its lock.
+fn faithful_output(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
+    let german = root.join("German paper");
+    copy_tree(&repo.join("examples/languages"), &german)?;
+    successful(&texe(
+        root,
+        bin,
+        &["build", "--project", path(&german)?, "--yes", "--json"],
+    )?)?;
+    let log = german.join(".texe/build/output/main.log");
+    require_absent(&log, "No hyphenation patterns were")?;
+    require_contains(&log, "Rechts-schutz-ver-si-che-rungs-ge-sell-schaf-ten")?;
+    require_absent(&log, "No file OT1ptm.fd")?;
+    let lock = german.join("texe.lock");
+    for needle in [
+        "\"provider\": \"hyphen-german\"",
+        "\"provider\": \"psnfss\"",
+    ] {
+        require_contains(&lock, needle)?;
+    }
+    // The locked paper needs neither the network nor a changed lock.
+    let locked = fs::read(&lock)?;
+    successful(&texe(
+        root,
+        bin,
+        &[
+            "build",
+            "--project",
+            path(&german)?,
+            "--frozen",
+            "--offline",
+            "--force",
+            "--strict",
+            "--json",
+        ],
+    )?)?;
+    require(fs::read(&lock)? == locked, "frozen build changed texe.lock")?;
+
+    // A lock from before the font family was selected cannot gain its
+    // package under --frozen: the build says so instead of passing quietly.
+    let plain = root.join("Plain paper");
+    fs::create_dir_all(&plain)?;
+    copy_file(&german.join("texe.toml"), &plain.join("texe.toml"))?;
+    let source = |preamble: &str| {
+        format!(
+            "\\documentclass{{article}}\n{preamble}\\begin{{document}}\nText.\n\\end{{document}}\n"
+        )
+    };
+    fs::write(plain.join("main.tex"), source(""))?;
+    successful(&texe(
+        root,
+        bin,
+        &["build", "--project", path(&plain)?, "--yes", "--json"],
+    )?)?;
+    fs::write(
+        plain.join("main.tex"),
+        source("\\renewcommand{\\rmdefault}{ptm}\n"),
+    )?;
+    let frozen = ["build", "--project", path(&plain)?, "--frozen", "--json"];
+    for cached in [false, true] {
+        let output = texe(root, bin, &frozen)?;
+        require(
+            output.status.success(),
+            "frozen build of a substituted font failed",
+        )?;
+        let report = json(&output)?;
+        require(
+            report["cached"] == cached
+                && report["warnings"][0]["kind"] == "missing-font-definition",
+            format!("a substituted font was not reported first (cached: {cached}): {report}"),
+        )?;
+    }
+    let mut strict = frozen.to_vec();
+    strict.push("--strict");
+    let output = texe(root, bin, &strict)?;
+    let error = json(&output)?;
+    require(
+        output.status.code() == Some(6)
+            && error["schema"] == "texe.error/v1"
+            && error["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("missing-font-definition")),
+        format!("--strict accepted a substituted font: {error}"),
+    )?;
+    // Without --frozen the same paper gains the package and the real font.
+    successful(&texe(
+        root,
+        bin,
+        &[
+            "build",
+            "--project",
+            path(&plain)?,
+            "--yes",
+            "--strict",
+            "--json",
+        ],
+    )?)?;
+    require_contains(&plain.join("texe.lock"), "\"provider\": \"psnfss\"")?;
     Ok(())
 }
 
@@ -1190,11 +1294,45 @@ fn successful(output: &Output) -> Result<()> {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         ),
-    )
+    )?;
+    match serde_json::from_slice::<Value>(&output.stdout) {
+        Ok(report) => require_faithful_build(&report),
+        Err(_) => Ok(()),
+    }
 }
 
 fn json(output: &Output) -> Result<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// The warning kinds of a build whose PDF is not what the document asks for:
+/// a language hyphenated with the wrong patterns or a substituted font.
+const WRONG_OUTPUT_KINDS: [&str; 2] = ["missing-hyphenation-patterns", "missing-font-definition"];
+
+/// A verification run counts a successful build with a substituted language
+/// or font as a failure: its exit code says nothing about the PDF.
+fn require_faithful_build(report: &Value) -> Result<()> {
+    if report["schema"] != "texe.build-report/v1" {
+        return Ok(());
+    }
+    let wrong = report["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|warning| {
+            warning["kind"]
+                .as_str()
+                .is_some_and(|kind| WRONG_OUTPUT_KINDS.contains(&kind))
+        })
+        .filter_map(|warning| warning["message"].as_str())
+        .collect::<Vec<_>>();
+    require(
+        wrong.is_empty(),
+        format!(
+            "the build succeeded with a PDF that is not what the document asks for:\n{}",
+            wrong.join("\n")
+        ),
+    )
 }
 
 fn require_schema(output: &Output, schema: &str) -> Result<()> {
@@ -1301,4 +1439,29 @@ fn target_directory(repo: &Path) -> Result<PathBuf> {
         .as_str()
         .map(PathBuf::from)
         .ok_or_else(|| message("cargo metadata did not report target_directory"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::require_faithful_build;
+
+    #[test]
+    fn a_build_with_a_substituted_language_or_font_fails_verification() {
+        let report = |kind: &str| {
+            json!({
+                "schema": "texe.build-report/v1",
+                "warnings": [
+                    {"kind": "layout", "message": "Overfull \\hbox"},
+                    {"kind": kind, "message": "substituted"}
+                ]
+            })
+        };
+        assert!(require_faithful_build(&report("latex")).is_ok());
+        assert!(require_faithful_build(&report("missing-hyphenation-patterns")).is_err());
+        assert!(require_faithful_build(&report("missing-font-definition")).is_err());
+        // Other reports have no warnings to judge.
+        assert!(require_faithful_build(&json!({"schema": "texe.doctor-report/v1"})).is_ok());
+    }
 }

@@ -50,8 +50,9 @@ rebuilds on save in VS Code, see the [VS Code guide](docs/vscode.md).
 
 ```sh
 texe build --frozen    # build using the existing lock
-texe build --offline   # build without downloads; requires cached dependencies
+texe build --offline   # forbid downloads; fails if something is not cached yet
 texe build --force     # rebuild even when inputs are unchanged
+texe build --strict    # fail if a language or font had to be substituted
 texe doctor            # check the project and tools
 texe storage           # show project and shared storage
 texe clean --dry-run   # preview removal of generated files
