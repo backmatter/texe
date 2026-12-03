@@ -706,12 +706,18 @@ fn run_bibliography_processor(
     } else {
         processor_log
     };
-    Err(TexeError::Build(format!(
-        "{name} failed for {} with status {}:\n{}",
-        control.path.display(),
-        output.status,
-        detail.trim()
-    )))
+    if let Some(proxy) = &bibtex_proxy {
+        // Best effort: the error below is what matters.
+        let _ = proxy.publish_log(control);
+    }
+    let published_log = control.path.with_extension("blg");
+    Err(super::processor_errors::failure(
+        name,
+        &detail,
+        published_log
+            .strip_prefix(project_root)
+            .unwrap_or(&published_log),
+    ))
 }
 
 /// BibTeX interprets a resource beginning with `./` relative to its process
@@ -805,6 +811,20 @@ impl BibtexControlProxy {
             .last()
             .ok_or_else(|| TexeError::Build("Invalid bibliography control path".into()))?;
         super::generated::write(anchor, &absolute.with_extension("bbl"), &bytes)?;
+        self.publish_log(control)
+    }
+
+    /// Keep BibTeX's transcript beside the document's own `.aux`, where a
+    /// failed run's error message points and the proxy's files do not last.
+    fn publish_log(&self, control: &BibliographyControl) -> Result<(), TexeError> {
+        let absolute = std::path::absolute(&control.path).map_err(|source| TexeError::Io {
+            path: control.path.clone(),
+            source,
+        })?;
+        let anchor = absolute
+            .ancestors()
+            .last()
+            .ok_or_else(|| TexeError::Build("Invalid bibliography control path".into()))?;
         let blg = self.blg();
         if let Ok(bytes) = super::generated::read_local(&blg, super::generated::MAX_METADATA) {
             super::generated::write(anchor, &absolute.with_extension("blg"), &bytes)?;
