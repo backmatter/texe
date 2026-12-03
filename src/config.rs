@@ -87,6 +87,26 @@ pub struct ProjectManifest {
     /// Package-resolution and materialization configuration.
     #[serde(default)]
     pub packages: PackagesConfig,
+    /// Languages the paper is typeset in, beyond what its sources declare.
+    #[serde(default, skip_serializing_if = "LanguagesConfig::is_empty")]
+    pub languages: LanguagesConfig,
+}
+
+/// Languages whose hyphenation patterns the build must provide.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanguagesConfig {
+    /// Hyphenation languages to lock in addition to the ones texe reads from
+    /// the paper's Babel and Polyglossia declarations: TeX Live pattern names
+    /// (`ngerman`, `ukenglish`) or Babel language names (`british`).
+    #[serde(default)]
+    pub hyphenation: Vec<String>,
+}
+
+impl LanguagesConfig {
+    fn is_empty(&self) -> bool {
+        self.hyphenation.is_empty()
+    }
 }
 
 /// Project-owned paths and generated inputs.
@@ -529,6 +549,43 @@ roots = ["vendor/natbib"]
                 "accepted non-portable entry {unsafe_entry:?}"
             );
         }
+    }
+
+    #[test]
+    fn explicit_hyphenation_languages_are_names_listed_once() {
+        const BASE: &str = "schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n\
+                            [toolchain]\nengine = \"pdflatex\"\n";
+        let plain: ProjectManifest = toml::from_str(BASE).expect("manifest parses");
+        // A paper that names no language keeps the manifest it always had,
+        // and with it its build fingerprint.
+        assert!(!serde_json::to_string(&plain).unwrap().contains("languages"));
+
+        let mut manifest: ProjectManifest = toml::from_str(&format!(
+            "{BASE}[languages]\nhyphenation = [\"ngerman\", \"ukenglish\"]\n"
+        ))
+        .expect("manifest parses");
+        manifest.validate().expect("manifest validates");
+        assert_eq!(manifest.languages.hyphenation, ["ngerman", "ukenglish"]);
+        assert!(
+            serde_json::to_string(&manifest)
+                .unwrap()
+                .contains("\"hyphenation\":[\"ngerman\",\"ukenglish\"]")
+        );
+
+        for invalid in [
+            vec!["ngerman", "ngerman"],
+            vec![""],
+            vec!["../german"],
+            vec!["german french"],
+        ] {
+            manifest.languages.hyphenation = invalid.iter().map(ToString::to_string).collect();
+            assert!(manifest.validate().is_err(), "accepted {invalid:?}");
+        }
+        assert!(
+            toml::from_str::<ProjectManifest>(&format!("{BASE}[languages]\nmain = \"german\"\n"))
+                .is_err(),
+            "unknown language settings must not be ignored"
+        );
     }
 
     #[test]

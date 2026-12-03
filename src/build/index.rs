@@ -373,12 +373,14 @@ fn run_makeindex(
     } else {
         processor_log
     };
-    Err(TexeError::Build(format!(
-        "MakeIndex failed for {} with status {}:\n{}",
-        control.input.display(),
-        output.status,
-        detail.trim()
-    )))
+    Err(super::processor_errors::failure(
+        "MakeIndex",
+        &detail,
+        control
+            .log
+            .strip_prefix(project_root)
+            .unwrap_or(&control.log),
+    ))
 }
 
 fn resolve_makeindex(

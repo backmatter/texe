@@ -7,13 +7,15 @@ use crate::config::StarterTemplate;
 
 #[derive(Debug, Parser)]
 #[command(
-    version,
+    version = env!("TEXE_VERSION"),
     long_version = concat!(
-        env!("CARGO_PKG_VERSION"),
+        env!("TEXE_VERSION"),
         "\ntarget: ",
         env!("TEXE_BUILD_TARGET"),
         "\ncommand suite: pqty ",
         env!("TEXE_PQTY_VERSION"),
+        " at ",
+        env!("TEXE_PQTY_REVISION"),
         " (",
         env!("TEXE_PQTY_CAPABILITIES"),
         ")"
@@ -75,14 +77,22 @@ pub(crate) enum Command {
     },
     /// Prepare and activate a verified portable environment without modifying sources or texe.toml.
     Environment {
+        /// Project directory that contains texe.toml.
         #[arg(long)]
         project: PathBuf,
+        /// Environment descriptor (`texe.environment/v1` JSON) naming the
+        /// engine, the package lock and the checksums of the files below.
         #[arg(long)]
         descriptor: PathBuf,
+        /// Package bundle the descriptor describes; its size and SHA-256 are
+        /// verified before anything is imported.
         #[arg(long)]
         bundle: PathBuf,
+        /// Native engine runtime archive, required by a Shipout descriptor
+        /// whose runtime is not installed yet.
         #[arg(long)]
         runtime: Option<PathBuf>,
+        /// Do not access the network; use only the bundle and local caches.
         #[arg(long)]
         offline: bool,
     },
@@ -118,19 +128,27 @@ pub(crate) enum Command {
     },
     /// Check and adopt an existing paper for texe and VS Code.
     Adopt {
+        /// Directory of the existing paper.
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Root LaTeX source. Detected when omitted.
         #[arg(long)]
         entry: Option<PathBuf>,
+        /// Engine command: pdflatex, xelatex or lualatex. Detected from the
+        /// sources and editor settings when omitted.
         #[arg(long)]
         engine: Option<String>,
         /// Inspect compatibility without writing files or downloading anything.
         #[arg(long)]
         check: bool,
+        /// Accept the detected choices and the first-build download without
+        /// prompting.
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Write the project files but skip the first build.
         #[arg(long)]
         no_build: bool,
+        /// Leave VS Code settings and extensions untouched.
         #[arg(long)]
         no_editor: bool,
         /// Accept the editor setting conflicts shown by the compatibility check.
@@ -184,6 +202,11 @@ pub(crate) enum Command {
         /// Build even when nothing has changed since the last build.
         #[arg(long)]
         force: bool,
+        /// Fail when the PDF cannot be what the document asks for: a selected
+        /// language without hyphenation patterns or a font family without
+        /// its definition. Without this flag these are reported as warnings.
+        #[arg(long)]
+        strict: bool,
         /// Rehash every installed managed runtime and component file now,
         /// rather than on the recorded verification interval.
         #[arg(long)]
@@ -263,4 +286,37 @@ pub(crate) enum Command {
         #[arg(long)]
         project: Option<PathBuf>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    use super::Cli;
+
+    fn undescribed(command: &clap::Command, path: &str, found: &mut Vec<String>) {
+        for argument in command
+            .get_arguments()
+            .filter(|argument| !argument.is_hide_set() && argument.get_help().is_none())
+        {
+            found.push(format!("{path} {}", argument.get_id()));
+        }
+        for subcommand in command
+            .get_subcommands()
+            .filter(|subcommand| !subcommand.is_hide_set())
+        {
+            let path = format!("{path} {}", subcommand.get_name());
+            if subcommand.get_about().is_none() {
+                found.push(path.clone());
+            }
+            undescribed(subcommand, &path, found);
+        }
+    }
+
+    #[test]
+    fn every_visible_command_and_argument_is_described_in_help() {
+        let mut found = Vec::new();
+        undescribed(&Cli::command(), "texe", &mut found);
+        assert!(found.is_empty(), "no help text for: {found:#?}");
+    }
 }

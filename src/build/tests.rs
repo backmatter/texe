@@ -775,6 +775,7 @@ fn changing_sources_between_render_and_cache_record_forces_the_next_render() {
             "environment",
             root,
             std::slice::from_ref(&pdf),
+            &[],
         )
         .unwrap();
         let rendered = crate::state::source_fingerprint(root, &manifest)
@@ -801,6 +802,7 @@ fn changing_sources_between_render_and_cache_record_forces_the_next_render() {
                 "environment",
                 root,
                 std::slice::from_ref(&pdf),
+                &[],
             )
         })
         .unwrap();
@@ -833,6 +835,7 @@ fn changing_sources_between_render_and_cache_record_forces_the_next_render() {
                     "environment",
                     root,
                     std::slice::from_ref(&pdf),
+                    &[],
                 )
             },
         )
@@ -878,6 +881,7 @@ fn edit_and_revert_during_cache_record_is_detected_even_with_the_original_mtime(
             "environment",
             root,
             std::slice::from_ref(&pdf),
+            &[],
         )
     })
     .unwrap();
@@ -908,6 +912,7 @@ fn an_unavailable_render_source_snapshot_disables_and_removes_the_no_op_cache() 
         "environment",
         root,
         std::slice::from_ref(&pdf),
+        &[],
     )
     .unwrap();
     super::record_if_sources_unchanged(root, &manifest, &state_path, None, || {

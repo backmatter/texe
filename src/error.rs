@@ -64,7 +64,15 @@ pub enum TexeError {
     },
     /// An external process returned an unsuccessful status.
     #[error(
-        "{tool} failed with status {status:?}{detail}",
+        "{tool} {outcome}{detail}",
+        tool = tool.file_name().map_or_else(
+            || tool.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        outcome = status.map_or_else(
+            || "was stopped before it finished".to_string(),
+            |code| format!("exited with status {code}"),
+        ),
         detail = if stderr.is_empty() {
             String::new()
         } else {
@@ -82,9 +90,27 @@ pub enum TexeError {
     /// Managed toolchain provisioning or validation failed.
     #[error("toolchain error: {0}")]
     Toolchain(String),
+    /// The paper's packages could not be resolved, downloaded or installed.
+    #[error("{message}")]
+    Packages {
+        /// What texe was doing and what stopped it.
+        message: String,
+        /// The next step for this particular failure.
+        action: String,
+        /// True when the failure was a download that could not be made.
+        network: bool,
+    },
     /// The document build failed.
     #[error("build error: {0}")]
     Build(String),
+    /// A build stage outside the paper's source failed, with its own next step.
+    #[error("{message}")]
+    Stage {
+        /// What failed, leading with the actual cause.
+        message: String,
+        /// The next step for this particular failure.
+        action: String,
+    },
     /// Saved inputs changed while the compiler was rendering them.
     #[error("The paper changed during its build. The previous PDF has been kept.")]
     SourcesChanged,
@@ -99,17 +125,23 @@ impl TexeError {
             Self::Manifest(_) | Self::Toml { .. } | Self::Json { .. } => ux::ErrorCategory::Project,
             Self::Prompt(message) if message == "cancelled" => ux::ErrorCategory::Cancelled,
             Self::Usage(_) | Self::Prompt(_) => ux::ErrorCategory::Usage,
-            Self::Network { .. } => ux::ErrorCategory::Network,
-            Self::ToolNotFound(_) | Self::Toolchain(_) => ux::ErrorCategory::Tool,
-            Self::Build(_) | Self::SourcesChanged | Self::Process { .. } | Self::Diagnostic(_) => {
-                ux::ErrorCategory::Build
+            Self::Network { .. } | Self::Packages { network: true, .. } => {
+                ux::ErrorCategory::Network
             }
+            Self::ToolNotFound(_) | Self::Toolchain(_) => ux::ErrorCategory::Tool,
+            Self::Build(_)
+            | Self::Stage { .. }
+            | Self::Packages { .. }
+            | Self::SourcesChanged
+            | Self::Process { .. }
+            | Self::Diagnostic(_) => ux::ErrorCategory::Build,
             Self::Io { .. } | Self::Spawn { .. } => ux::ErrorCategory::System,
         }
     }
 
-    pub(crate) fn action(&self) -> Option<&'static str> {
+    pub(crate) fn action(&self) -> Option<&str> {
         match self {
+            Self::Packages { action, .. } | Self::Stage { action, .. } => Some(action),
             Self::Usage(_) => Some("correct the command using `texe --help`, then try again"),
             Self::Manifest(message) if message.contains("could not find texe.toml") => {
                 Some("run `texe` to create a paper, or `texe init` in an existing LaTeX folder")
@@ -125,7 +157,8 @@ impl TexeError {
                 "reinstall the complete texe command suite so texe, pqty, and pqty-fls are together",
             ),
             Self::Network { .. } => Some(
-                "check the connection and retry, or use `texe build --offline` with a populated cache",
+                "check the connection and retry; everything already downloaded is kept, and \
+                 `--offline` only builds from what has been downloaded",
             ),
             Self::Toolchain(_) => Some("run `texe doctor --verbose` for the failing tool and path"),
             Self::Build(message)
@@ -135,9 +168,12 @@ impl TexeError {
                     "update texe to a compatible release or export the project environment again; use `--verbose` for details",
                 )
             }
-            Self::Build(_) | Self::Process { .. } => Some(
+            Self::Build(_) => Some(
                 "fix the first source error shown above, then build again; use `--verbose` for the full engine detail",
             ),
+            Self::Process { .. } => {
+                Some("run `texe doctor --verbose` to check the tools, then build again")
+            }
             Self::SourcesChanged => Some("build the latest saved paper again"),
             Self::Diagnostic(_) => None,
             Self::Io { .. } | Self::Json { .. } | Self::Spawn { .. } => {

@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use crate::progress::PhaseKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,13 +135,26 @@ impl LiveProgress {
     }
 }
 
+/// How long redirected output may stay silent while the build works.
+const PLAIN_QUIET_LIMIT: Duration = Duration::from_secs(10);
+
 #[derive(Default)]
 pub(super) struct PlainProgress {
     stage: Option<LiveStage>,
+    /// What the build is doing inside the stage.
+    activity: Option<PhaseKind>,
+    /// When the last line was written, for the "still working" line.
+    last_line: Option<Instant>,
 }
 
 impl PlainProgress {
     pub(super) fn update(&mut self, kind: PhaseKind) -> Vec<String> {
+        self.update_at(kind, Instant::now())
+    }
+
+    fn update_at(&mut self, kind: PhaseKind, now: Instant) -> Vec<String> {
+        self.activity = Some(kind);
+        self.last_line.get_or_insert(now);
         let stage = LiveStage::from_phase(kind, self.stage);
         if self.stage == Some(stage) {
             return Vec::new();
@@ -152,10 +167,37 @@ impl PlainProgress {
             .collect::<Vec<_>>();
         messages.push(active_stage_message(stage, kind, ""));
         self.stage = Some(stage);
+        self.last_line = Some(now);
         messages
     }
 
+    /// Another line was written on the build's behalf (download progress).
+    pub(super) fn wrote_line(&mut self, now: Instant) {
+        self.last_line = Some(now);
+    }
+
+    /// A line for a stage that has printed nothing for a while: a log that
+    /// stops moving reads as a hung build. `elapsed` is the build's age.
+    pub(super) fn heartbeat(&mut self, now: Instant, elapsed: Duration) -> Option<String> {
+        let (Some(_), Some(activity), Some(last_line)) =
+            (self.stage, self.activity, self.last_line)
+        else {
+            return None;
+        };
+        if now.saturating_duration_since(last_line) < PLAIN_QUIET_LIMIT {
+            return None;
+        }
+        self.last_line = Some(now);
+        let stage = self.stage?;
+        Some(format!(
+            "still {} · {} so far",
+            plain_activity(stage, activity),
+            super::format_duration(elapsed)
+        ))
+    }
+
     pub(super) fn complete(&mut self) -> Vec<String> {
+        self.activity = None;
         self.stage
             .take()
             .map(|stage| vec![stage.completed().to_string()])
@@ -164,7 +206,24 @@ impl PlainProgress {
 
     pub(super) fn fail(&mut self) -> Vec<String> {
         self.stage = None;
+        self.activity = None;
         vec!["Build stopped".to_string()]
+    }
+}
+
+const fn plain_activity(stage: LiveStage, kind: PhaseKind) -> &'static str {
+    match kind {
+        PhaseKind::Toolchain => "preparing the LaTeX environment",
+        // After an engine pass, package work is about what that pass loaded.
+        PhaseKind::Package if matches!(stage, LiveStage::Requirements | LiveStage::Pdf) => {
+            "matching what the document loaded with its packages"
+        }
+        PhaseKind::Package => "resolving and installing packages",
+        PhaseKind::Format => "generating the LaTeX format for these packages",
+        PhaseKind::EngineDiscovery => "running LaTeX to find what the document loads",
+        PhaseKind::EngineFinal => "running LaTeX",
+        PhaseKind::Bibliography => "building the bibliography",
+        PhaseKind::Index => "building the index",
     }
 }
 
@@ -191,4 +250,52 @@ fn active_stage_message(stage: LiveStage, kind: PhaseKind, detail: &str) -> Stri
 fn live_stage_message(stage: LiveStage, kind: PhaseKind, detail: &str) -> String {
     let step = stage.step();
     format!("[{step}/4] {}", active_stage_message(stage, kind, detail))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::PlainProgress;
+    use crate::progress::PhaseKind;
+
+    #[test]
+    fn a_quiet_stage_reports_that_it_is_still_working() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut progress = PlainProgress::default();
+        assert_eq!(progress.heartbeat(at(60), Duration::from_mins(1)), None);
+        progress.update_at(PhaseKind::Package, at(0));
+        assert_eq!(progress.heartbeat(at(9), Duration::from_secs(9)), None);
+        // The format is generated inside the package stage without a line.
+        assert_eq!(
+            progress.update_at(PhaseKind::Format, at(9)),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            progress
+                .heartbeat(at(10), Duration::from_secs(10))
+                .as_deref(),
+            Some("still generating the LaTeX format for these packages · 10s so far")
+        );
+        assert_eq!(progress.heartbeat(at(15), Duration::from_secs(15)), None);
+        // A download line counts as progress.
+        progress.wrote_line(at(19));
+        assert_eq!(progress.heartbeat(at(25), Duration::from_secs(25)), None);
+        assert!(
+            progress
+                .heartbeat(at(29), Duration::from_secs(29))
+                .is_some()
+        );
+        progress.update_at(PhaseKind::EngineFinal, at(30));
+        progress.update_at(PhaseKind::Package, at(31));
+        assert_eq!(
+            progress
+                .heartbeat(at(41), Duration::from_secs(41))
+                .as_deref(),
+            Some("still matching what the document loaded with its packages · 41s so far")
+        );
+        progress.complete();
+        assert_eq!(progress.heartbeat(at(90), Duration::from_secs(90)), None);
+    }
 }

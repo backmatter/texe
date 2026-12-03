@@ -1,0 +1,11 @@
+% A German paper set in Times: the language comes from a class option and
+% the font family is selected without loading a font package. Both need
+% packages no \usepackage names: hyphenation patterns and font definitions.
+\documentclass[ngerman]{article}
+\usepackage{babel}
+\renewcommand{\rmdefault}{ptm}
+\begin{document}
+\showhyphens{Rechtsschutzversicherungsgesellschaften}
+Rechtsschutzversicherungsgesellschaften sind Versicherungsunternehmen, die
+ausschlie\ss lich die Rechtsschutzversicherung betreiben.
+\end{document}

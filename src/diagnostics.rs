@@ -120,18 +120,53 @@ pub(crate) fn from_engine_log(
     let logical_log = unwrap_log(log);
     let original = primary_original(&logical_log, process_stdout, process_stderr);
     let evidence = format!("{original}\n{logical_log}");
-    let (family, message, explanation, action) = classify(&evidence, &original);
+    let (family, mut message, mut explanation, mut action) = classify(&evidence, &original);
+    let missing = (family == "missing-input")
+        .then(|| missing_file(&original))
+        .flatten();
+    if let Some(name) = &missing {
+        message = format!("LaTeX could not find `{name}`.");
+        if let Some(figure) = name.strip_suffix("-eps-converted-to.pdf") {
+            // The one case where the shell-escape note of every graphicx
+            // document matters, explained where it stops the build.
+            message = format!("The EPS figure `{figure}.eps` could not be converted to PDF.");
+            explanation = "pdfLaTeX converts an EPS figure by running `epstopdf`, which needs \
+                           shell escape. texe builds with shell escape off by default."
+                .to_string();
+            action = "convert the figure to PDF once and include that, or set \
+                      `shell_escape = true` under `[toolchain]` in texe.toml"
+                .to_string();
+        } else if let Some(package) = name
+            .strip_suffix(".sty")
+            .or_else(|| name.strip_suffix(".cls"))
+        {
+            explanation = format!(
+                "`{package}` is neither in the project nor in the TeX Live snapshot this paper \
+                 builds with."
+            );
+            action = "check the spelling of the name; a package or class of your own belongs \
+                      in the project or in a directory listed under `[inputs].roots`"
+                .to_string();
+        }
+    }
     let location = locate(&logical_log, entry).map(|(file, line)| {
         let safe_file = confined_file(project_root, &file).unwrap_or_else(|| entry.to_path_buf());
-        let source = crate::build::generated::read(
+        let contents = crate::build::generated::read(
             project_root,
             project_root,
             &project_root.join(&safe_file),
             crate::build::generated::MAX_METADATA,
         )
         .ok()
-        .and_then(|contents| String::from_utf8(contents).ok())
-        .and_then(|contents| {
+        .and_then(|contents| String::from_utf8(contents).ok());
+        // TeX reports a missing file where it stopped reading, which is the
+        // line after the command that asked for it.
+        let line = missing
+            .as_deref()
+            .zip(contents.as_deref())
+            .and_then(|(name, contents)| requesting_line(contents, line, name))
+            .unwrap_or(line);
+        let source = contents.and_then(|contents| {
             contents
                 .lines()
                 .nth(line.saturating_sub(1))
@@ -288,6 +323,34 @@ fn classify_dependencies(lower: &str) -> Option<Classification> {
         ));
     }
     None
+}
+
+/// The file a "not found" diagnostic names: ``File `name' not found``.
+fn missing_file(original: &str) -> Option<String> {
+    let lower = original.to_ascii_lowercase();
+    let start = lower.find("file `").or_else(|| lower.find("file '"))? + "file `".len();
+    let name = &original[start..];
+    let name = name[..name.find('\'')?].trim();
+    (!name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control))
+        .then(|| name.to_string())
+}
+
+/// The nearest line at or above `reported` that names the missing file,
+/// with or without the extension TeX appended.
+fn requesting_line(source: &str, reported: usize, name: &str) -> Option<usize> {
+    let stem = name
+        .rsplit_once('.')
+        .map_or(name, |(stem, _)| stem)
+        .rsplit('/')
+        .next()
+        .filter(|stem| !stem.is_empty())?;
+    source
+        .lines()
+        .take(reported)
+        .enumerate()
+        .filter(|(_, line)| line.contains(stem))
+        .last()
+        .map(|(index, _)| index + 1)
 }
 
 fn classify_environment(lower: &str) -> Option<Classification> {
@@ -507,6 +570,79 @@ mod tests {
         assert_eq!(diagnostic.family, "undefined-command");
         assert_eq!(diagnostic.location.expect("location").line, 2);
         assert!(diagnostic.explanation.contains("\\includegrphics"));
+    }
+
+    #[test]
+    fn a_missing_package_is_named_and_located_where_it_is_loaded() {
+        // TeX stops reading on the line after the one that asked for the file.
+        let diagnostic = diagnose(
+            "! LaTeX Error: File `nonexistentpkgxyz.sty' not found.\n\n\
+             Type X to quit or <RETURN> to proceed,\n\
+             or enter new name. (Default extension: sty)\n\n\
+             Enter file name: \n\
+             ./main.tex:4: Emergency stop.\n<read *> \n         \n\
+             l.4 \\usepackage\n               {graphicx}^^M\n",
+            "\\documentclass{article}\n\\usepackage{amsmath}\n\
+             \\usepackage{nonexistentpkgxyz}\n\\usepackage{graphicx}\n",
+        );
+        assert_eq!(diagnostic.family, "missing-input");
+        assert_eq!(
+            diagnostic.message,
+            "LaTeX could not find `nonexistentpkgxyz.sty`."
+        );
+        assert!(
+            diagnostic
+                .explanation
+                .starts_with("`nonexistentpkgxyz` is neither in the project"),
+            "{}",
+            diagnostic.explanation
+        );
+        assert!(
+            diagnostic.action.contains("spelling"),
+            "{}",
+            diagnostic.action
+        );
+        let location = diagnostic.location.expect("location");
+        assert_eq!(location.line, 3);
+        assert_eq!(
+            location.source.as_deref(),
+            Some("\\usepackage{nonexistentpkgxyz}")
+        );
+    }
+
+    #[test]
+    fn an_unconverted_eps_figure_explains_shell_escape() {
+        let diagnostic = diagnose(
+            "! Package pdftex.def Error: File `plot-eps-converted-to.pdf' not found: using draft setting.\n\
+             l.3 \\includegraphics{plot.eps}",
+            "a\nb\n\\includegraphics{plot.eps}\n",
+        );
+        assert_eq!(diagnostic.family, "missing-input");
+        assert_eq!(
+            diagnostic.message,
+            "The EPS figure `plot.eps` could not be converted to PDF."
+        );
+        assert!(diagnostic.explanation.contains("shell escape"));
+        assert!(diagnostic.action.contains("shell_escape = true"));
+        assert_eq!(diagnostic.location.expect("location").line, 3);
+    }
+
+    #[test]
+    fn a_missing_file_no_source_line_names_keeps_the_reported_line() {
+        let diagnostic = diagnose(
+            "! LaTeX Error: File `figures/plot.pdf' not found.\nl.2 \\includegraphics{\\figure}",
+            "first\n\\includegraphics{\\figure}\n",
+        );
+        assert_eq!(
+            diagnostic.message,
+            "LaTeX could not find `figures/plot.pdf`."
+        );
+        assert!(
+            diagnostic
+                .explanation
+                .contains("package, source file, image")
+        );
+        assert_eq!(diagnostic.location.expect("location").line, 2);
     }
 
     #[test]

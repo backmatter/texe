@@ -140,6 +140,24 @@
       "properties": {
         "makeindex": { "type": "string", "minLength": 1, "default": "makeindex" }
       }
+    },
+    "languages": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hyphenation": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "description": "Hyphenation languages to lock in addition to the ones read from the paper's Babel and Polyglossia declarations: TeX Live pattern names or Babel language names.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      }
     }
   }
 }

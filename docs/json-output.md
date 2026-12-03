@@ -42,6 +42,25 @@ The build report's `duration_millis` covers the whole operation, including
 project loading, toolchain and package preparation, and publication. A cached
 build reports the time spent validating reuse rather than zero.
 
+## Build warnings
+
+Each entry of the build report's `warnings` has a `kind` and a `message`. The
+kinds are `unresolved-citation`, `unresolved-reference`, `missing-character`,
+`layout` and `latex`, and two that mean the PDF is not what the document asks
+for:
+
+| Kind | Meaning |
+| --- | --- |
+| `missing-hyphenation-patterns` | A selected language has no hyphenation patterns in the locked environment; its text is hyphenated with the wrong patterns. |
+| `missing-font-definition` | A selected font family has no font definition in the locked environment; LaTeX substituted another font. |
+
+These two come first in `warnings`, are repeated by a cached build
+(`"cached": true`) of the same PDF, and only occur when the build could not
+change its lock (`--frozen`, `--offline`, or a hosted build of an existing
+lock). Treat them as failures of the result: `texe build --strict` does so
+itself and exits with a `texe.error/v1` build error after publishing the PDF.
+A message is one complete warning, not one line of the engine log.
+
 ## Viewer status
 
 `texe.viewer-status/v1` reports `state` (`waiting`, `building`, `failed`, or

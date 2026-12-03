@@ -52,6 +52,7 @@ impl ProjectManifest {
         validate_generated_inputs(&self.project.generated)?;
         validate_input_roots("inputs.roots", &self.inputs.roots)?;
         validate_bibliography_roots(&self.bibliography.roots)?;
+        validate_hyphenation_languages(&self.languages.hyphenation)?;
         for (name, value) in [
             ("toolchain.provider", self.toolchain.provider.as_str()),
             ("toolchain.engine", self.toolchain.engine.as_str()),
@@ -169,6 +170,28 @@ fn validate_generated_inputs(inputs: &[GeneratedInput]) -> Result<(), TexeError>
         return Err(TexeError::Manifest(format!(
             "project.generated content exceeds {MAX_GENERATED_INPUT_TOTAL_BYTES} bytes in total"
         )));
+    }
+    Ok(())
+}
+
+fn validate_hyphenation_languages(languages: &[String]) -> Result<(), TexeError> {
+    for (index, language) in languages.iter().enumerate() {
+        if language.is_empty()
+            || language.len() > 64
+            || !language
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(TexeError::Manifest(format!(
+                "languages.hyphenation entry {language:?} is not a language name; use a TeX \
+                 Live hyphenation name such as `ngerman` or a Babel name such as `british`"
+            )));
+        }
+        if languages[..index].contains(language) {
+            return Err(TexeError::Manifest(format!(
+                "languages.hyphenation lists {language} more than once"
+            )));
+        }
     }
     Ok(())
 }
