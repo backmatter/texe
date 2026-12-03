@@ -410,24 +410,10 @@ impl PqtyClient {
         self.checked_output_with_progress(&arguments, project_root, progress)
             .map(|_| ())
             .map_err(|error| {
-                let error = self.package_failure("resolving the paper's packages", error);
-                // The host that could not be reached matters less than what
-                // the paper was missing when texe turned to it.
-                match (error, uncached) {
-                    (
-                        TexeError::Packages {
-                            message,
-                            action,
-                            network: true,
-                        },
-                        Some(needed),
-                    ) => TexeError::Packages {
-                        message: format!("{message}\n  needed: {needed}"),
-                        action,
-                        network: true,
-                    },
-                    (error, _) => error,
-                }
+                name_uncached_requirement(
+                    self.package_failure("resolving the paper's packages", error),
+                    uncached,
+                )
             })
     }
 
@@ -940,6 +926,27 @@ fn uncached_requirement(stderr: &str) -> Option<String> {
     })
 }
 
+/// Add what the paper was missing to a failed download, which matters more
+/// than the host that could not be reached. A failed package archive already
+/// names what is missing; what the caches lacked before it is then stale.
+fn name_uncached_requirement(error: TexeError, uncached: Option<String>) -> TexeError {
+    match (error, uncached) {
+        (
+            TexeError::Packages {
+                message,
+                action,
+                network: true,
+            },
+            Some(needed),
+        ) if !message.contains("/archive/") => TexeError::Packages {
+            message: format!("{message}\n  needed: {needed}"),
+            action,
+            network: true,
+        },
+        (error, _) => error,
+    }
+}
+
 /// Turn a failed pqty run into what the user was waiting for and what to do,
 /// instead of the helper's name and exit status.
 fn describe_package_failure(
@@ -1231,8 +1238,9 @@ mod tests {
         CAPABILITIES_SCHEMA, CONVERGENCE_REPORT_SCHEMA, Capabilities, ENVIRONMENT_SCHEMA,
         LOCK_SCHEMA, LockedConsumerRequirements, LockedRequirements, PROGRESS_SCHEMA, PqtyClient,
         TRACE_REPORT_SCHEMA, TRACE_SCHEMA, UnresolvedInput, append_consumer_requirement_arguments,
-        describe_package_failure, files_absent_from_lock, locked_requirements, package_input_roots,
-        undeclared_language, unresolved_runtime_input_summary,
+        describe_package_failure, files_absent_from_lock, locked_requirements,
+        name_uncached_requirement, package_input_roots, uncached_requirement, undeclared_language,
+        unresolved_runtime_input_summary,
     };
     use crate::ux::ErrorCategory;
     use crate::{ProjectManifest, TexeError};
@@ -1298,6 +1306,32 @@ mod tests {
             "could not download from texlive.info while adding packages the document needs\n  \
              https://texlive.info/a/dehyph-exptl.tar.xz\n  timeout: connect"
         );
+    }
+
+    #[test]
+    fn a_failed_download_names_what_the_caches_lacked_unless_it_names_the_package() {
+        let failed = |url: &str| {
+            name_uncached_requirement(
+                describe_package_failure(
+                    "resolving the paper's packages",
+                    &format!("pqty: fetch {url}: timeout: connect\n"),
+                    Some(1),
+                    false,
+                ),
+                uncached_requirement(
+                    "pqty: offline mode requires cached container content for provider sudoku\n",
+                ),
+            )
+            .to_string()
+        };
+        let registry = failed("https://texlive.info/tlnet/tlpkg/texlive.tlpdb.xz");
+        assert!(
+            registry.ends_with("\n  timeout: connect\n  needed: the package sudoku"),
+            "{registry}"
+        );
+        // The archive that failed is what is missing now.
+        let archive = failed("https://texlive.info/tlnet/archive/tools.tar.xz");
+        assert!(archive.ends_with("\n  timeout: connect"), "{archive}");
     }
 
     #[test]
