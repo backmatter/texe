@@ -1,5 +1,7 @@
 use std::fmt;
 
+use clap::CommandFactory as _;
+
 use crate::app::build_command::run_build;
 use crate::app::doctor::run_doctor;
 use crate::app::maintenance::run_storage;
@@ -21,12 +23,13 @@ pub(crate) fn run_bare(presentation: ux::Presentation) -> Result<(), TexeError> 
                 "next": "texe init --yes"
             }));
         }
-        if !presentation.quiet {
-            println!("texe needs a command when input is redirected.");
-            println!("next: run `texe init --yes` to create a paper without prompts");
-            println!("help: run `texe --help` to see every command");
-        }
-        return Ok(());
+        // Without a terminal there is no menu to show, and a script that
+        // forgot its command must not read a zero exit as work done.
+        return Err(TexeError::Usage(format!(
+            "texe needs a command when input is not a terminal; `texe init --yes` creates a \
+             paper without prompts\n\n{}",
+            crate::cli::Cli::command().render_help()
+        )));
     }
     match load_project(None) {
         Ok(context) => run_project_menu(&context, presentation),

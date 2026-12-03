@@ -28,19 +28,25 @@ for binary in texe pqty pqty-fls; do
   [[ -f "$path" ]] && rm -- "$path"
 done
 if [[ "$prefix" == "${HOME:?}/.local" ]]; then
-  case "$(uname -s)" in
-    Darwin) profile="$HOME/.zprofile" ;;
-    *) profile="$HOME/.profile" ;;
-  esac
-  if [[ -f "$profile" ]] && grep -Fq "# >>> texe PATH" "$profile"; then
-    temporary="$(mktemp "${TMPDIR:-/tmp}/texe-profile.XXXXXX")"
-    awk '
-      $0 == "# >>> texe PATH" { owned = 1; next }
-      $0 == "# <<< texe PATH" { owned = 0; next }
-      !owned { print }
-    ' "$profile" > "$temporary"
-    mv -- "$temporary" "$profile"
-  fi
+  # Every startup file install.sh may have added its marked block to.
+  for profile in \
+    "$HOME/.profile" \
+    "$HOME/.zprofile" \
+    "${ZDOTDIR:-$HOME}/.zshrc" \
+    "$HOME/.bashrc" \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; do
+    if [[ -f "$profile" ]] && grep -Fq "# >>> texe PATH" "$profile"; then
+      temporary="$(mktemp "${TMPDIR:-/tmp}/texe-profile.XXXXXX")"
+      awk '
+        $0 == "# >>> texe PATH" { owned = 1; next }
+        $0 == "# <<< texe PATH" { owned = 0; next }
+        !owned { print }
+      ' "$profile" > "$temporary"
+      # Keep the file's own permissions; mktemp creates a private file.
+      cat -- "$temporary" > "$profile"
+      rm -f -- "$temporary"
+    fi
+  done
 fi
 echo "removed texe application files from $prefix/bin"
 echo "managed runtimes and caches were kept"

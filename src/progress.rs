@@ -149,6 +149,8 @@ impl Progress {
         }));
         if interactive {
             spawn_live_ticker(&inner);
+        } else if plain {
+            spawn_plain_ticker(&inner);
         }
         Self {
             inner,
@@ -293,6 +295,9 @@ impl Progress {
                 }
             } else {
                 eprintln!("texe: {message}");
+                if let Some(plain) = self.inner.lock().expect("progress mutex").plain.as_mut() {
+                    plain.wrote_line(Instant::now());
+                }
             }
         }
         if self.enabled
@@ -494,6 +499,33 @@ impl Progress {
             emit_plain(plain.fail());
         }
     }
+}
+
+/// Redirected output has no spinner: say so when a stage stays silent.
+fn spawn_plain_ticker(inner: &Arc<Mutex<ProgressInner>>) {
+    let weak = Arc::downgrade(inner);
+    let _ = std::thread::Builder::new()
+        .name("texe-progress-heartbeat".to_string())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let mut inner = inner.lock().expect("progress mutex");
+                if inner.lifecycle == ProgressLifecycle::Finished {
+                    break;
+                }
+                let elapsed = inner.started.elapsed();
+                if let Some(message) = inner
+                    .plain
+                    .as_mut()
+                    .and_then(|plain| plain.heartbeat(Instant::now(), elapsed))
+                {
+                    emit_plain([message]);
+                }
+            }
+        });
 }
 
 fn spawn_live_ticker(inner: &Arc<Mutex<ProgressInner>>) {

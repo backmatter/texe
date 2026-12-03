@@ -153,15 +153,31 @@ case ":${PATH:-}:" in
   *":$prefix/bin:"*) echo "run: texe" ;;
   *)
     if [[ -n "${HOME:-}" && "$prefix" == "$HOME/.local" ]]; then
-      marker="# >>> texe PATH"
-      if ! grep -Fq "$marker" "$profile" 2>/dev/null; then
+      # Add one marked block to a startup file unless it already has one.
+      add_to_path() {
+        local file="$1" line="$2" marker="# >>> texe PATH"
+        grep -Fq "$marker" "$file" 2>/dev/null && return 0
+        mkdir -p "$(dirname "$file")"
         {
           echo
           echo "$marker"
-          echo 'export PATH="$HOME/.local/bin:$PATH"'
+          echo "$line"
           echo "# <<< texe PATH"
-        } >> "$profile"
-      fi
+        } >> "$file"
+      }
+      posix_line='export PATH="$HOME/.local/bin:$PATH"'
+      add_to_path "$profile" "$posix_line"
+      # The login profile does not reach every terminal: zsh never reads
+      # ~/.profile, fish reads neither, and a terminal window usually starts
+      # a non-login bash. Also tell the shell this account actually uses.
+      case "${SHELL:-}" in
+        */zsh) add_to_path "${ZDOTDIR:-$HOME}/.zshrc" "$posix_line" ;;
+        */bash) add_to_path "$HOME/.bashrc" "$posix_line" ;;
+        */fish)
+          add_to_path "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" \
+            'fish_add_path --global "$HOME/.local/bin"'
+          ;;
+      esac
       echo "open a new terminal, then run: texe"
     else
       echo "add $prefix/bin to PATH, then run: texe"

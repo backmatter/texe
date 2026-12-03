@@ -8,11 +8,14 @@ Python, or Node.js.
 
 | Computer | How to recognize it |
 | --- | --- |
-| Linux x86-64 | A 64-bit Intel or AMD computer. `uname -m` prints `x86_64`. |
+| Linux x86-64 | A 64-bit Intel or AMD computer with glibc 2.34 or newer. `uname -m` prints `x86_64`; `ldd --version` prints the glibc version. |
 | Windows x86-64 | Settings → System → About shows an x64-based processor, not ARM. |
 | macOS Apple Silicon | About This Mac shows an Apple chip such as M1, M2, M3, or M4, not Intel. |
 
-Intel Macs, ARM Linux, and Windows on ARM are not supported.
+Intel Macs, ARM Linux, and Windows on ARM are not supported. On Linux, glibc
+2.34 means Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9 or newer; older
+distributions and musl-based ones such as Alpine cannot run the release
+binaries.
 
 ## Install
 
@@ -33,7 +36,10 @@ installs below `~/.local/bin` on macOS and Linux or into
 `%LOCALAPPDATA%\Programs\texe` on Windows. It never needs `sudo` or an
 administrator prompt, does not install Homebrew, and does not ask you to disable
 Gatekeeper. It adds its directory to your command path only when that directory
-is not already there.
+is not already there: on Linux in `~/.profile`, on macOS in `~/.zprofile`, and
+also in the startup file of the shell you use when that shell does not read
+those (`~/.zshrc`, `~/.bashrc`, or `~/.config/fish/config.fish`). Each addition
+is a marked block that `uninstall.sh` removes again.
 
 Open a new terminal window afterward, then check the installation:
 

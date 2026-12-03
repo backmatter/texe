@@ -2,10 +2,69 @@ use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 fn main() {
+    emit_version();
     emit_suite_metadata();
     embed_toolchain_recipes();
+}
+
+/// `TEXE_VERSION`: the package version for a release, and the version plus
+/// the Git revision for anything else, so a build from `main` or a branch
+/// cannot be mistaken for the release it follows.
+///
+/// A release is a build of the commit tagged `v<version>`, or of a source
+/// tree without Git metadata (the crates.io package). `TEXE_BUILD_REVISION`
+/// names the revision for such a tree when it is not a release, as in a
+/// container build that copies the sources of a pinned commit.
+fn emit_version() {
+    println!("cargo:rerun-if-env-changed=TEXE_BUILD_REVISION");
+    let version = env::var("CARGO_PKG_VERSION").expect("Cargo provides CARGO_PKG_VERSION");
+    let revision = env::var("TEXE_BUILD_REVISION")
+        .ok()
+        .map(|revision| revision.trim().to_string())
+        .filter(|revision| !revision.is_empty())
+        .or_else(checkout_revision);
+    let version = match revision {
+        Some(revision) => {
+            let short = revision.chars().take(12).collect::<String>();
+            format!("{version}+{short}")
+        }
+        None => version,
+    };
+    println!("cargo:rustc-env=TEXE_VERSION={version}");
+}
+
+/// The checked-out commit, unless it is the one tagged as this version.
+fn checkout_revision() -> Option<String> {
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR")?);
+    let git = |arguments: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&manifest_dir)
+            .args(arguments)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    // An unpacked crate inside someone else's repository is not a checkout.
+    let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    if top.canonicalize().ok()? != manifest_dir.canonicalize().ok()? {
+        return None;
+    }
+    for path in ["HEAD", "logs/HEAD"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", path]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let revision = git(&["rev-parse", "HEAD"])?;
+    let release_tag = format!("v{}", env::var("CARGO_PKG_VERSION").ok()?);
+    let tagged = git(&["tag", "--points-at", "HEAD"])
+        .is_some_and(|tags| tags.lines().any(|tag| tag.trim() == release_tag));
+    (!tagged).then_some(revision)
 }
 
 fn emit_suite_metadata() {
@@ -16,6 +75,7 @@ fn emit_suite_metadata() {
     let suite = fs::read_to_string("suite.lock.toml").expect("read suite.lock.toml");
     for (key, environment) in [
         ("pqty_version", "TEXE_PQTY_VERSION"),
+        ("pqty_revision", "TEXE_PQTY_REVISION"),
         ("pqty_capabilities_schema", "TEXE_PQTY_CAPABILITIES"),
     ] {
         let value = suite
@@ -25,6 +85,13 @@ fn emit_suite_metadata() {
                     .and_then(|value| value.strip_suffix('"'))
             })
             .unwrap_or_else(|| panic!("suite.lock.toml is missing {key}"));
+        // The pinned revision says which pqty this is; its version alone is
+        // also the version of every unreleased commit after that release.
+        let value = if key == "pqty_revision" {
+            value.chars().take(12).collect::<String>()
+        } else {
+            value.to_string()
+        };
         println!("cargo:rustc-env={environment}={value}");
     }
 }

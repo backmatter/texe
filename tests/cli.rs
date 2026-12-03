@@ -194,15 +194,21 @@ fn watch_is_a_first_class_cli_workflow() {
 }
 
 #[test]
-fn redirected_bare_texe_never_prompts_and_gives_a_scriptable_next_step() {
+fn redirected_bare_texe_never_prompts_and_fails_with_the_help() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let output = texe(directory.path(), &[]);
-    assert_success(&output);
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim_end(),
-        fixture(include_str!("fixtures/transcripts/bare-redirected.txt"))
+    // Doing nothing is not success: a script that lost its command must see it.
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with(&fixture(include_str!(
+            "fixtures/transcripts/bare-redirected.txt"
+        ))),
+        "{stderr}"
     );
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert!(stderr.contains("Usage: texe"), "{stderr}");
+    assert!(stderr.contains("build "), "{stderr}");
     assert!(!directory.path().join("texe.toml").exists());
 }
 
@@ -314,6 +320,37 @@ fn version_identifies_the_native_target_and_suite_protocol() {
     assert!(version.contains(env!("CARGO_PKG_VERSION")));
     assert!(version.contains("target:"));
     assert!(version.contains("pqty.capabilities/v1"));
+}
+
+#[test]
+fn version_tells_a_release_from_any_other_build_and_names_the_pqty_revision() {
+    let output = texe(Path::new("."), &["-V"]);
+    assert_success(&output);
+    let short = String::from_utf8_lossy(&output.stdout);
+    let version = short.trim().strip_prefix("texe ").expect("texe <version>");
+    // A release prints the bare version; any other build adds its revision.
+    if let Some(revision) = version.strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+")) {
+        assert_eq!(revision.len(), 12, "{version}");
+        assert!(
+            revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{version}"
+        );
+    } else {
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    }
+
+    let output = texe(Path::new("."), &["--version"]);
+    assert_success(&output);
+    let long = String::from_utf8_lossy(&output.stdout);
+    assert!(long.starts_with(short.trim()), "{long}");
+    let pinned = include_str!("../suite.lock.toml")
+        .lines()
+        .find_map(|line| line.strip_prefix("pqty_revision = \""))
+        .expect("pinned pqty revision");
+    assert!(
+        long.contains(&format!(" at {} (", &pinned[..12])),
+        "the suite line does not name the pinned pqty revision: {long}"
+    );
 }
 
 #[test]
