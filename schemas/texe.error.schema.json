@@ -19,6 +19,7 @@
         "message": { "type": "string" },
         "action": { "type": "string" },
         "retry": { "enum": ["source-changed"] },
+        "reason": { "enum": ["insufficient-scratch-space"] },
         "diagnostic": {
           "type": "object",
           "additionalProperties": false,

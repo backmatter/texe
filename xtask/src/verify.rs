@@ -311,10 +311,11 @@ fn platform(selected_bin: Option<&Path>) -> Result<()> {
     successful(&doctor)?;
     require_schema(&doctor, "texe.doctor-report/v1")?;
     faithful_output(&repo, root, &bin)?;
+    lualatex_math(root, &bin)?;
     println!(
         "platform journey passed: both templates and engines, Biber, Unicode paths, offline \
-         behavior, suite compatibility, byte-identical empty-cache frozen reproduction, and \
-         locked hyphenation patterns and font definitions"
+         behavior, suite compatibility, byte-identical empty-cache frozen reproduction, \
+         locked hyphenation patterns and font definitions, and LuaLaTeX math fonts"
     );
     Ok(())
 }
@@ -418,6 +419,52 @@ fn faithful_output(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
         ],
     )?)?;
     require_contains(&plain.join("texe.lock"), "\"provider\": \"psnfss\"")?;
+    Ok(())
+}
+
+/// LuaLaTeX math needs the Computer Modern math metrics and outlines its
+/// bootstrap does not carry. A normal build locks them, and the locked paper
+/// rebuilds without the network.
+fn lualatex_math(root: &Path, bin: &Path) -> Result<()> {
+    let project = root.join("LuaLaTeX math");
+    fs::create_dir_all(&project)?;
+    fs::write(
+        project.join("texe.toml"),
+        "schema = \"texe.project/v1\"\n\n[project]\nentry = \"main.tex\"\n\n[toolchain]\nengine = \"lualatex\"\n",
+    )?;
+    fs::write(
+        project.join("main.tex"),
+        "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n\
+         Inline $x^2 + \\alpha = \\sum_{i=1}^{n} \\frac{a_i}{b_i}$ and display\n\
+         \\[ \\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}, \\quad \
+         \\left( \\sum_{k} \\binom{n}{k} \\right) \\]\n\
+         {\\footnotesize small $\\left(\\int x\\right)$}\n\\end{document}\n",
+    )?;
+    successful(&texe(
+        root,
+        bin,
+        &["build", "--project", path(&project)?, "--yes", "--json"],
+    )?)?;
+    nonempty(&project.join("main.pdf"))?;
+    let log = project.join(".texe/build/output/main.log");
+    require_absent(&log, "not loadable")?;
+    require_absent(&log, "(type 3)")?;
+    require_contains(&project.join("texe.lock"), "\"provider\": \"amsfonts\"")?;
+    successful(&texe(
+        root,
+        bin,
+        &[
+            "build",
+            "--project",
+            path(&project)?,
+            "--frozen",
+            "--offline",
+            "--force",
+            "--strict",
+            "--json",
+        ],
+    )?)?;
+    require_absent(&log, "(type 3)")?;
     Ok(())
 }
 

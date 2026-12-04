@@ -51,6 +51,23 @@ impl FetchFailure {
     const fn is_network(&self) -> bool {
         matches!(self, Self::Request { .. } | Self::Body { .. })
     }
+
+    /// A slow, unreachable or briefly overloaded host is worth another
+    /// attempt; a refusal, a missing file or the wrong bytes are not.
+    const fn is_transient(&self) -> bool {
+        match self {
+            Self::Request { source, .. } => matches!(
+                source,
+                ureq::Error::Timeout(_)
+                    | ureq::Error::HostNotFound
+                    | ureq::Error::ConnectionFailed
+                    | ureq::Error::Io(_)
+                    | ureq::Error::StatusCode(408 | 429 | 500 | 502 | 503 | 504)
+            ),
+            Self::Body { .. } => true,
+            Self::Verification { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -121,10 +138,10 @@ pub(super) fn download_artifact(
     result.map(|()| path)
 }
 
-/// Fetch one container, trying every equivalent snapshot source in turn and
-/// sweeping the list again a few times before giving up. Every response is
-/// verified before it is returned, so a source serving the wrong bytes is
-/// simply another failure to move past.
+/// Fetch one container, trying every equivalent snapshot source in turn and,
+/// while a source fails transiently, sweeping the list again a few times
+/// before giving up. Every response is verified before it is returned, so a
+/// source serving the wrong bytes is simply another failure to move past.
 fn fetch_artifact(artifact: &ManagedArtifact, sources: &[String]) -> Result<Vec<u8>, TexeError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(SNAPSHOT_USER_AGENT)
@@ -137,19 +154,25 @@ fn fetch_artifact(artifact: &ManagedArtifact, sources: &[String]) -> Result<Vec<
         if attempt > 0 {
             std::thread::sleep(RETRY_BACKOFF * 2u32.pow(attempt - 1));
         }
+        let mut transient = false;
         for source in sources {
             let url = format!("{source}/archive/{}.tar.xz", artifact.provider);
+            let _waiting = crate::progress::waiting_for_host(&url);
             match fetch_verified(&agent, &url, artifact) {
                 Ok(bytes) => return Ok(bytes),
-                Err(failure)
+                Err(failure) => {
+                    transient |= failure.is_transient();
                     if !failures
                         .iter()
-                        .any(|existing| existing.to_string() == failure.to_string()) =>
-                {
-                    failures.push(failure);
+                        .any(|existing| existing.to_string() == failure.to_string())
+                    {
+                        failures.push(failure);
+                    }
                 }
-                Err(_) => {}
             }
+        }
+        if !transient {
+            break;
         }
     }
     Err(exhausted_download_error(artifact, failures))
@@ -490,6 +513,89 @@ pub(super) fn remove_component_staging(path: &Path) -> Result<(), TexeError> {
 
 #[cfg(test)]
 mod tests {
+    /// Answer each connection with the next canned response and count the
+    /// connections answered, giving up on one that never comes.
+    fn serve(responses: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<usize>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let address = listener.local_addr().expect("address");
+        let task = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut served = 0;
+            for response in responses {
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(_) if std::time::Instant::now() < deadline => {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(_) => return served,
+                    }
+                };
+                socket.set_nonblocking(false).expect("blocking socket");
+                let mut request = [0_u8; 4096];
+                let _ = socket.read(&mut request).expect("request");
+                socket.write_all(&response).expect("response");
+                served += 1;
+            }
+            served
+        });
+        (format!("http://{address}"), task)
+    }
+
+    fn artifact_for(bytes: &[u8]) -> ManagedArtifact {
+        use sha2::Digest as _;
+        ManagedArtifact {
+            provider: "fixture".to_string(),
+            sha512: hex::encode(sha2::Sha512::digest(bytes)),
+            size: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn a_slow_package_host_gets_a_minute_to_accept_the_connection() {
+        // texlive.info has taken up to 35 s to finish a TLS handshake.
+        assert_eq!(
+            crate::toolchain::CONNECT_TIMEOUT,
+            std::time::Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn a_transient_host_failure_is_retried() {
+        let bytes = b"runtime component";
+        let (source, task) = serve(vec![
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+            [
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                )
+                .as_bytes(),
+                bytes,
+            ]
+            .concat(),
+        ]);
+        let fetched = super::fetch_artifact(&artifact_for(bytes), &[source]).expect("retried");
+        assert_eq!(fetched, bytes);
+        assert_eq!(task.join().expect("server"), 2);
+    }
+
+    #[test]
+    fn a_permanent_host_answer_is_not_retried() {
+        let (source, task) = serve(vec![
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+            3
+        ]);
+        let error = super::fetch_artifact(&artifact_for(b"x"), &[source]).unwrap_err();
+        assert!(error.to_string().contains("404"), "{error}");
+        assert_eq!(task.join().expect("server"), 1);
+    }
+
     use std::error::Error as _;
     use std::fs;
     use std::io::{Cursor, Read as _};

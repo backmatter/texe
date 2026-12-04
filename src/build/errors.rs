@@ -32,9 +32,18 @@ pub(super) fn package_error_with_engine_context(
     toolchain: &ResolvedToolchain,
     run: &EngineRun,
 ) -> TexeError {
-    // A download that failed is the cause; the engine error that follows
-    // from the missing package is only its consequence.
-    if run.status.success() || error.category() == crate::ux::ErrorCategory::Network {
+    // A download that failed or was forbidden is the cause; the engine error
+    // that follows from the missing package is only its consequence.
+    if run.status.success()
+        || error.category() == crate::ux::ErrorCategory::Network
+        || matches!(
+            error,
+            TexeError::Packages {
+                forbidden: true,
+                ..
+            }
+        )
+    {
         error
     } else {
         match engine_failure(project_root, entry, toolchain, run) {

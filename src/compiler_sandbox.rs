@@ -75,6 +75,13 @@ fn error(message: impl std::fmt::Display) -> TexeError {
     ))
 }
 
+/// The build's private scratch area ran out of room. Hosts tell this apart
+/// from a document error by its own reason in the JSON error envelope.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn scratch_space(message: &str) -> TexeError {
+    TexeError::ScratchSpace(message.to_string())
+}
+
 fn canonical(path: &Path) -> Result<PathBuf, TexeError> {
     fs::canonicalize(path).map_err(|source| TexeError::Io {
         path: path.to_owned(),
@@ -291,8 +298,8 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
         if inodes.insert((device, inode)) {
             bytes = bytes.saturating_add(logical.max(blocks.saturating_mul(512)));
             if bytes > policy.private_output_bytes {
-                return Err(error(
-                    "private compiler output exceeded its disk budget; run `texe clean` to remove derived files and rebuild",
+                return Err(scratch_space(
+                    "private compiler output exceeded its disk budget",
                 ));
             }
         }
@@ -325,8 +332,8 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
         let capacity = fstatvfs(&anchor).map_err(error)?;
         free = free.min(capacity.f_bavail.saturating_mul(capacity.f_frsize));
         if free <= DISK_RESERVE {
-            return Err(error(
-                "less than 512 MiB of free disk space remains; free disk space or run `texe clean` to remove derived files and rebuild",
+            return Err(scratch_space(
+                "less than 512 MiB of free disk space remains",
             ));
         }
         let mut pending = vec![PathBuf::from(".")];
@@ -350,8 +357,8 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
                 }
                 count += 1;
                 if count > policy.private_output_entries {
-                    return Err(error(
-                        "private compiler output contains too many files; run `texe clean` to remove derived files and rebuild",
+                    return Err(scratch_space(
+                        "private compiler output contains too many files",
                     ));
                 }
                 let name = OsStr::from_bytes(name);
@@ -405,8 +412,8 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
                 let descriptor = descriptor.map_err(error)?;
                 handles += 1;
                 if handles > PRIVATE_ENTRY_LIMIT {
-                    return Err(error(
-                        "private compiler output has too many files or open handles; run `texe clean` and rebuild",
+                    return Err(scratch_space(
+                        "private compiler output has too many files or open handles",
                     ));
                 }
                 let Ok(target) = fs::read_link(descriptor.path()) else {
@@ -421,8 +428,8 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
                 if metadata.is_file() && metadata.nlink() == 0 {
                     count += 1;
                     if count > policy.private_output_entries {
-                        return Err(error(
-                            "private compiler output contains too many files; run `texe clean` and rebuild",
+                        return Err(scratch_space(
+                            "private compiler output contains too many files",
                         ));
                     }
                     account(
@@ -447,8 +454,8 @@ fn initial_output_budget(policy: &Policy) -> Result<u64, TexeError> {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn budget_for_space(limit: u64, used: u64, free: u64) -> Result<u64, TexeError> {
     if free.saturating_sub(DISK_RESERVE) < 8 * 1024 * 1024 {
-        return Err(error(
-            "insufficient disk space for a protected build; free disk space or run `texe clean` and rebuild",
+        return Err(scratch_space(
+            "insufficient disk space for a protected build",
         ));
     }
     // Warm caches remain usable. Limit additional output to available space
@@ -551,6 +558,7 @@ fn allowed_environment(key: &OsStr) -> bool {
             | "openin_any"
             | "openout_any"
             | "shell_escape"
+            | "max_print_line"
     )
 }
 
@@ -1379,6 +1387,19 @@ mod tests {
     use std::io::Read;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn too_little_scratch_space_is_its_own_error_without_cli_advice_in_the_message() {
+        let error = super::budget_for_space(super::PRIVATE_OUTPUT_LIMIT, 0, super::DISK_RESERVE)
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::TexeError::ScratchSpace(_)),
+            "{error:?}"
+        );
+        assert_eq!(error.category(), crate::ux::ErrorCategory::System);
+        assert!(!error.to_string().contains("texe clean"), "{error}");
+    }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]

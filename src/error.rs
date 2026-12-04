@@ -99,6 +99,10 @@ pub enum TexeError {
         action: String,
         /// True when the failure was a download that could not be made.
         network: bool,
+        /// True when `--offline` or `--frozen` forbade fetching or locking
+        /// what the document needs. That, not the engine error that follows
+        /// from the missing file, is what the user must act on.
+        forbidden: bool,
     },
     /// The document build failed.
     #[error("build error: {0}")]
@@ -111,6 +115,10 @@ pub enum TexeError {
         /// The next step for this particular failure.
         action: String,
     },
+    /// The build's private scratch area ran out of disk space, files or
+    /// handles. Nothing is wrong with the document.
+    #[error("The compiler could not run safely: {0}. Sources and the last PDF have been kept.")]
+    ScratchSpace(String),
     /// Saved inputs changed while the compiler was rendering them.
     #[error("The paper changed during its build. The previous PDF has been kept.")]
     SourcesChanged,
@@ -135,7 +143,9 @@ impl TexeError {
             | Self::SourcesChanged
             | Self::Process { .. }
             | Self::Diagnostic(_) => ux::ErrorCategory::Build,
-            Self::Io { .. } | Self::Spawn { .. } => ux::ErrorCategory::System,
+            Self::Io { .. } | Self::Spawn { .. } | Self::ScratchSpace(_) => {
+                ux::ErrorCategory::System
+            }
         }
     }
 
@@ -175,6 +185,9 @@ impl TexeError {
                 Some("run `texe doctor --verbose` to check the tools, then build again")
             }
             Self::SourcesChanged => Some("build the latest saved paper again"),
+            Self::ScratchSpace(_) => Some(
+                "free disk space, or run `texe clean` to remove derived files, then build again",
+            ),
             Self::Diagnostic(_) => None,
             Self::Io { .. } | Self::Json { .. } | Self::Spawn { .. } => {
                 Some("check the named path and permissions, then try again")

@@ -178,7 +178,13 @@ impl PlainProgress {
 
     /// A line for a stage that has printed nothing for a while: a log that
     /// stops moving reads as a hung build. `elapsed` is the build's age.
-    pub(super) fn heartbeat(&mut self, now: Instant, elapsed: Duration) -> Option<String> {
+    /// `host` is the package host a download is waiting on, if any.
+    pub(super) fn heartbeat(
+        &mut self,
+        now: Instant,
+        elapsed: Duration,
+        host: Option<&str>,
+    ) -> Option<String> {
         let (Some(_), Some(activity), Some(last_line)) =
             (self.stage, self.activity, self.last_line)
         else {
@@ -189,9 +195,12 @@ impl PlainProgress {
         }
         self.last_line = Some(now);
         let stage = self.stage?;
+        let doing = host.map_or_else(
+            || plain_activity(stage, activity).to_string(),
+            |host| format!("waiting for package host {host}"),
+        );
         Some(format!(
-            "still {} · {} so far",
-            plain_activity(stage, activity),
+            "still {doing} · {} so far",
             super::format_duration(elapsed)
         ))
     }
@@ -264,9 +273,15 @@ mod tests {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut progress = PlainProgress::default();
-        assert_eq!(progress.heartbeat(at(60), Duration::from_mins(1)), None);
+        assert_eq!(
+            progress.heartbeat(at(60), Duration::from_mins(1), None),
+            None
+        );
         progress.update_at(PhaseKind::Package, at(0));
-        assert_eq!(progress.heartbeat(at(9), Duration::from_secs(9)), None);
+        assert_eq!(
+            progress.heartbeat(at(9), Duration::from_secs(9), None),
+            None
+        );
         // The format is generated inside the package stage without a line.
         assert_eq!(
             progress.update_at(PhaseKind::Format, at(9)),
@@ -274,28 +289,43 @@ mod tests {
         );
         assert_eq!(
             progress
-                .heartbeat(at(10), Duration::from_secs(10))
+                .heartbeat(at(10), Duration::from_secs(10), None)
                 .as_deref(),
             Some("still generating the LaTeX format for these packages · 10s so far")
         );
-        assert_eq!(progress.heartbeat(at(15), Duration::from_secs(15)), None);
+        assert_eq!(
+            progress.heartbeat(at(15), Duration::from_secs(15), None),
+            None
+        );
         // A download line counts as progress.
         progress.wrote_line(at(19));
-        assert_eq!(progress.heartbeat(at(25), Duration::from_secs(25)), None);
+        assert_eq!(
+            progress.heartbeat(at(25), Duration::from_secs(25), None),
+            None
+        );
         assert!(
             progress
-                .heartbeat(at(29), Duration::from_secs(29))
+                .heartbeat(at(29), Duration::from_secs(29), None)
                 .is_some()
         );
         progress.update_at(PhaseKind::EngineFinal, at(30));
         progress.update_at(PhaseKind::Package, at(31));
         assert_eq!(
             progress
-                .heartbeat(at(41), Duration::from_secs(41))
+                .heartbeat(at(41), Duration::from_secs(41), None)
                 .as_deref(),
             Some("still matching what the document loaded with its packages · 41s so far")
         );
+        assert_eq!(
+            progress
+                .heartbeat(at(52), Duration::from_secs(52), Some("texlive.info"))
+                .as_deref(),
+            Some("still waiting for package host texlive.info · 52s so far")
+        );
         progress.complete();
-        assert_eq!(progress.heartbeat(at(90), Duration::from_secs(90)), None);
+        assert_eq!(
+            progress.heartbeat(at(90), Duration::from_secs(90), None),
+            None
+        );
     }
 }

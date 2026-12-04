@@ -626,11 +626,14 @@ fn missing_package_inputs(log: &str, texmf: &Path) -> Vec<(String, String)> {
 
 fn logical_log_lines(log: &str) -> Vec<Cow<'_, str>> {
     let physical = log.lines().collect::<Vec<_>>();
+    let Some(width) = crate::diagnostics::log_wrap_width(log) else {
+        return physical.into_iter().map(Cow::Borrowed).collect();
+    };
     let mut logical = Vec::with_capacity(physical.len());
     let mut start = 0;
     while start < physical.len() {
         let mut end = start;
-        while end + 1 < physical.len() && physical[end].len() == 79 {
+        while end + 1 < physical.len() && physical[end].len() == width {
             end += 1;
         }
         if end == start {
@@ -976,16 +979,18 @@ fn missing_pdftex_type1_provider(line: &str) -> Option<&'static str> {
     }
 }
 
+/// The provider a failed font request in `missfont.log` needs. `mktextfm`
+/// asks only for metrics, which `ec` ships; `cm-super`'s 62 MiB of Type 1
+/// outlines are needed only when glyphs are drawn, which is when pdfTeX asks
+/// `mktexpk` for a bitmap instead.
 fn missing_mktexpk_provider(line: &str) -> Option<&'static str> {
-    let command = line
-        .strip_prefix("mktexpk ")
-        .or_else(|| line.strip_prefix("mktextfm "))?;
-    let font = command.split_whitespace().next_back()?.to_ascii_lowercase();
-    if font.starts_with("ec") || font.starts_with("tc") {
-        Some("cm-super")
+    let (provider, command) = if let Some(command) = line.strip_prefix("mktexpk ") {
+        ("cm-super", command)
     } else {
-        None
-    }
+        ("ec", line.strip_prefix("mktextfm ")?)
+    };
+    let font = command.split_whitespace().next_back()?.to_ascii_lowercase();
+    (font.starts_with("ec") || font.starts_with("tc")).then_some(provider)
 }
 
 fn missing_lua_module(line: &str) -> Option<String> {
@@ -1242,6 +1247,7 @@ No file ../escape.fd.
 ! Font TS1/cmr/m/n/10.95=tcrm1095 at 10.95pt not loadable: Metric (TFM) file no
 ! Font \=txsyc at 10.95pt not loadable: metric data not found or bad.
 ! Font \U/MnSymbolC/m/n/10.95=MnSymbolC10 at 10.95pt not loadable: metric data n
+ot found or bad.
 ! Font \SOUL@tt=ectt1000 not loadable: metric data not found or bad.
 ! Font \T1/pbk/l/n/10=nullfont not loadable: Metric (TFM) file not found.
 (fontspec)                The font "texgyretermes-regular" cannot be found;
@@ -1407,5 +1413,48 @@ No file LGRcmr.fd.
             runtime_provider_requirements(&log),
             vec!["cm-super".to_string(), "ec".to_string()]
         );
+    }
+
+    #[test]
+    fn a_missing_lualatex_metric_is_found_in_a_log_wrapped_at_80_bytes() {
+        // LuaTeX wraps at 80 bytes where pdfTeX wraps at 79.
+        let log = "luaotfload | db : Reload initiated (formats: otf,ttf,ttc); reason: Font \"cmex7\" \n\
+                   not found.\n\
+                   /tmp/claude-1000/-home-stef-personal-code-backmatter/56a3d0f2-67b4-4c1c-bf1f-43a\n\
+                   58bd2c1bc/scratchpad/luamath/main.tex:4: Font \\OMX/cmex/m/n/7=cmex7 at 7pt not l\n\
+                   oadable: metric data not found or bad.\n";
+        assert_eq!(
+            missing_package_inputs(log, Path::new("/missing-texmf")),
+            vec![("cmex7.tfm".to_string(), "font-metric".to_string())]
+        );
+    }
+
+    #[test]
+    fn an_unwrapped_log_keeps_lines_that_happen_to_fill_79_bytes() {
+        let full = format!(
+            "{}\n! LaTeX Error: File `missing.sty' not found.\n",
+            "x".repeat(79)
+        );
+        let log = format!("{}\n{full}", "y".repeat(120));
+        assert_eq!(
+            missing_package_inputs(&log, Path::new("/missing-texmf")),
+            vec![("missing.sty".to_string(), "tex".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_metric_only_ec_request_needs_ec_and_not_the_type1_outlines() {
+        // `\usepackage[T1]{fontenc}` before `\usepackage{lmodern}` loads the
+        // ecrm1000 metrics once and never typesets with them.
+        let directory = tempfile::tempdir().expect("temporary engine output");
+        let log = directory.path().join("document.log");
+        fs::write(&log, b"ordinary TeX log\n").expect("engine log");
+        fs::write(
+            directory.path().join("missfont.log"),
+            b"mktextfm ecrm1000\nmktextfm tcrm1000\n",
+        )
+        .expect("missfont log");
+
+        assert_eq!(runtime_provider_requirements(&log), vec!["ec".to_string()]);
     }
 }

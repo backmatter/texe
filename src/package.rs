@@ -577,7 +577,7 @@ impl PqtyClient {
             let environment = self.process_environment();
             checked_output(&self.manager, &arguments, project_root, &environment)
                 .map(|_| Reconciliation::Stable)
-                .map_err(|error| frozen_trace_failure(&error))
+                .map_err(|error| frozen_trace_failure(&error, self.offline))
         } else {
             let mut arguments = vec![
                 OsString::from("--no-config"),
@@ -747,13 +747,15 @@ impl PqtyClient {
         let mut arguments = arguments.to_vec();
         self.append_offline(&mut arguments);
         let environment = self.process_environment();
-        raw_output_streaming(
+        let output = raw_output_streaming(
             &self.manager,
             &arguments,
             project_root,
             &environment,
             |line| progress.handle_pqty_line(line),
-        )
+        );
+        crate::progress::clear_waiting_host();
+        output
     }
 
     fn checked_output_with_progress(
@@ -936,12 +938,14 @@ fn name_uncached_requirement(error: TexeError, uncached: Option<String>) -> Texe
                 message,
                 action,
                 network: true,
+                forbidden,
             },
             Some(needed),
         ) if !message.contains("/archive/") => TexeError::Packages {
             message: format!("{message}\n  needed: {needed}"),
             action,
             network: true,
+            forbidden,
         },
         (error, _) => error,
     }
@@ -964,8 +968,8 @@ fn describe_package_failure(
         return TexeError::Packages {
             message: if offline {
                 format!(
-                    "{doing} needs {missing}, which has not been downloaded yet, and \
-                     `--offline` forbids downloads"
+                    "could not fetch {missing} because the build is offline (`--offline`); \
+                     {doing} needs it and it has not been downloaded yet"
                 )
             } else {
                 format!("{doing} needs {missing}, which has not been downloaded yet")
@@ -974,6 +978,7 @@ fn describe_package_failure(
                      paper builds without a network"
                 .to_string(),
             network: !offline,
+            forbidden: offline,
         };
     }
     // pqty reports a failed download as `fetch <url>: <reason>`, bare or
@@ -996,6 +1001,7 @@ fn describe_package_failure(
                      neither can fetch what is missing"
                 .to_string(),
             network: true,
+            forbidden: false,
         };
     }
     if let Some(names) = lines.iter().find_map(|line| {
@@ -1011,6 +1017,7 @@ fn describe_package_failure(
                      put it in the project or list its folder under `[inputs].roots`"
                 .to_string(),
             network: false,
+            forbidden: false,
         };
     }
     let detail = if lines.is_empty() {
@@ -1025,10 +1032,22 @@ fn describe_package_failure(
         message: format!("{doing} failed\n  {detail}"),
         action: "run `texe doctor` to check the project and tools, then build again".to_string(),
         network: false,
+        forbidden: false,
     }
 }
 
-fn frozen_trace_failure(error: &TexeError) -> TexeError {
+fn frozen_trace_failure(error: &TexeError, offline: bool) -> TexeError {
+    // A registry that could not be reached is the failure, not the lock.
+    if let TexeError::Process { stderr, status, .. } = error
+        && stderr.contains("fetch http")
+    {
+        return describe_package_failure(
+            "checking the document against texe.lock",
+            stderr,
+            *status,
+            offline,
+        );
+    }
     let detail = match error {
         TexeError::Process { stderr, .. } => stderr
             .lines()
@@ -1046,6 +1065,7 @@ fn frozen_trace_failure(error: &TexeError) -> TexeError {
         action: "build once without `--frozen` to add them to texe.lock, then commit the lock"
             .to_string(),
         network: false,
+        forbidden: true,
     }
 }
 
@@ -1053,7 +1073,7 @@ fn baseline_consumer_requirements(
     manifest: &ProjectManifest,
     toolchain: &ResolvedToolchain,
 ) -> Result<LockedConsumerRequirements, TexeError> {
-    let providers = if let Some(managed) = &toolchain.managed {
+    let mut providers: BTreeSet<String> = if let Some(managed) = &toolchain.managed {
         managed.bootstrap_providers.iter().cloned().collect()
     } else if manifest.packages.remote {
         locked_format_bootstrap_providers(&toolchain.engine)?
@@ -1063,10 +1083,33 @@ fn baseline_consumer_requirements(
     } else {
         BTreeSet::new()
     };
+    if !providers.is_empty() {
+        providers.extend(
+            document_font_providers(&toolchain.engine)
+                .iter()
+                .map(ToString::to_string),
+        );
+    }
     Ok(LockedConsumerRequirements {
         providers,
         files: BTreeSet::new(),
     })
+}
+
+/// Font packages every document of `engine` may need that its format
+/// bootstrap does not lock. `LuaLaTeX` sets text in `OpenType` Latin Modern
+/// (`lm`, already bootstrapped), but its math still uses the Computer Modern
+/// math fonts: `amsfonts` ships their Type 1 outlines and `cm.map`, without
+/// which `LuaTeX` draws bitmaps it cannot make (`font cmr10 at 657 not found`),
+/// and the 5–9 pt `cmex` metrics amsmath loads (`cmex8 not loadable`). The
+/// pdfLaTeX and `XeLaTeX` bootstraps already include it. It stays out of the
+/// recipe because that would change the runtime identity every texe.lock
+/// records.
+fn document_font_providers(engine: &str) -> &'static [&'static str] {
+    match engine {
+        "lualatex" => &["amsfonts"],
+        _ => &[],
+    }
 }
 
 fn string_set(value: &serde_json::Value, field: &str) -> BTreeSet<String> {
@@ -1335,6 +1378,42 @@ mod tests {
     }
 
     #[test]
+    fn a_frozen_check_that_cannot_revalidate_the_snapshot_is_a_network_failure() {
+        let error = TexeError::Process {
+            tool: "pqty".into(),
+            status: Some(1),
+            stderr: "pqty: the package host did not answer after 3 attempt(s):\n  \
+                     fetch https://texlive.info/tlnet-archive/2026/07/26/tlnet/tlpkg/texlive.tlpdb.xz: \
+                     timeout: connect\n"
+                .into(),
+        };
+        let error = super::frozen_trace_failure(&error, false);
+        assert_eq!(error.category(), ErrorCategory::Network);
+        assert_eq!(error.category().exit_code(), 5);
+        let message = error.to_string();
+        assert!(
+            message.starts_with("could not download from texlive.info"),
+            "{message}"
+        );
+        assert!(!message.contains("texe.lock does not contain"), "{message}");
+
+        let missing = TexeError::Process {
+            tool: "pqty".into(),
+            status: Some(1),
+            stderr: "pqty: lock is missing tikz.sty\n".into(),
+        };
+        let missing = super::frozen_trace_failure(&missing, false);
+        assert_eq!(missing.category(), ErrorCategory::Build);
+        assert!(matches!(
+            missing,
+            TexeError::Packages {
+                forbidden: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn an_offline_cache_miss_says_what_has_not_been_downloaded() {
         let stderr =
             "pqty: offline mode requires cached container content for provider hyphen-german\n";
@@ -1342,8 +1421,8 @@ mod tests {
         assert_eq!(offline.category(), ErrorCategory::Build);
         assert_eq!(
             offline.to_string(),
-            "installing packages needs the package hyphen-german, which has not been downloaded \
-             yet, and `--offline` forbids downloads"
+            "could not fetch the package hyphen-german because the build is offline \
+             (`--offline`); installing packages needs it and it has not been downloaded yet"
         );
         // texe tried the cache first on its own: the user asked for nothing.
         let online = describe_package_failure("installing packages", stderr, Some(1), false);
@@ -1573,6 +1652,15 @@ mod tests {
             files_absent_from_lock(&lock, &BTreeSet::new()),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn lualatex_locks_the_computer_modern_math_fonts_its_bootstrap_lacks() {
+        let recipe = crate::toolchain::locked_format_bootstrap_providers("lualatex")
+            .expect("LuaLaTeX recipe");
+        assert!(!recipe.iter().any(|provider| provider == "amsfonts"));
+        assert_eq!(super::document_font_providers("lualatex"), ["amsfonts"]);
+        assert_eq!(super::document_font_providers("pdflatex"), &[] as &[&str]);
     }
 
     #[test]

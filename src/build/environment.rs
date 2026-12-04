@@ -5,7 +5,7 @@ use crate::build::filesystem::package_search_path_value;
 use crate::build::format::ManagedFormat;
 use crate::build::process::{
     engine_input_environment, engine_path_from, managed_path, search_path_from, shell_escape_path,
-    source_date_environment,
+    source_date_environment, unwrapped_log_environment,
 };
 use crate::toolchain::ResolvedToolchain;
 
@@ -38,6 +38,7 @@ pub(super) fn engine_environment(
             package_search_path,
         ));
         environment.extend(source_date);
+        environment.push(unwrapped_log_environment());
         return environment;
     };
     managed_engine_environment(toolchain, context, format, source_date)
@@ -140,6 +141,7 @@ fn managed_engine_environment(
         ));
     }
     environment.extend(source_date);
+    environment.push(unwrapped_log_environment());
     environment
 }
 
