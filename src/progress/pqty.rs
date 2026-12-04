@@ -234,14 +234,15 @@ fn handle_start(metrics: &mut DownloadMetrics, event: &PqtyProgressEvent) -> Opt
     metrics.started.get_or_insert_with(Instant::now);
     metrics.active_bytes = 0;
     metrics.active_item = Some(item.clone());
+    let host = super::host_of(url);
     if *attempt > 1 {
         Some(format!(
-            "retrying {} download for {item} from {url} (attempt {attempt})",
+            "retrying {} download for {item}: waiting for package host {host} (attempt {attempt})",
             category.label()
         ))
     } else if metrics.planned_bytes.is_none() {
         Some(format!(
-            "downloading {} {item}{}",
+            "waiting for package host {host} to send {} {item}{}",
             category.label(),
             bytes_total.map_or_else(String::new, |bytes| {
                 format!(" ({})", human_bytes(bytes))

@@ -451,9 +451,28 @@ fn file_line_location(line: &str) -> Option<(PathBuf, usize)> {
     None
 }
 
-// Managed TeX wraps its terminal/log output at 79 columns, including paths
-// and fatal-summary words. Rejoin physical continuations before classifying.
+/// The width at which TeX wrapped `log`, if it did: 79 bytes for pdfTeX and
+/// `XeTeX`, 80 for `LuaTeX`. texe sets `max_print_line` so its own engine runs
+/// write whole lines; a log with a longer line was not wrapped.
+pub(crate) fn log_wrap_width(log: &str) -> Option<usize> {
+    let mut width = 79;
+    for line in log.lines() {
+        match line.len() {
+            80 => width = 80,
+            81.. => return None,
+            _ => {}
+        }
+    }
+    Some(width)
+}
+
+// TeX wraps its terminal/log output at a fixed width unless told otherwise,
+// including paths and fatal-summary words. Rejoin physical continuations
+// before classifying.
 fn unwrap_log(log: &str) -> String {
+    let Some(width) = log_wrap_width(log) else {
+        return log.to_string();
+    };
     let mut result = String::new();
     let mut wrapped = false;
     for line in log.lines() {
@@ -461,7 +480,7 @@ fn unwrap_log(log: &str) -> String {
             result.push('\n');
         }
         result.push_str(line);
-        wrapped = line.chars().count() == 79;
+        wrapped = line.len() == width;
     }
     result
 }
@@ -608,6 +627,63 @@ mod tests {
             location.source.as_deref(),
             Some("\\usepackage{nonexistentpkgxyz}")
         );
+    }
+
+    /// Hard-wrap `text` the way TeX does at `width` bytes.
+    fn wrap(text: &str, width: usize) -> String {
+        text.lines()
+            .flat_map(|line| {
+                line.as_bytes()
+                    .chunks(width)
+                    .map(|chunk| String::from_utf8(chunk.to_vec()).expect("ASCII"))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_lualatex_log_wrapped_at_80_bytes_names_the_package_and_the_whole_path() {
+        let directory = tempfile::tempdir().expect("project");
+        let root = directory
+            .path()
+            .join("a-project-directory-whose-path-is-long-enough-to-wrap");
+        fs::create_dir_all(&root).expect("project root");
+        fs::write(
+            root.join("main.tex"),
+            "\\documentclass{article}\n\\usepackage{nonexistentpkgxyz}\n",
+        )
+        .expect("source");
+        let main = root.join("main.tex").display().to_string();
+        let log = wrap(
+            &format!(
+                "{main}:2: LaTeX Error: File `nonexistentpkgxyz.sty' not found.\n\
+                 \n\
+                 Type X to quit or <RETURN> to proceed,\n\
+                 or enter new name. (Default extension: sty)\n\
+                 \n\
+                 Enter file name: \n\
+                 {main}:2: Emergency stop.\n\
+                 <read *> \n\
+                 l.2 \\usepackage{{nonexistentpkgxyz}}\n"
+            ),
+            80,
+        );
+        let diagnostic = from_engine_log(
+            &root,
+            Path::new("main.tex"),
+            &root.join(".texe/build/output/main.log"),
+            &log,
+            "",
+            "",
+        );
+        assert_eq!(
+            diagnostic.message,
+            "LaTeX could not find `nonexistentpkgxyz.sty`."
+        );
+        let location = diagnostic.location.expect("location");
+        assert_eq!(location.file, Path::new("main.tex"));
+        assert_eq!(location.line, 2);
     }
 
     #[test]

@@ -387,6 +387,12 @@ pub(super) fn shell_escape_path(binary_dir: &Path) -> OsString {
     std::env::join_paths(paths).unwrap_or_else(|_| managed_path(binary_dir))
 }
 
+/// TeX wraps its log at 79 columns (80 for `LuaTeX`), splitting the paths and
+/// messages that texe, editors and hosts read from it. Write each line whole.
+pub(super) fn unwrapped_log_environment() -> (OsString, OsString) {
+    (OsString::from("max_print_line"), OsString::from("10000"))
+}
+
 /// Pins every clock the engine can observe: `SOURCE_DATE_EPOCH` fixes the PDF
 /// `/CreationDate`, `/ModDate`, and `/ID`, while `FORCE_SOURCE_DATE` also fixes
 /// `\today` and friends so the typeset content matches.

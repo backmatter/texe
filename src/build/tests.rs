@@ -286,6 +286,11 @@ fn engine_environment_pins_every_observable_clock() {
         environment.get("FORCE_SOURCE_DATE").map(String::as_str),
         Some("1")
     );
+    // Paths and messages reach the log whole instead of wrapped at 79 columns.
+    assert_eq!(
+        environment.get("max_print_line").map(String::as_str),
+        Some("10000")
+    );
 }
 
 #[test]
@@ -611,7 +616,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::build::AuxiliaryPassBudget;
 use crate::build::artifact::{BuildTimestamp, build_timestamp, publish_artifact};
 use crate::build::engine::{
     engine_interaction_arguments, write_generated_inputs, write_system_fontconfig,
@@ -623,6 +627,7 @@ use crate::build::filesystem::{
 };
 use crate::build::format::ManagedFormat;
 use crate::build::warnings::collect_warnings;
+use crate::build::{AuxiliaryPassBudget, missing_artifact_error};
 use crate::config::GeneratedInput;
 use crate::toolchain::ResolvedToolchain;
 
@@ -993,5 +998,38 @@ fn changed_and_reverted_render_inputs_keep_the_previous_pdf_and_retry_publicatio
     assert_eq!(
         fs::read(root.join("texe.lock")).unwrap(),
         b"researcher-owned lock"
+    );
+}
+
+#[test]
+fn an_empty_document_is_reported_as_having_no_content() {
+    let output = tempfile::tempdir().unwrap();
+    let log = output.path().join("main.log");
+    fs::write(
+        &log,
+        "LaTeX2e <2025-11-01>\n No pages of output.\nTranscript written on main.log.\n",
+    )
+    .unwrap();
+
+    let error = missing_artifact_error("pdflatex", output.path(), &log);
+
+    let message = error.to_string();
+    assert!(message.contains("The document has no content"), "{message}");
+    assert!(!message.contains("succeeded"), "{message}");
+    assert!(error.action().unwrap().contains("\\begin{document}"));
+    assert_eq!(error.category(), crate::ux::ErrorCategory::Build);
+}
+
+#[test]
+fn a_missing_artifact_without_an_empty_page_log_keeps_the_engine_detail() {
+    let output = tempfile::tempdir().unwrap();
+    let log = output.path().join("main.log");
+    fs::write(&log, "Output written on main.pdf (1 page).\n").unwrap();
+
+    let message = missing_artifact_error("pdflatex", output.path(), &log).to_string();
+
+    assert!(
+        message.contains("pdflatex succeeded but produced no PDF or DVI"),
+        "{message}"
     );
 }

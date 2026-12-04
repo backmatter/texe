@@ -157,6 +157,22 @@ struct EngineRun {
     fls_path: PathBuf,
 }
 
+/// Why a successful engine run left no PDF or DVI. An empty document is the
+/// usual cause, and the engine says so in its log.
+fn missing_artifact_error(engine: &str, output_dir: &Path, log_path: &Path) -> TexeError {
+    let log = fs::read(log_path).unwrap_or_default();
+    if String::from_utf8_lossy(&log).contains("No pages of output.") {
+        return TexeError::Stage {
+            message: "The document has no content: nothing between \\begin{document} and \\end{document} produced a page".into(),
+            action: "add text between \\begin{document} and \\end{document}, then build again".into(),
+        };
+    }
+    TexeError::Build(format!(
+        "{engine} succeeded but produced no PDF or DVI in {}",
+        output_dir.display()
+    ))
+}
+
 /// Resolve only derived paths in memory, then reject source aliases before the
 /// protected caller creates a project lock, package tree or output directory.
 pub(crate) fn protected_manifest(
@@ -1048,11 +1064,7 @@ impl<'a> BuildContext<'a> {
                 .is_some_and(|previous| auxiliary_settled(previous, &auxiliary))
             {
                 return artifact.ok_or_else(|| {
-                    TexeError::Build(format!(
-                        "{} succeeded but produced no PDF or DVI in {}",
-                        self.toolchain.engine,
-                        self.output_dir.display()
-                    ))
+                    missing_artifact_error(&self.toolchain.engine, &self.output_dir, &run.log_path)
                 });
             }
             previous_auxiliary = Some(auxiliary);
@@ -1209,6 +1221,7 @@ impl<'a> BuildContext<'a> {
                          the lock"
                     .to_string(),
                 network: false,
+                forbidden: true,
             });
         }
         let languages_changed =
@@ -1318,6 +1331,7 @@ impl<'a> BuildContext<'a> {
                              `[inputs].roots`"
                         .to_string(),
                     network: false,
+                    forbidden: false,
                 },
                 self.project_root,
                 &self.manifest.project.entry,

@@ -13,6 +13,46 @@ use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
 
+/// The package host a download is waiting on, for the "still working" line.
+static WAITING_FOR_HOST: Mutex<Option<String>> = Mutex::new(None);
+
+/// Marks the package host a request is waiting on until the guard drops.
+pub(crate) struct WaitingForHost(());
+
+/// Forget a host a finished helper process was waiting on.
+pub(crate) fn clear_waiting_host() {
+    set_waiting_host(None);
+}
+
+impl Drop for WaitingForHost {
+    fn drop(&mut self) {
+        set_waiting_host(None);
+    }
+}
+
+/// Record that the build now waits for the host serving `url`. A slow host
+/// otherwise reads as a hung build.
+pub(crate) fn waiting_for_host(url: &str) -> WaitingForHost {
+    set_waiting_host(Some(host_of(url)));
+    WaitingForHost(())
+}
+
+fn set_waiting_host(host: Option<&str>) {
+    if let Ok(mut waiting) = WAITING_FOR_HOST.lock() {
+        *waiting = host.map(str::to_string);
+    }
+}
+
+fn waiting_host() -> Option<String> {
+    WAITING_FOR_HOST.lock().ok().and_then(|host| host.clone())
+}
+
+/// The host part of a download URL, or the URL itself.
+pub(crate) fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
 const HISTORY_SCHEMA: &str = "texe.timing-history/v1";
 const MAX_SAMPLES: usize = 20;
 
@@ -258,6 +298,11 @@ impl Progress {
         if event.schema() != PQTY_PROGRESS_SCHEMA {
             return false;
         }
+        // pqty announces a request before the host answers it.
+        set_waiting_host(match &event {
+            PqtyProgressEvent::Start { url, .. } => Some(host_of(url)),
+            _ => None,
+        });
         let refines_package_estimate = matches!(
             &event,
             PqtyProgressEvent::Plan {
@@ -517,10 +562,11 @@ fn spawn_plain_ticker(inner: &Arc<Mutex<ProgressInner>>) {
                     break;
                 }
                 let elapsed = inner.started.elapsed();
+                let host = waiting_host();
                 if let Some(message) = inner
                     .plain
                     .as_mut()
-                    .and_then(|plain| plain.heartbeat(Instant::now(), elapsed))
+                    .and_then(|plain| plain.heartbeat(Instant::now(), elapsed, host.as_deref()))
                 {
                     emit_plain([message]);
                 }
@@ -542,7 +588,10 @@ fn spawn_live_ticker(inner: &Arc<Mutex<ProgressInner>>) {
                 if inner.lifecycle == ProgressLifecycle::Finished {
                     break;
                 }
-                let status = live_remaining_status(&inner, Instant::now());
+                let status = waiting_host().map_or_else(
+                    || live_remaining_status(&inner, Instant::now()),
+                    |host| format!("waiting for package host {host}"),
+                );
                 if let Some(live) = inner.live.as_mut() {
                     live.update_total_status(&status);
                 }

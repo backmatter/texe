@@ -61,6 +61,17 @@ lock). Treat them as failures of the result: `texe build --strict` does so
 itself and exits with a `texe.error/v1` build error after publishing the PDF.
 A message is one complete warning, not one line of the engine log.
 
+## Errors
+
+A `texe.error/v1` object carries `category`, the matching exit `code`, a
+`message` and usually an `action`. Two optional fields let a host react without
+reading the message:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `retry` | `source-changed` | The sources changed during the build; build the latest saved paper again. |
+| `reason` | `insufficient-scratch-space` | The build's private output ran out of disk space, files or handles (category `system`). The document is not at fault; free scratch space and build again. |
+
 ## Viewer status
 
 `texe.viewer-status/v1` reports `state` (`waiting`, `building`, `failed`, or

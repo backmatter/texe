@@ -98,6 +98,8 @@ struct ErrorBody {
     diagnostic: Option<crate::diagnostics::Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
 impl ErrorEnvelope {
@@ -109,12 +111,20 @@ impl ErrorEnvelope {
                 category,
                 code: category.exit_code(),
                 message: error.to_string(),
-                action: error.action().map(str::to_string),
+                // A host frees its own scratch space; CLI advice does not apply.
+                action: match error {
+                    TexeError::ScratchSpace(_) => {
+                        Some("free scratch space for the build, then build again".to_string())
+                    }
+                    _ => error.action().map(str::to_string),
+                },
                 diagnostic: match error {
                     TexeError::Diagnostic(diagnostic) => Some((**diagnostic).clone()),
                     _ => None,
                 },
                 retry: matches!(error, TexeError::SourcesChanged).then_some("source-changed"),
+                reason: matches!(error, TexeError::ScratchSpace(_))
+                    .then_some("insufficient-scratch-space"),
             },
         }
     }
@@ -280,6 +290,28 @@ mod tests {
                 .unwrap();
         invalid["error"]["retry"] = "retry-anything".into();
         assert!(jsonschema::draft202012::validate(&schema, &invalid).is_err());
+    }
+
+    #[test]
+    fn insufficient_scratch_space_has_a_machine_reason_and_no_cli_advice() {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../schemas/texe.error.schema.json")).unwrap();
+        let error = TexeError::ScratchSpace("less than 512 MiB of free disk space remains".into());
+        let envelope = serde_json::to_value(super::ErrorEnvelope::from_error(&error)).unwrap();
+        jsonschema::draft202012::validate(&schema, &envelope).unwrap();
+        assert_eq!(envelope["error"]["reason"], "insufficient-scratch-space");
+        assert_eq!(envelope["error"]["category"], "system");
+        assert_eq!(envelope["error"]["code"], 7);
+        for field in ["message", "action"] {
+            let text = envelope["error"][field].as_str().unwrap();
+            assert!(!text.contains("texe "), "{field}: {text}");
+        }
+        assert!(error.action().unwrap().contains("texe clean"));
+        let build = serde_json::to_value(super::ErrorEnvelope::from_error(&TexeError::Build(
+            "failed compiler".into(),
+        )))
+        .unwrap();
+        assert!(build["error"].get("reason").is_none());
     }
 
     #[test]
