@@ -76,3 +76,11 @@ unsafe_code = "forbid"
 [lints.clippy]
 all = "warn"
 pedantic = "warn"
+
+# Line tables keep backtraces readable; full debug info for texe and every
+# dependency made dev and test builds slower to link and larger on disk.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
