@@ -14,8 +14,8 @@ A paper whose locked packages are already downloaded builds without a network
 connection. `texe build --offline` forbids downloads altogether and fails when
 something is not cached yet.
 
-VS Code setup can download VS Code and installs Citet from the Marketplace.
-VS Code installs and updates its standalone tex-ls dependency.
+VS Code setup can download VS Code, downloads Citet from citet.eu and installs
+its standalone tex-ls dependency from the VS Code Marketplace.
 Language processing, builds, PDF viewing and SyncTeX run locally without an
 account or server. Citet can download checksum-verified texe releases and
 missing TeX dependencies unless `citet.allowDownloads` is false. Sources are

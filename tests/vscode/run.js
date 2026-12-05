@@ -83,16 +83,22 @@ const {
   // CLI entry point, and .cmd launchers require a shell on current Node.
   const cliArgs = [`--user-data-dir=${profile}`, `--extensions-dir=${extensions}`];
   const cliOptions = {version: "1.126.0", spawn: {env: environment}};
-  for (const id of ["backmatter.citet", "backmatter.tex-ls"]) {
+  // Citet is served from citet.eu; tex-ls stays on the Marketplace.
+  const citetUrl = "https://citet.eu/downloads/citet.vsix";
+  const download = await fetch(citetUrl);
+  if (!download.ok) throw new Error(`Citet download failed: ${download.status} ${citetUrl}`);
+  const vsix = path.join(root, "citet.vsix");
+  fs.writeFileSync(vsix, Buffer.from(await download.arrayBuffer()));
+  for (const id of [vsix, "backmatter.tex-ls"]) {
     const result = await runVSCodeCommand([...cliArgs, "--install-extension", id, "--force"], cliOptions);
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
   }
   const located = await runVSCodeCommand([...cliArgs, "--locate-extension", "backmatter.citet"], cliOptions);
   const extension = located.stdout.trim();
-  if (!extension || !fs.statSync(extension).isDirectory()) throw new Error("Marketplace Citet installation was not found");
+  if (!extension || !fs.statSync(extension).isDirectory()) throw new Error("Citet installation was not found");
   const installed = JSON.parse(fs.readFileSync(path.join(extension, "package.json"), "utf8"));
-  fs.writeFileSync(path.join(root, "marketplace-extension.json"), JSON.stringify({identifier: "backmatter.citet", version: installed.version, path: extension}, null, 2));
+  fs.writeFileSync(path.join(root, "citet-extension.json"), JSON.stringify({identifier: "backmatter.citet", source: citetUrl, version: installed.version, path: extension}, null, 2));
   const options = {
     vscodeExecutablePath: executable,
     extensionDevelopmentPath: extension,

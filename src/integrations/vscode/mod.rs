@@ -95,24 +95,101 @@ pub(crate) fn setup_vscode(
     Ok(report)
 }
 
+/// Citet is distributed from citet.eu, not the VS Code Marketplace; its
+/// standalone tex-ls dependency still comes from the Marketplace.
+const CITET_VSIX_URL: &str = "https://citet.eu/downloads/citet.vsix";
+const TEX_LS_EXTENSION: &str = "backmatter.tex-ls";
+/// Bound what a misbehaving server can make texe hold in memory.
+const MAX_CITET_VSIX_BYTES: u64 = 64 * 1024 * 1024;
+
 fn ensure_citet(report: &mut IntegrationReport) {
-    match code_command()
-         .args([
-            "--install-extension", "backmatter.citet",
-            "--install-extension", "backmatter.tex-ls", "--force",
-        ])
+    report.messages.push(match install_citet(CITET_VSIX_URL) {
+        Ok(()) => {
+            "installed the latest Citet extension from citet.eu and tex-ls from the VS Code Marketplace"
+                .into()
+        }
+        Err(failure) => format!(
+            "{failure}; install {CITET_VSIX_URL} with \"Extensions: Install from VSIX...\" or use `texe build` in a terminal"
+        ),
+    });
+}
+
+/// Download Citet, hand it to VS Code with tex-ls, and remove the download.
+/// Failures come back as a sentence naming the step that failed.
+fn install_citet(url: &str) -> Result<(), String> {
+    let vsix = download_citet(url)
+        .map_err(|error| format!("could not download the Citet extension from {url} ({error})"))?;
+    let result = code_command()
+        .args(install_arguments(&vsix))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-    {
-        Ok(status) if status.success() => {
-            report.messages.push("installed the latest published Citet and tex-ls extensions from the VS Code Marketplace".into());
-        }
-        result => report.messages.push(format!(
-            "could not install the latest Citet extension ({result:?}); install backmatter.citet from Extensions or use `texe build` in a terminal"
+        .status();
+    let _ = std::fs::remove_file(&vsix);
+    match result {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!(
+            "VS Code could not install the Citet and tex-ls extensions ({status})"
+        )),
+        Err(error) => Err(format!(
+            "could not run VS Code to install the Citet and tex-ls extensions ({error})"
         )),
     }
+}
+
+fn install_arguments(vsix: &Path) -> Vec<std::ffi::OsString> {
+    vec![
+        "--install-extension".into(),
+        vsix.into(),
+        "--install-extension".into(),
+        TEX_LS_EXTENSION.into(),
+        "--force".into(),
+    ]
+}
+
+/// Fetch the VSIX into a new temporary file; VS Code recognizes a local
+/// extension by its `.vsix` suffix.
+fn download_citet(url: &str) -> Result<PathBuf, String> {
+    use std::io::{Read as _, Write as _};
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .user_agent(concat!("texe/", env!("CARGO_PKG_VERSION")))
+        .timeout_connect(Some(crate::toolchain::CONNECT_TIMEOUT))
+        .timeout_recv_body(Some(crate::toolchain::READ_TIMEOUT))
+        .build()
+        .into();
+    let response = agent.get(url).call().map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(MAX_CITET_VSIX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_CITET_VSIX_BYTES {
+        return Err(format!(
+            "the download exceeds {} MiB",
+            MAX_CITET_VSIX_BYTES / 1024 / 1024
+        ));
+    }
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return Err("the download is not a VSIX package".into());
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos());
+    let path = std::env::temp_dir().join(format!("texe-citet-{}-{nanos}.vsix", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if let Err(error) = file.write_all(&bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("{}: {error}", path.display()));
+    }
+    Ok(path)
 }
 
 pub(crate) fn open_vscode(root: &Path) -> Result<IntegrationReport, TexeError> {
@@ -209,6 +286,62 @@ mod tests {
 
     use crate::config::ProjectManifest;
     use crate::integrations::vscode::open_targets;
+
+    /// Answer one connection with `response` from a loopback listener.
+    fn serve_once(response: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let task = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("connection");
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).expect("request");
+            socket.write_all(&response).expect("response");
+        });
+        (format!("http://{address}/downloads/citet.vsix"), task)
+    }
+
+    #[test]
+    fn citet_installs_from_a_downloaded_vsix_and_tex_ls_from_the_marketplace() {
+        let package = b"PK\x03\x04citet extension";
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            package.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(package);
+        let (url, task) = serve_once(response);
+        let vsix = super::download_citet(&url).expect("downloaded VSIX");
+        task.join().expect("server");
+        assert_eq!(vsix.extension().and_then(|ext| ext.to_str()), Some("vsix"));
+        assert_eq!(fs::read(&vsix).expect("VSIX file"), package);
+        let arguments = super::install_arguments(&vsix);
+        fs::remove_file(&vsix).expect("remove VSIX");
+        assert_eq!(
+            arguments,
+            [
+                "--install-extension".into(),
+                vsix.into_os_string(),
+                "--install-extension".into(),
+                "backmatter.tex-ls".into(),
+                "--force".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_citet_download_names_the_failed_step() {
+        let (url, task) = serve_once(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        );
+        let failure = super::install_citet(&url).unwrap_err();
+        task.join().expect("server");
+        assert!(
+            failure.starts_with("could not download the Citet extension from"),
+            "{failure}"
+        );
+        assert!(failure.contains("404"), "{failure}");
+    }
 
     #[test]
     fn launches_vscode_from_a_directory_with_spaces() {
