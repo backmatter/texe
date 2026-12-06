@@ -18,23 +18,35 @@ fn main() {
 /// tree without Git metadata (the crates.io package). `TEXE_BUILD_REVISION`
 /// names the revision for such a tree when it is not a release, as in a
 /// container build that copies the sources of a pinned commit.
+///
+/// Only release-profile builds ask Git for the revision. Watching the
+/// checkout's `HEAD` would rebuild texe and every test binary on each commit,
+/// checkout or reset, so a dev or test build without `TEXE_BUILD_REVISION`
+/// carries the fixed `+dev` suffix instead.
 fn emit_version() {
     println!("cargo:rerun-if-env-changed=TEXE_BUILD_REVISION");
     let version = env::var("CARGO_PKG_VERSION").expect("Cargo provides CARGO_PKG_VERSION");
+    let release_profile = env::var("PROFILE").is_ok_and(|profile| profile == "release");
     let revision = env::var("TEXE_BUILD_REVISION")
         .ok()
-        .map(|revision| revision.trim().to_string())
-        .filter(|revision| !revision.is_empty())
-        .or_else(checkout_revision);
-    let version = match revision {
-        Some(revision) => {
-            let short = revision.chars().take(12).collect::<String>();
-            format!("{version}+{short}")
+        .map(|revision| revision.trim().chars().take(12).collect::<String>())
+        .filter(|revision| !revision.is_empty());
+    let revision = match revision {
+        Some(revision) => Some(revision),
+        None if release_profile => {
+            checkout_revision().map(|revision| revision.chars().take(12).collect())
         }
+        None => Some(DEV_REVISION.to_string()),
+    };
+    let version = match revision {
+        Some(revision) => format!("{version}+{revision}"),
         None => version,
     };
     println!("cargo:rustc-env=TEXE_VERSION={version}");
 }
+
+/// The revision suffix of a dev or test build, which does not ask Git.
+const DEV_REVISION: &str = "dev";
 
 /// The checked-out commit, unless it is the one tagged as this version.
 fn checkout_revision() -> Option<String> {

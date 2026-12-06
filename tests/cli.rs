@@ -328,11 +328,12 @@ fn version_tells_a_release_from_any_other_build_and_names_the_pqty_revision() {
     assert_success(&output);
     let short = String::from_utf8_lossy(&output.stdout);
     let version = short.trim().strip_prefix("texe ").expect("texe <version>");
-    // A release prints the bare version; any other build adds its revision.
+    // A release prints the bare version; any other build adds its revision,
+    // or `dev` for a dev or test build, which does not ask Git for it.
     if let Some(revision) = version.strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+")) {
-        assert_eq!(revision.len(), 12, "{version}");
         assert!(
-            revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            revision == "dev"
+                || (revision.len() == 12 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())),
             "{version}"
         );
     } else {
