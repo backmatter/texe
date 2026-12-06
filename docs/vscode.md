@@ -1,8 +1,9 @@
 # VS Code
 
-texe installs **Citet** (`backmatter.citet`) from the VS Code Marketplace.
-VS Code installs its standalone `backmatter.tex-ls` dependency for language
-features. Citet owns texe builds, the PDF.js viewer and SyncTeX navigation.
+texe installs **Citet** (`backmatter.citet`) from
+[citet.eu](https://citet.eu/downloads/citet.vsix) and its standalone
+`backmatter.tex-ls` dependency for language features from the VS Code
+Marketplace. Citet owns texe builds, the PDF.js viewer and SyncTeX navigation.
 VS Code manages editor updates independently of the native command suite.
 The texe CLI remains usable on its own.
 
@@ -116,8 +117,11 @@ by texe and preserves later user edits. Rerunning setup retires old texe-owned
 Workshop/companion settings and replaces the old companion with Citet. Existing
 third-party extensions are not globally uninstalled.
 
-Each `texe editor` setup asks VS Code to install or update `backmatter.citet`
-from the Marketplace. No extension version is pinned or bundled. VS Code installs
-Citet's dependencies from the store and manages their updates. Installing a missing
-extension or updating it requires network access; an already installed extension
-remains usable offline, and texe reports a store failure without blocking the CLI.
+Each `texe editor` setup downloads the latest Citet from
+`https://citet.eu/downloads/citet.vsix` into a temporary file and asks VS Code to
+install it together with `backmatter.tex-ls` from the Marketplace, then removes
+the download. No extension version is pinned or bundled. Installing or updating
+either extension requires network access; an already installed extension remains
+usable offline. When a step fails, texe names it without blocking the CLI; install
+the VSIX with **Extensions: Install from VSIX...** or use `texe build` in a
+terminal.
