@@ -75,6 +75,12 @@ fn error(message: impl std::fmt::Display) -> TexeError {
     ))
 }
 
+/// A system operation the isolation depends on failed. The message names the
+/// operation and what it touched, so a bare OS error is never all a host sees.
+fn failed(operation: impl std::fmt::Display, source: impl std::fmt::Display) -> TexeError {
+    error(format!("could not {operation}: {source}"))
+}
+
 /// The build's private scratch area ran out of room. Hosts tell this apart
 /// from a document error by its own reason in the JSON error envelope.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -101,7 +107,17 @@ pub(crate) fn font_environment(
     fonts: &[PathBuf],
 ) -> Result<Vec<(OsString, OsString)>, TexeError> {
     let cache = private.join(".fontconfig-cache");
-    crate::portable::private_directory(project, cache.strip_prefix(project).map_err(error)?)?;
+    let relative = cache.strip_prefix(project).map_err(|source| {
+        failed(
+            format_args!(
+                "place the font cache {} inside the project {}",
+                cache.display(),
+                project.display()
+            ),
+            source,
+        )
+    })?;
+    crate::portable::private_directory(project, relative)?;
     let escape = |value: &Path| {
         value
             .to_string_lossy()
@@ -318,18 +334,33 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(error)?;
+        .map_err(|source| failed("open / to measure private compiler output", source))?;
         let resolve =
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
         let anchor = openat2(
             &filesystem,
-            root.strip_prefix("/").map_err(error)?,
+            root.strip_prefix("/").map_err(|source| {
+                failed(
+                    format_args!("resolve private output {}", root.display()),
+                    source,
+                )
+            })?,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
             resolve,
         )
-        .map_err(error)?;
-        let capacity = fstatvfs(&anchor).map_err(error)?;
+        .map_err(|source| {
+            failed(
+                format_args!("open private output {}", root.display()),
+                source,
+            )
+        })?;
+        let capacity = fstatvfs(&anchor).map_err(|source| {
+            failed(
+                format_args!("read free space under {}", root.display()),
+                source,
+            )
+        })?;
         free = free.min(capacity.f_bavail.saturating_mul(capacity.f_frsize));
         if free <= DISK_RESERVE {
             return Err(scratch_space(
@@ -347,10 +378,21 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
             ) {
                 Ok(directory) => directory,
                 Err(rustix::io::Errno::NOENT) => continue,
-                Err(source) => return Err(error(source)),
+                Err(source) => {
+                    return Err(failed(
+                        format_args!("open private output {}", root.join(&relative).display()),
+                        source,
+                    ));
+                }
             };
-            for entry in Dir::read_from(&directory).map_err(error)? {
-                let entry = entry.map_err(error)?;
+            let listing = |source| {
+                failed(
+                    format_args!("list private output {}", root.join(&relative).display()),
+                    source,
+                )
+            };
+            for entry in Dir::read_from(&directory).map_err(listing)? {
+                let entry = entry.map_err(listing)?;
                 let name = entry.file_name().to_bytes();
                 if matches!(name, b"." | b"..") {
                     continue;
@@ -365,7 +407,15 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
                 let stat = match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(stat) => stat,
                     Err(rustix::io::Errno::NOENT) => continue,
-                    Err(source) => return Err(error(source)),
+                    Err(source) => {
+                        return Err(failed(
+                            format_args!(
+                                "measure private output {}",
+                                root.join(&relative).join(name).display()
+                            ),
+                            source,
+                        ));
+                    }
                 };
                 account(
                     stat.st_dev,
@@ -383,8 +433,9 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
     // owned private files through kernel metadata, without reading contents.
     if let Some(group) = group {
         let mut handles = 0;
-        for process in fs::read_dir("/proc").map_err(error)? {
-            let process = process.map_err(error)?;
+        let processes = |source| failed("list processes in /proc", source);
+        for process in fs::read_dir("/proc").map_err(processes)? {
+            let process = process.map_err(processes)?;
             if !process
                 .file_name()
                 .as_encoded_bytes()
@@ -396,20 +447,39 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
             let Ok(stat) = fs::read_to_string(process.path().join("stat")) else {
                 continue;
             };
-            let found = stat
-                .rsplit_once(") ")
-                .and_then(|(_, fields)| fields.split_whitespace().nth(2))
-                .and_then(|field| field.parse::<u32>().ok());
-            if found != Some(group) {
+            if process_group_of(&stat) != Some(group) {
                 continue;
             }
-            let descriptors = match fs::read_dir(process.path().join("fd")) {
+            let fd = process.path().join("fd");
+            let open_files = |source| {
+                failed(
+                    format_args!("list the open files in {}", fd.display()),
+                    source,
+                )
+            };
+            let descriptors = match fs::read_dir(&fd) {
                 Ok(descriptors) => descriptors,
-                Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(source) => return Err(error(source)),
+                Err(source) if process_gone(&source) => continue,
+                // Linux gives /proc/<pid>/fd to root while a process is not
+                // dumpable, and older kernels such as 6.12 also once an
+                // exiting process has released its memory: xdvipdfmx at the
+                // end of an XeLaTeX run, for one. An exited process writes no
+                // more output. A running one could hide unlinked output from
+                // the budget, so that still stops the build.
+                Err(source)
+                    if source.kind() == std::io::ErrorKind::PermissionDenied
+                        && has_left_group(&process.path(), group) =>
+                {
+                    continue;
+                }
+                Err(source) => return Err(open_files(source)),
             };
             for descriptor in descriptors {
-                let descriptor = descriptor.map_err(error)?;
+                let descriptor = match descriptor {
+                    Ok(descriptor) => descriptor,
+                    Err(source) if process_gone(&source) => break,
+                    Err(source) => return Err(open_files(source)),
+                };
                 handles += 1;
                 if handles > PRIVATE_ENTRY_LIMIT {
                     return Err(scratch_space(
@@ -443,6 +513,43 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
         }
     }
     Ok((bytes, free))
+}
+
+/// The process group in a /proc/<pid>/stat line. The command name may itself
+/// contain spaces or parentheses, so fields are split after its final ')'.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn process_group_of(stat: &str) -> Option<u32> {
+    stat.rsplit_once(") ")
+        .and_then(|(_, fields)| fields.split_whitespace().nth(2))
+        .and_then(|field| field.parse().ok())
+}
+
+/// A process vanished while /proc was read about it.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn process_gone(source: &std::io::Error) -> bool {
+    source.kind() == std::io::ErrorKind::NotFound || source.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Whether the process at /proc/<pid> no longer runs in the compiler's group:
+/// it was reaped (its PID possibly reused elsewhere), or it has exited.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn has_left_group(process: &Path, group: u32) -> bool {
+    match fs::read_to_string(process.join("stat")) {
+        Ok(stat) => process_group_of(&stat) != Some(group) || has_exited(&stat),
+        Err(source) => process_gone(&source),
+    }
+}
+
+/// Whether a /proc/<pid>/stat line describes a zombie or a process that has
+/// released its address space on exit. Only kernel threads, which are never in
+/// a compiler group, otherwise report no virtual memory (field 23).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn has_exited(stat: &str) -> bool {
+    let Some((_, fields)) = stat.rsplit_once(") ") else {
+        return false;
+    };
+    let fields = fields.split_whitespace().collect::<Vec<_>>();
+    matches!(fields.first(), Some(&("Z" | "X" | "x"))) || fields.get(20) == Some(&"0")
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -631,8 +738,10 @@ fn collect(mut pipe: impl Read, total: &AtomicUsize, overflow: &AtomicBool) -> V
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn process_group_resident_bytes(group: u32) -> Result<u64, TexeError> {
     let mut total = 0u64;
-    for entry in fs::read_dir("/proc").map_err(error)? {
-        let entry = entry.map_err(error)?;
+    for entry in
+        fs::read_dir("/proc").map_err(|source| failed("list processes in /proc", source))?
+    {
+        let entry = entry.map_err(|source| failed("list processes in /proc", source))?;
         if !entry
             .file_name()
             .as_encoded_bytes()
@@ -655,7 +764,7 @@ fn process_group_resident_bytes(group: u32) -> Result<u64, TexeError> {
             {
                 continue;
             }
-            Err(source) => return Err(error(source)),
+            Err(source) => return Err(failed(format_args!("read {}", path.display()), source)),
         };
         total = total.saturating_add(resident_bytes_in_group(&stat, group)?);
     }
@@ -720,7 +829,8 @@ pub(crate) fn run(
             tool: "texe compiler isolation".into(),
             source,
         })?;
-        let serialized = serde_json::to_string(policy).map_err(error)?;
+        let serialized = serde_json::to_string(policy)
+            .map_err(|source| failed("encode the compiler isolation policy", source))?;
         let mut command = crate::process::command(launcher);
         command
             .arg("__sandbox-run")
@@ -826,7 +936,8 @@ pub(crate) fn run(
 }
 
 pub(crate) fn launch(serialized: &str, tool: &Path, args: &[OsString]) -> Result<(), TexeError> {
-    let policy: Policy = serde_json::from_str(serialized).map_err(error)?;
+    let policy: Policy = serde_json::from_str(serialized)
+        .map_err(|source| failed("decode the compiler isolation policy", source))?;
     policy.validate()?;
     let tool = canonical(tool)?;
     if !policy
@@ -853,7 +964,8 @@ pub(crate) fn launch(serialized: &str, tool: &Path, args: &[OsString]) -> Result
             rustix::process::getppid().ok_or_else(|| error("the compiler parent stopped"))?;
         let group = std::process::id();
         if parent.as_raw_nonzero().get() <= 1
-            || u32::try_from(rustix::process::getpgrp().as_raw_nonzero().get()).map_err(error)?
+            || u32::try_from(rustix::process::getpgrp().as_raw_nonzero().get())
+                .map_err(|source| failed("read the compiler process group", source))?
                 != group
         {
             return Err(error("the compiler must run in its own process group"));
@@ -870,7 +982,10 @@ pub(crate) fn launch(serialized: &str, tool: &Path, args: &[OsString]) -> Result
             .arg("--group")
             .arg(group.to_string())
             .arg("--policy")
-            .arg(serde_json::to_string(&policy).map_err(error)?)
+            .arg(
+                serde_json::to_string(&policy)
+                    .map_err(|source| failed("encode the output monitor policy", source))?,
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -913,8 +1028,12 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
         SeccompRule, TargetArch,
     };
     use std::collections::BTreeMap;
+    fn seccomp_filter(source: impl std::fmt::Display) -> TexeError {
+        failed("build the compiler seccomp filter", source)
+    }
 
-    rustix::process::set_parent_process_death_signal(Some(Signal::KILL)).map_err(error)?;
+    rustix::process::set_parent_process_death_signal(Some(Signal::KILL))
+        .map_err(|source| failed("set the compiler parent-death signal", source))?;
     for (resource, limit) in [
         (Resource::Core, 0),
         (
@@ -936,7 +1055,12 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
                 maximum: Some(limit),
             },
         )
-        .map_err(error)?;
+        .map_err(|source| {
+            failed(
+                format_args!("limit compiler resource {resource:?} to {limit}"),
+                source,
+            )
+        })?;
     }
     let abi = ABI::V3; // V3 is required: output truncation must also be confined.
     let all = AccessFs::from_all(abi);
@@ -945,9 +1069,9 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
     let mut ruleset = Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
         .handle_access(all)
-        .map_err(error)?
+        .map_err(|source| failed("declare Landlock file access", source))?
         .create()
-        .map_err(error)?;
+        .map_err(|source| failed("create the Landlock ruleset", source))?;
     let mut rules = vec![(policy.project.clone(), read)];
     rules.extend(policy.read_roots.iter().cloned().map(|path| (path, read)));
     rules.extend(system_read_paths()?.into_iter().map(|(path, ancestor)| {
@@ -1014,12 +1138,27 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
         }
         ruleset = ruleset
             .add_rule(
-                PathBeneath::new(PathFd::new(&path).map_err(error)?, access)
-                    .set_compatibility(CompatLevel::HardRequirement),
+                PathBeneath::new(
+                    PathFd::new(&path).map_err(|source| {
+                        failed(
+                            format_args!("open {} for a Landlock rule", path.display()),
+                            source,
+                        )
+                    })?,
+                    access,
+                )
+                .set_compatibility(CompatLevel::HardRequirement),
             )
-            .map_err(error)?;
+            .map_err(|source| {
+                failed(
+                    format_args!("add the Landlock rule for {}", path.display()),
+                    source,
+                )
+            })?;
     }
-    let status = ruleset.restrict_self().map_err(error)?;
+    let status = ruleset
+        .restrict_self()
+        .map_err(|source| failed("enforce Landlock file isolation", source))?;
     if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
         return Err(error(
             "the kernel cannot fully enforce compiler file isolation (Linux Landlock V3 is required)",
@@ -1102,16 +1241,16 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
                     SeccompCmpOp::Ne,
                     libc::PR_SET_NAME as u64,
                 )
-                .map_err(error)?,
+                .map_err(seccomp_filter)?,
                 SeccompCondition::new(
                     0,
                     SeccompCmpArgLen::Dword,
                     SeccompCmpOp::Ne,
                     libc::PR_GET_NAME as u64,
                 )
-                .map_err(error)?,
+                .map_err(seccomp_filter)?,
             ])
-            .map_err(error)?,
+            .map_err(seccomp_filter)?,
         ],
     );
     // Rust's external-tool runner toggles nonblocking mode on its private
@@ -1122,9 +1261,9 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
         vec![
             SeccompRule::new(vec![
                 SeccompCondition::new(1, SeccompCmpArgLen::Qword, SeccompCmpOp::Ne, libc::FIONBIO)
-                    .map_err(error)?,
+                    .map_err(seccomp_filter)?,
             ])
-            .map_err(error)?,
+            .map_err(seccomp_filter)?,
         ],
     );
     // File-descriptor signal ownership can otherwise send SIGIO to the parent
@@ -1135,9 +1274,9 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
         fcntl.push(
             SeccompRule::new(vec![
                 SeccompCondition::new(1, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, command)
-                    .map_err(error)?,
+                    .map_err(seccomp_filter)?,
             ])
-            .map_err(error)?,
+            .map_err(seccomp_filter)?,
         );
     }
     rules.insert(libc::SYS_fcntl, fcntl);
@@ -1147,8 +1286,8 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
         SeccompAction::Errno(libc::EPERM as u32),
         TargetArch::x86_64,
     )
-    .map_err(error)?;
-    let mut program: BpfProgram = filter.try_into().map_err(error)?;
+    .map_err(seccomp_filter)?;
+    let mut program: BpfProgram = filter.try_into().map_err(seccomp_filter)?;
     // AUDIT_ARCH_X86_64 is shared with the x32 ABI. Reject its syscall-number
     // namespace before the ordinary architecture-aware deny filter.
     program.splice(
@@ -1209,7 +1348,7 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
                     code: 0x05,
                     jt: 0,
                     jf: 0,
-                    k: u32::try_from(length - index - 1).map_err(error)?,
+                    k: u32::try_from(length - index - 1).map_err(seccomp_filter)?,
                 }
             } else {
                 seccompiler::sock_filter { code, jt, jf, k }
@@ -1218,7 +1357,8 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
         hosted.extend(program);
         program = hosted;
     }
-    seccompiler::apply_filter(&program).map_err(error)?;
+    seccompiler::apply_filter(&program)
+        .map_err(|source| failed("install the compiler seccomp filter", source))?;
     Ok(())
 }
 
@@ -1319,13 +1459,20 @@ pub(crate) fn watch_parent(parent: u32, group: u32, serialized: &str) -> Result<
     {
         use rustix::event::{PollFd, PollFlags};
         use rustix::process::{Pid, PidfdFlags};
-        let expected = Pid::from_raw(i32::try_from(group).map_err(error)?)
-            .ok_or_else(|| error("invalid compiler process group"))?;
+        let expected = Pid::from_raw(i32::try_from(group).map_err(|source| {
+            failed(
+                format_args!("use {group} as the compiler process group"),
+                source,
+            )
+        })?)
+        .ok_or_else(|| error("invalid compiler process group"))?;
         if rustix::process::getpgrp() != expected || group <= 1 || parent <= 1 {
             return Err(error("invalid compiler cancellation monitor"));
         }
-        let parent = Pid::from_raw(i32::try_from(parent).map_err(error)?)
-            .ok_or_else(|| error("invalid compiler parent"))?;
+        let parent = Pid::from_raw(i32::try_from(parent).map_err(|source| {
+            failed(format_args!("use {parent} as the compiler parent"), source)
+        })?)
+        .ok_or_else(|| error("invalid compiler parent"))?;
         let Ok(parent) = rustix::process::pidfd_open(parent, PidfdFlags::empty()) else {
             kill_group(group);
             return Err(error("the compiler parent stopped"));
@@ -1440,6 +1587,139 @@ mod tests {
         );
         assert_eq!(super::resident_bytes_in_group(stat, 43).unwrap(), 0);
         assert!(super::resident_bytes_in_group("bad stat", 42).is_err());
+    }
+
+    // Linux 6.12 already hides /proc/<pid>/fd while an exiting process is still
+    // closing its files, before it becomes a zombie: state R or D, but no
+    // address space left. A running process always has one.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_process_counts_as_exited_once_it_is_a_zombie_or_has_released_its_memory() {
+        let stat = |state: &str, virtual_bytes: u64| {
+            format!(
+                "42 (xdvipdfmx (pipe)) {state} 1 42 42 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 \
+                 {virtual_bytes} 0 0"
+            )
+        };
+        assert!(super::has_exited(&stat("Z", 0)));
+        assert!(super::has_exited(&stat("X", 0)));
+        assert!(super::has_exited(&stat("D", 0)));
+        assert!(!super::has_exited(&stat("R", 8_589_934_592)));
+        assert!(!super::has_exited(&stat("S", 4096)));
+        assert!(!super::has_exited("bad stat"));
+        assert_eq!(super::process_group_of(&stat("R", 4096)), Some(42));
+    }
+
+    /// A process in the compiler's group, killed and reaped when the test ends.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    struct GroupMember(std::process::Child);
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    impl Drop for GroupMember {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// A private build directory, its policy, and an execute-only copy of
+    /// `sleep`. Linux makes a process that executes a file its user cannot read
+    /// non-dumpable, so only root may open that process's /proc/<pid>/fd.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn monitored_build() -> (tempfile::TempDir, Policy, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fixture = tempfile::tempdir().unwrap();
+        let build = fixture.path().join(".texe/build");
+        std::fs::create_dir_all(&build).unwrap();
+        let policy = Policy::new(fixture.path(), &[build], &[], &[]).unwrap();
+        let sleep = ["/usr/bin/sleep", "/bin/sleep"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).is_file())
+            .unwrap();
+        let hidden = fixture.path().join("execute-only-sleep");
+        std::fs::copy(sleep, &hidden).unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o111)).unwrap();
+        (fixture, policy, hidden)
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn spawn_in_group(program: &std::path::Path, seconds: &str, group: i32) -> GroupMember {
+        use std::os::unix::process::CommandExt as _;
+        for _ in 0..50 {
+            match std::process::Command::new(program)
+                .arg(seconds)
+                .process_group(group)
+                .spawn()
+            {
+                // Another test thread's fork may briefly hold the fresh copy open.
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                spawned => return GroupMember(spawned.unwrap()),
+            }
+        }
+        panic!("{} stayed busy", program.display());
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn running_as_root() -> bool {
+        rustix::process::geteuid().is_root()
+    }
+
+    // Linux 6.12 hands /proc/<pid>/fd to root once an exiting process has
+    // released its memory, and every kernel does so for a non-dumpable one.
+    // xdvipdfmx exiting under XeLaTeX's pclose() was such a process: the output
+    // monitor read EACCES, killed the build and reported only "Permission
+    // denied (os error 13)". A non-dumpable zombie is that unreadable, exited
+    // group member on any kernel.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn the_output_monitor_skips_a_group_member_that_has_already_exited() {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        let (_fixture, policy, hidden) = monitored_build();
+        // The leader stays an ordinary, inspectable process, as XeLaTeX does.
+        let leader = spawn_in_group(std::path::Path::new("sleep"), "30", 0);
+        let group = leader.0.id();
+        let exited = spawn_in_group(&hidden, "0", i32::try_from(group).unwrap());
+        let pid = exited.0.id();
+        // Wait for the exit, but leave the zombie in the group.
+        waitid(
+            WaitId::Pid(Pid::from_child(&exited.0)),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .unwrap();
+        if !running_as_root() {
+            assert_eq!(
+                std::fs::read_dir(format!("/proc/{pid}/fd"))
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "the exited member must be unreadable for this test to mean anything"
+            );
+        }
+        super::private_output_usage(&policy, Some(group)).unwrap();
+        drop(exited);
+        drop(leader);
+    }
+
+    // A running member whose open files cannot be counted could hide unlinked
+    // output from the disk budget, so the monitor still stops the build and
+    // names the process it could not inspect.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn the_output_monitor_fails_closed_on_a_running_member_it_cannot_inspect() {
+        if running_as_root() {
+            eprintln!("root reads every /proc/<pid>/fd; nothing to test");
+            return;
+        }
+        let (_fixture, policy, hidden) = monitored_build();
+        let member = spawn_in_group(&hidden, "30", 0);
+        let pid = member.0.id();
+        let error = super::private_output_usage(&policy, Some(pid))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&format!("/proc/{pid}/fd")), "{error}");
+        assert!(error.contains("Permission denied"), "{error}");
     }
 
     #[test]
