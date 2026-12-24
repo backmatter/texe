@@ -371,7 +371,8 @@ pub(super) fn write_font_map(
 
 /// The directories that hold a Paper's own files. Shipout looks beside the
 /// entry first, but an entry with managed citations is a copy below the build
-/// directory, so the place of the original one belongs here too.
+/// directory, so the place of the original one belongs here too. The other
+/// engines run in the project's root, so names may begin there as well.
 fn input_roots(
     project_root: &Path,
     manifest: &ProjectManifest,
@@ -379,11 +380,14 @@ fn input_roots(
     entry: &Path,
 ) -> Vec<PathBuf> {
     let original = project_root.join(&manifest.project.entry);
-    let beside = (entry != original).then(|| original.parent()).flatten();
+    let generated = entry != original;
+    let beside = original.parent().filter(|_| generated);
+    let below = original.parent() != Some(project_root);
     let declared = manifest.inputs.roots.iter();
     let declared = declared.chain(&manifest.bibliography.roots);
     std::iter::once(output_dir.join(".texe-generated"))
         .chain(beside.map(Path::to_path_buf))
+        .chain(below.then(|| project_root.to_owned()))
         .chain(declared.map(|root| project_root.join(root)))
         .collect()
 }
@@ -448,11 +452,11 @@ mod tests {
         let generated = "/work/.texe/build/output/.texe-generated";
         assert_eq!(
             roots(Path::new("/work/paper/main.tex")),
-            [generated, "/work/shared"]
+            [generated, "/work", "/work/shared"]
         );
         assert_eq!(
             roots(&output.join(".texe-generated/main.tex")),
-            [generated, "/work/paper", "/work/shared"]
+            [generated, "/work/paper", "/work", "/work/shared"]
         );
     }
 }
