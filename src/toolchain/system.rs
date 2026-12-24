@@ -126,7 +126,9 @@ fn resolve_shipout(
     if crate::build::process::protection_requested() {
         engine_executable = protected_executable(project_root, &engine_executable, &[])?;
     }
-    let version = executable_version(&engine_executable)?;
+    let version = crate::executable::remember(&engine_executable, "version", || {
+        executable_version(&engine_executable)
+    })?;
     let canonical = engine_executable
         .canonicalize()
         .map_err(|source| TexeError::Io {
@@ -147,23 +149,7 @@ fn resolve_shipout(
         .or_else(|| {
             runtime_root.and_then(|root| std::fs::read_to_string(root.join("runtime.sha256")).ok())
         });
-    let mut file = std::fs::File::open(&canonical).map_err(|source| TexeError::Io {
-        path: canonical.clone(),
-        source,
-    })?;
-    let mut binary = Sha512::new();
-    let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        let size = file.read(&mut buffer).map_err(|source| TexeError::Io {
-            path: canonical.clone(),
-            source,
-        })?;
-        if size == 0 {
-            break;
-        }
-        binary.update(&buffer[..size]);
-    }
-    let binary = hex::encode(binary.finalize());
+    let binary = crate::executable::remember(&canonical, "sha512", || sha512(&canonical))?;
     let selection = catalog::select_platform(&request.channel)?;
     let mut hasher = Sha256::new();
     hasher.update(binary.as_bytes());
@@ -379,6 +365,23 @@ fn parse_directories(kpsewhich: &Path, output: &str) -> Result<(PathBuf, Vec<Pat
         .filter(|path| path.is_dir())
         .collect();
     Ok((distribution, roots))
+}
+
+fn sha512(path: &Path) -> Result<String, TexeError> {
+    let error = |source| TexeError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut file = std::fs::File::open(path).map_err(error)?;
+    let mut digest = Sha512::new();
+    let mut buffer = [0_u8; 16 * 1024];
+    loop {
+        let size = file.read(&mut buffer).map_err(error)?;
+        if size == 0 {
+            return Ok(hex::encode(digest.finalize()));
+        }
+        digest.update(&buffer[..size]);
+    }
 }
 
 pub fn executable_version(path: &Path) -> Result<String, TexeError> {

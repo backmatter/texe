@@ -223,21 +223,24 @@ impl PqtyClient {
         manager: &Path,
         project_root: &Path,
     ) -> Result<Capabilities, TexeError> {
-        let output = checked_output(
-            manager,
-            &[
-                OsString::from("--no-config"),
-                OsString::from("capabilities"),
-            ],
-            project_root,
-            &[],
-        )
-        .map_err(|error| {
-            TexeError::Toolchain(format!(
-                "could not read the package manager's capabilities: {error}"
-            ))
+        let output = crate::executable::remember(manager, "capabilities", || {
+            let output = checked_output(
+                manager,
+                &[
+                    OsString::from("--no-config"),
+                    OsString::from("capabilities"),
+                ],
+                project_root,
+                &[],
+            )
+            .map_err(|error| {
+                TexeError::Toolchain(format!(
+                    "could not read the package manager's capabilities: {error}"
+                ))
+            })?;
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         })?;
-        serde_json::from_slice(&output.stdout).map_err(|source| TexeError::Json {
+        serde_json::from_str(&output).map_err(|source| TexeError::Json {
             path: PathBuf::from("<pqty capabilities>"),
             source,
         })
