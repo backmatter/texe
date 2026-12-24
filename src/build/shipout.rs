@@ -26,6 +26,7 @@ use crate::build::process::{
 };
 use crate::build::warnings::remove_if_file;
 use crate::build::{BuildContext, BuildState, EngineRun, MAX_CONVERGENCE_ROUNDS};
+use crate::config::ProjectManifest;
 use crate::package::Convergence;
 use crate::progress::PhaseKind;
 
@@ -331,21 +332,7 @@ impl BuildContext<'_> {
             "--synctex".to_string(),
             "--json".to_string(),
         ];
-        let roots = std::iter::once(self.output_dir.join(".texe-generated"))
-            .chain(
-                self.manifest
-                    .inputs
-                    .roots
-                    .iter()
-                    .map(|root| self.project_root.join(root)),
-            )
-            .chain(
-                self.manifest
-                    .bibliography
-                    .roots
-                    .iter()
-                    .map(|root| self.project_root.join(root)),
-            );
+        let roots = input_roots(self.project_root, self.manifest, &self.output_dir, &entry);
         for root in roots {
             arguments.push("--input-root".to_string());
             arguments.push(text(&root));
@@ -354,9 +341,57 @@ impl BuildContext<'_> {
     }
 }
 
+/// The directories that hold a Paper's own files. Shipout looks beside the
+/// entry first, but an entry with managed citations is a copy below the build
+/// directory, so the place of the original one belongs here too.
+fn input_roots(
+    project_root: &Path,
+    manifest: &ProjectManifest,
+    output_dir: &Path,
+    entry: &Path,
+) -> Vec<PathBuf> {
+    let original = project_root.join(&manifest.project.entry);
+    let beside = (entry != original).then(|| original.parent()).flatten();
+    let declared = manifest.inputs.roots.iter();
+    let declared = declared.chain(&manifest.bibliography.roots);
+    std::iter::once(output_dir.join(".texe-generated"))
+        .chain(beside.map(Path::to_path_buf))
+        .chain(declared.map(|root| project_root.join(root)))
+        .collect()
+}
+
 fn reported_passes(stdout: &[u8]) -> usize {
     serde_json::from_slice::<Value>(stdout)
         .ok()
         .and_then(|result| result["passes"].as_u64())
         .map_or(0, |passes| passes as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_generated_entry_still_finds_the_files_of_the_paper() {
+        let manifest: ProjectManifest = toml::from_str(
+            "schema = \"texe.project/v1\"\n[project]\nentry = \"paper/main.tex\"\n\
+             [toolchain]\nengine = \"shipout\"\n[inputs]\nroots = [\"shared\"]\n",
+        )
+        .unwrap();
+        let output = Path::new("/work/.texe/build/output");
+        let roots = |entry: &Path| {
+            let roots = input_roots(Path::new("/work"), &manifest, output, entry);
+            let roots = roots.iter().map(|root| root.to_string_lossy().into_owned());
+            roots.collect::<Vec<_>>()
+        };
+        let generated = "/work/.texe/build/output/.texe-generated";
+        assert_eq!(
+            roots(Path::new("/work/paper/main.tex")),
+            [generated, "/work/shared"]
+        );
+        assert_eq!(
+            roots(&output.join(".texe-generated/main.tex")),
+            [generated, "/work/paper", "/work/shared"]
+        );
+    }
 }
