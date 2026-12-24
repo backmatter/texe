@@ -1142,6 +1142,19 @@ impl<'a> BuildContext<'a> {
     /// protected builds use the environment's shared tree; every other build
     /// installs into the Paper's own.
     fn materialize_environment(&self) -> Result<PackageEnvironment, TexeError> {
+        let environment = self.materialize_packages()?;
+        if self.toolchain.engine == "shipout" {
+            shipout::write_font_map(
+                self.project_root,
+                &self.build_root,
+                &self.texmf(),
+                &environment.font_maps,
+            )?;
+        }
+        Ok(environment)
+    }
+
+    fn materialize_packages(&self) -> Result<PackageEnvironment, TexeError> {
         if shared_tree::enabled(self.project_root, self.manifest, self.toolchain) {
             let environment =
                 self.tools

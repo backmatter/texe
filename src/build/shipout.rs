@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use crate::TexeError;
 use crate::build::errors::engine_failure;
 use crate::build::filesystem::{find_artifact, job_stem};
+use crate::build::format::pdftex_map;
+use crate::build::generated;
 use crate::build::process::{
     is_portable_build, raw_output, source_date_environment, source_read_roots,
 };
@@ -333,12 +335,35 @@ impl BuildContext<'_> {
             "--json".to_string(),
         ];
         let roots = input_roots(self.project_root, self.manifest, &self.output_dir, &entry);
-        for root in roots {
+        for root in roots.into_iter().chain([font_map_root(&self.build_root)]) {
             arguments.push("--input-root".to_string());
             arguments.push(text(&root));
         }
         Ok(arguments)
     }
+}
+
+/// The directory for the font map of the locked packages.
+fn font_map_root(build_root: &Path) -> PathBuf {
+    build_root.join("shipout-fonts")
+}
+
+/// Give Shipout the font map of the locked packages. Its own map names only the
+/// fonts that it ships with, and a package tree has the pieces of a map but no
+/// finished one. An unchanged map keeps its time, so the engine does not read
+/// it again.
+pub(super) fn write_font_map(
+    project_root: &Path,
+    build_root: &Path,
+    texmf: &Path,
+    names: &[String],
+) -> Result<(), TexeError> {
+    let map = pdftex_map(texmf, &[], names)?;
+    let path = font_map_root(build_root).join("pdftex.map");
+    if generated::read_local(&path, generated::MAX_METADATA).is_ok_and(|old| old == map) {
+        return Ok(());
+    }
+    generated::write(project_root, &path, &map)
 }
 
 /// The directories that hold a Paper's own files. Shipout looks beside the
@@ -370,6 +395,39 @@ fn reported_passes(stdout: &[u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_font_map_of_the_packages_is_written_once() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let (build, texmf) = (root.join(".texe/build"), root.join(".texe/texmf"));
+        let maps = texmf.join("fonts/map/dvips/cabin");
+        std::fs::create_dir_all(&maps).unwrap();
+        std::fs::write(
+            maps.join("cabin.map"),
+            "Cabin-Bold Cabin-Bold <Cabin-Bold.pfb",
+        )
+        .unwrap();
+        std::fs::write(maps.join("other.map"), "Other Other <Other.pfb\n").unwrap();
+        let write = |names: &[&str]| {
+            let names = names.iter().map(ToString::to_string);
+            write_font_map(root, &build, &texmf, &names.collect::<Vec<_>>())
+        };
+        let path = font_map_root(&build).join("pdftex.map");
+        write(&["cabin.map"]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\nCabin-Bold Cabin-Bold <Cabin-Bold.pfb\n"));
+        assert!(!text.contains("Other"));
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        write(&["cabin.map"]).unwrap();
+        assert_eq!(
+            written,
+            std::fs::metadata(&path).unwrap().modified().unwrap()
+        );
+        write(&["cabin.map", "other.map"]).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Other"));
+        assert!(write(&["absent.map"]).is_err());
+    }
 
     #[test]
     fn a_generated_entry_still_finds_the_files_of_the_paper() {
