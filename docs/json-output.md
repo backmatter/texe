@@ -42,6 +42,10 @@ The build report's `duration_millis` covers the whole operation, including
 project loading, toolchain and package preparation, and publication. A cached
 build reports the time spent validating reuse rather than zero.
 
+With `--presentation`, `presentation` is the path of the slides that Shipout
+has written, in its format `shipout.presentation/v1`. They stay in the build
+directory, and the next build replaces them.
+
 ## Build warnings
 
 Each entry of the build report's `warnings` has a `kind` and a `message`. The

@@ -233,6 +233,19 @@ impl BuildContext<'_> {
         Ok(Some(result["passes"].as_u64().unwrap_or(0) as usize))
     }
 
+    /// The slides that this build has made beside its own PDF.
+    pub(super) fn written_presentation(&self) -> Result<Option<PathBuf>, TexeError> {
+        if !self.presentation {
+            return Ok(None);
+        }
+        let stem = job_stem(&self.manifest.project.entry)?;
+        let path = self.output_dir.join(format!("{stem}.presentation.json"));
+        if !path.is_file() {
+            return Err(TexeError::Build("Shipout produced no slides".into()));
+        }
+        Ok(Some(path))
+    }
+
     fn compile_once(&self, trace_path: &Path) -> Result<EngineRun, TexeError> {
         let mut arguments = vec![OsString::from("compile")];
         arguments.extend(self.shipout_arguments()?.into_iter().map(OsString::from));
@@ -321,6 +334,9 @@ impl BuildContext<'_> {
             "--synctex".to_string(),
             "--json".to_string(),
         ];
+        if self.presentation {
+            arguments.push("--presentation".to_string());
+        }
         let roots = input_roots(self.project_root, self.manifest, &self.output_dir, &entry);
         for root in roots.into_iter().chain([font_map_root(&self.build_root)]) {
             arguments.push("--input-root".to_string());

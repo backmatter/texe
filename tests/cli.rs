@@ -313,6 +313,27 @@ fn invalid_json_command_returns_the_versioned_usage_envelope() {
 }
 
 #[test]
+fn slides_are_refused_for_other_engines_before_anything_is_downloaded() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    assert_success(&texe(directory.path(), &["init", "talk", "--yes"]));
+    let output = Command::new(env!("CARGO_BIN_EXE_texe"))
+        .args(["build", "--presentation", "--offline", "--json"])
+        .current_dir(directory.path().join("talk"))
+        .env("TEXE_HOME", directory.path().join("home"))
+        .output()
+        .expect("texe starts");
+    assert_eq!(output.status.code(), Some(2));
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("JSON usage error");
+    assert_eq!(envelope["error"]["category"], "usage");
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("needs the engine `shipout`"))
+    );
+}
+
+#[test]
 fn version_identifies_the_native_target_and_suite_protocol() {
     let output = texe(Path::new("."), &["--version"]);
     assert_success(&output);

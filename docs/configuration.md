@@ -73,6 +73,10 @@ itself. Packages still come from `texe.lock`. `texe watch` keeps one Shipout
 process running, so an edit resumes from the engine state just before the
 change instead of starting over.
 
+`texe build --presentation` also has Shipout write the pages as slides for a
+presenter, with the notes, motion and media of the document. The [build
+report](json-output.md) names the file.
+
 ## Project inputs
 
 Declare additional project folders that contain classes, styles, images, or

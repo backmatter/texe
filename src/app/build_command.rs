@@ -110,6 +110,11 @@ pub(super) fn execute_build(
     if options.protected {
         context.manifest = build::protected_manifest(&context.root, &context.manifest)?;
     }
+    if options.presentation && context.manifest.toolchain.engine != "shipout" {
+        return Err(TexeError::Usage(
+            "`--presentation` needs the engine `shipout`".into(),
+        ));
+    }
     let build_root = context.root.join(&context.manifest.project.build_dir);
     confirm_first_download(
         &context,

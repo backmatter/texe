@@ -22,6 +22,7 @@
     "schema": { "const": "texe.build-report/v1" },
     "engine": { "type": "string" },
     "artifact": { "type": "string" },
+    "presentation": { "type": "string" },
     "engine_passes": { "type": "integer", "minimum": 0 },
     "bibliography_runs": { "type": "integer", "minimum": 0 },
     "index_runs": { "type": "integer", "minimum": 0 },
