@@ -626,7 +626,6 @@ fn allowed_environment(key: &OsStr) -> bool {
             | "SOURCE_DATE_EPOCH"
             | "FORCE_SOURCE_DATE"
             | "LD_LIBRARY_PATH"
-            | "SHIPOUT_ASSETS_ROOT"
             | "PAR_GLOBAL_TMPDIR"
             | "PAR_GLOBAL_TEMP"
             | "FONTCONFIG_PATH"

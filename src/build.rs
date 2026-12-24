@@ -293,24 +293,12 @@ pub fn build_project(
         manifest
     };
     let portable = crate::portable::active(project_root)?;
-    if let Some(descriptor) = &portable {
-        if crate::portable::manifest_for_project(project_root, descriptor)? != *manifest {
-            return Err(TexeError::Build(
-                "The build environment changed; retry this build".into(),
-            ));
-        }
-        if descriptor["engine"] == "shipout" {
-            return crate::portable::native::build(
-                project_root,
-                manifest,
-                toolchain,
-                tools,
-                descriptor,
-                options,
-                &progress,
-                true,
-            );
-        }
+    if let Some(descriptor) = &portable
+        && crate::portable::manifest_for_project(project_root, descriptor)? != *manifest
+    {
+        return Err(TexeError::Build(
+            "The build environment changed; retry this build".into(),
+        ));
     }
     let options = BuildOptions {
         frozen: options.frozen || portable.is_some(),
@@ -1377,7 +1365,7 @@ pub(crate) fn capture_render_sources(
     ))
 }
 
-pub(crate) fn verify_render_sources(
+fn verify_render_sources(
     root: &Path,
     manifest: &ProjectManifest,
     expected: &str,
@@ -1423,58 +1411,3 @@ fn record_if_sources_unchanged(
 
 #[cfg(test)]
 mod tests;
-
-pub(crate) fn materialize_portable_generated(
-    output_dir: &Path,
-    manifest: &ProjectManifest,
-) -> Result<(), TexeError> {
-    engine::write_generated_inputs(output_dir, &manifest.project.generated)
-}
-
-pub(crate) fn prepare_portable(
-    root: &Path,
-    manifest: &ProjectManifest,
-    toolchain: &ResolvedToolchain,
-    tools: &PqtyClient,
-    descriptor: &serde_json::Value,
-    progress: &Progress,
-) -> Result<(), TexeError> {
-    crate::portable::private_directory(root, &manifest.project.build_dir)?;
-    crate::portable::private_directory(root, &manifest.packages.texmf)?;
-    crate::portable::restore_package_lock_from_descriptor(root, manifest, descriptor)?;
-    let lock = root.join(&manifest.packages.lock);
-    let texmf = root.join(&manifest.packages.texmf);
-    let build_root = root.join(&manifest.project.build_dir);
-    std::fs::create_dir_all(&build_root).map_err(|source| TexeError::Io {
-        path: build_root.clone(),
-        source,
-    })?;
-    tools.install(root, manifest, toolchain, &lock, &texmf, progress)?;
-    let environment = tools.environment(root, &lock, &build_root.join("pqty.env.json"))?;
-    if environment.fingerprint != descriptor["packageFingerprint"].as_str().unwrap_or("") {
-        return Err(TexeError::Build(
-            "Portable environment fingerprint mismatch".into(),
-        ));
-    }
-    if toolchain.engine != "shipout" {
-        format::ensure(
-            root,
-            toolchain,
-            &texmf,
-            &environment,
-            &build_root,
-            true,
-            progress,
-        )?;
-    }
-    Ok(())
-}
-
-pub(crate) fn publish_native(
-    root: &Path,
-    output: &Path,
-    lock: &[u8],
-    lock_path: &Path,
-) -> Result<PathBuf, TexeError> {
-    Ok(artifact::publish_artifact_at(root, output, lock, lock_path)?.artifact)
-}

@@ -297,20 +297,7 @@ impl BuildContext<'_> {
     }
 
     fn shipout_environment(&self) -> Vec<(OsString, OsString)> {
-        let mut environment =
-            source_date_environment(&self.timestamp.effective.to_string()).to_vec();
-        if let Some(runtime) = self
-            .toolchain
-            .engine_roots
-            .iter()
-            .find(|root| root.join("assets/shipout-core").is_dir())
-        {
-            environment.push((
-                "SHIPOUT_ASSETS_ROOT".into(),
-                runtime.join("assets/shipout-core").into_os_string(),
-            ));
-        }
-        environment
+        source_date_environment(&self.timestamp.effective.to_string()).to_vec()
     }
 
     fn shipout_arguments(&self) -> Result<Vec<String>, TexeError> {

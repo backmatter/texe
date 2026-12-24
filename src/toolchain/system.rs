@@ -136,12 +136,6 @@ fn resolve_shipout(
             source,
         })?;
     let runtime_root = canonical.parent().and_then(Path::parent);
-    let mut roots = native
-        .as_ref()
-        .map_or_else(Vec::new, |native| native.engine_roots.clone());
-    if let Some(root) = runtime_root.filter(|root| root.join("assets/shipout-core").is_dir()) {
-        roots.push(root.to_owned());
-    }
     let archive_digest = cached
         .as_ref()
         .and_then(|value| value["runtime"]["sha256"].as_str())
@@ -163,7 +157,7 @@ fn resolve_shipout(
         engine_executable,
         kpsewhich_executable: PathBuf::new(),
         texmf_dist: PathBuf::new(),
-        engine_roots: roots,
+        engine_roots: native.map_or_else(Vec::new, |native| native.engine_roots),
         identity: ToolchainIdentity {
             provider: "system".into(),
             engine: request.engine.clone(),

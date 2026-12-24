@@ -525,7 +525,7 @@ engine = "pdflatex"
     fn storage_accounts_for_native_runtimes_and_repair_archives_without_sweeping_them() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let native = directory.path().join("native");
-        let runtime = native.join("sample/bin/citet-shipout");
+        let runtime = native.join("sample/bin/shipout");
         let archive = native.join(".archives/sample.tar.gz");
         for path in [&runtime, &archive] {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
