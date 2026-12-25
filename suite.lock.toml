@@ -1,3 +1,3 @@
-pqty_version = "0.1.8"
-pqty_revision = "d6105eb6d6355204d0148f546687faa784534132"
+pqty_version = "0.1.9"
+pqty_revision = "d82e744cba08a19eebd9cb3c31973058a2935ea9"
 pqty_capabilities_schema = "pqty.capabilities/v1"
