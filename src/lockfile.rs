@@ -236,11 +236,11 @@ fn validate_runtimes(
 }
 
 fn validate_package_lock(packages: &serde_json::Value) -> Result<(), TexeError> {
-    if packages.get("schema").and_then(serde_json::Value::as_str) != Some("pqty.lock/v1")
-        || packages.get("stage").and_then(serde_json::Value::as_str) != Some("exact")
-    {
+    if !crate::package::is_exact_lock(packages) {
         return Err(TexeError::Build(
-            "texe.lock packages must contain an exact pqty.lock/v1 object".to_string(),
+            "texe.lock packages must contain an exact pqty.lock object that this texe version \
+             supports"
+                .to_string(),
         ));
     }
     Ok(())

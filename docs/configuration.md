@@ -117,6 +117,20 @@ store = ".texe/package-store"
 
 That path holds generated, replaceable data; do not commit it.
 
+### Packages that TeX Live does not have
+
+Conference and thesis styles are often not in TeX Live. If a paper loads such a
+file and the project does not contain it, texe looks for it in the
+[pqty registry](https://github.com/backmatter/pqty/tree/main/registry), a small
+reviewed collection. `\usepackage{neurips_2025}`, for example, works without the
+style file in the project. texe says which package it uses and records the exact
+release in `texe.lock`, so later builds use the same one.
+
+A file in the project always wins. To use another version of a style, put it in
+the project. To move to a newer release of the registry, delete `texe.lock` and
+build again. If the registry does not have a package, you can
+[add it](https://github.com/backmatter/pqty/blob/main/docs/adding-a-package.md).
+
 ## Bibliography and indexes
 
 BibTeX, Biber, MakeIndex, and MakeIndex-backed glossaries are detected

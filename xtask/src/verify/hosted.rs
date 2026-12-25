@@ -61,7 +61,7 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
 
     // The Citet server's locks: ordinary builds outside the sandbox.
     let mut locks = Vec::new();
-    for paper in ["biber", "bibliography"] {
+    for paper in ["biber", "bibliography", "registry"] {
         let warm = root.join(format!("warm-{paper}"));
         copy_tree(&repo.join("examples").join(paper), &warm)?;
         let mut command = std::process::Command::new(bin.join("texe"));
@@ -165,6 +165,9 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
         report["bibliography_runs"].as_u64() > Some(0),
         "the hosted BibTeX build ran no bibliography processor",
     )?;
+
+    // A lock with a package from outside TeX Live.
+    hosted(&job("registry", "registry")?)?;
 
     // 3. A fresh directory reuses the tree, the format and the Biber runtime.
     let tree_count = markers(&home.join("package-trees"), ".texe-tree-ready")?.len();

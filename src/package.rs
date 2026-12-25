@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read as _;
@@ -18,11 +18,23 @@ const CAPABILITIES_SCHEMA: &str = "pqty.capabilities/v1";
 mod filename_database;
 
 const LOCK_SCHEMA: &str = "pqty.lock/v1";
+/// Lock with packages from the pqty registry on top of TeX Live.
+const REGISTRY_LOCK_SCHEMA: &str = "pqty.lock/v2";
 const ENVIRONMENT_SCHEMA: &str = "pqty.env/v1";
+const REGISTRY_ENVIRONMENT_SCHEMA: &str = "pqty.env/v2";
+const SUGGESTIONS_SCHEMA: &str = "pqty.suggestions/v1";
 const TRACE_SCHEMA: &str = "pqty.trace/v1";
 const TRACE_REPORT_SCHEMA: &str = "pqty.trace-report/v1";
 const CONVERGENCE_REPORT_SCHEMA: &str = "pqty.convergence-report/v1";
 const PROGRESS_SCHEMA: &str = "pqty.progress/v1";
+
+/// Whether `lock` is an exact package lock of a version texe understands.
+pub(crate) fn is_exact_lock(lock: &serde_json::Value) -> bool {
+    matches!(
+        lock["schema"].as_str(),
+        Some(LOCK_SCHEMA | REGISTRY_LOCK_SCHEMA)
+    ) && lock["stage"] == "exact"
+}
 
 #[derive(Debug, Clone)]
 pub struct PqtyClient {
@@ -163,6 +175,8 @@ pub(crate) struct EnsureLockRequest<'a> {
     pub(crate) entry: &'a Path,
     pub(crate) lock: &'a Path,
     pub(crate) frozen: bool,
+    /// Registry packages to add to those the lock already has.
+    pub(crate) registry_packages: &'a [String],
     pub(crate) progress: &'a Progress,
 }
 
@@ -174,6 +188,12 @@ pub(crate) struct ReconcileRequest<'a> {
     pub(crate) trace: &'a Path,
     pub(crate) frozen: bool,
     pub(crate) progress: &'a Progress,
+}
+
+#[derive(Debug, Deserialize)]
+struct Suggestions {
+    schema: String,
+    files: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -318,7 +338,14 @@ impl PqtyClient {
             request.manifest,
             request.toolchain,
         )?);
-        self.write_lock(request, &requirements)?;
+        let mut packages = locked.registry_packages;
+        packages.extend(
+            request
+                .registry_packages
+                .iter()
+                .map(|package| (registry_package_name(package).to_string(), package.clone())),
+        );
+        self.write_lock(request, &requirements, &packages)?;
         // A changed package scan resolves the closure again from the sources
         // and those requirements alone. Put back what earlier engine runs
         // loaded, or a new `\usepackage` would cost another round of
@@ -340,56 +367,49 @@ impl PqtyClient {
         )
     }
 
+    /// Packages of the pqty registry that ship `files`, by file. The registry's
+    /// packages are reviewed, its index is signed, and no two of them ship a
+    /// file with the same name, so a missing file names its package. A registry
+    /// that cannot be read has no answer: the caller then reports the files.
+    pub(crate) fn registry_packages(
+        &self,
+        project_root: &Path,
+        files: &[String],
+    ) -> Vec<(String, String)> {
+        let mut arguments = vec![OsString::from("--no-config"), OsString::from("suggest")];
+        arguments.extend(files.iter().map(OsString::from));
+        self.append_offline(&mut arguments);
+        raw_output(
+            &self.manager,
+            &arguments,
+            project_root,
+            &self.process_environment(),
+        )
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| serde_json::from_slice::<Suggestions>(&output.stdout).ok())
+        .filter(|suggestions| suggestions.schema == SUGGESTIONS_SCHEMA)
+        .map(|suggestions| suggestions.files)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(file, packages)| match packages.as_slice() {
+            [package] => Some((file, package.clone())),
+            _ => None,
+        })
+        .collect()
+    }
+
     fn write_lock(
         &self,
         request: &EnsureLockRequest<'_>,
         requirements: &LockedConsumerRequirements,
+        packages: &BTreeMap<String, String>,
     ) -> Result<(), TexeError> {
         let project_root = request.project_root;
-        let manifest = request.manifest;
-        let toolchain = request.toolchain;
-        let entry = request.entry;
-        let progress = request.progress;
-        generated::validate_parent(project_root, request.lock)?;
-        if let Some(parent) = request.lock.parent() {
-            fs::create_dir_all(parent).map_err(|source| TexeError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let input_roots = package_input_roots(manifest);
-        let mut arguments = Self::project_arguments("lock", project_root, entry, &input_roots)?;
-        arguments.extend([
-            OsString::from("--output"),
-            request.lock.as_os_str().to_os_string(),
-        ]);
-        if let Some(managed) = &toolchain.managed {
-            arguments.push(OsString::from("--tlpdb-url"));
-            arguments.push(OsString::from(&managed.registry_url));
-            arguments.push(OsString::from("--tlpdb-sha256"));
-            arguments.push(OsString::from(&managed.registry_metadata_sha256));
-        } else if manifest.packages.remote
-            && let (Some(base), Some(digest)) = (
-                &toolchain.identity.registry_url,
-                &toolchain.identity.registry_metadata_digest,
-            )
-        {
-            arguments.extend([
-                "--tlpdb-url".into(),
-                format!("{base}/tlpkg/texlive.tlpdb.xz").into(),
-                "--tlpdb-sha256".into(),
-                digest.trim_start_matches("sha256:").into(),
-            ]);
-        } else if manifest.packages.remote {
-            arguments.push(OsString::from("--remote"));
-            arguments.push(OsString::from("latest"));
-        }
+        let arguments = lock_arguments(request, requirements, packages)?;
         let pinned_registry = arguments
             .iter()
             .any(|argument| argument == "--tlpdb-sha256");
-        append_consumer_requirement_arguments(&mut arguments, requirements);
-        append_registry_transport_argument(&mut arguments, toolchain);
-        append_store_argument(&mut arguments, project_root, manifest);
         // A registry snapshot pinned by its digest cannot change, so what is
         // already downloaded answers first. pqty otherwise asks the registry
         // host whether its metadata moved on every resolution, which made a
@@ -410,7 +430,7 @@ impl PqtyClient {
                 uncached = uncached_requirement(&String::from_utf8_lossy(&output.stderr));
             }
         }
-        self.checked_output_with_progress(&arguments, project_root, progress)
+        self.checked_output_with_progress(&arguments, project_root, request.progress)
             .map(|_| ())
             .map_err(|error| {
                 name_uncached_requirement(
@@ -544,9 +564,10 @@ impl PqtyClient {
                 path: output_path.to_path_buf(),
                 source,
             })?;
-        if environment.schema != ENVIRONMENT_SCHEMA {
+        if ![ENVIRONMENT_SCHEMA, REGISTRY_ENVIRONMENT_SCHEMA].contains(&environment.schema.as_str())
+        {
             return Err(TexeError::Build(format!(
-                "pqty emitted environment schema {}; expected {ENVIRONMENT_SCHEMA}",
+                "pqty emitted the unsupported environment schema {}",
                 environment.schema
             )));
         }
@@ -810,6 +831,59 @@ impl LockedConsumerRequirements {
     }
 }
 
+/// The `pqty lock` command for a paper that uses the registry's `packages`.
+fn lock_arguments(
+    request: &EnsureLockRequest<'_>,
+    requirements: &LockedConsumerRequirements,
+    packages: &BTreeMap<String, String>,
+) -> Result<Vec<OsString>, TexeError> {
+    let project_root = request.project_root;
+    let manifest = request.manifest;
+    let toolchain = request.toolchain;
+    let entry = request.entry;
+    generated::validate_parent(project_root, request.lock)?;
+    if let Some(parent) = request.lock.parent() {
+        fs::create_dir_all(parent).map_err(|source| TexeError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let input_roots = package_input_roots(manifest);
+    let mut arguments = PqtyClient::project_arguments("lock", project_root, entry, &input_roots)?;
+    arguments.extend([
+        OsString::from("--output"),
+        request.lock.as_os_str().to_os_string(),
+    ]);
+    if let Some(managed) = &toolchain.managed {
+        arguments.push(OsString::from("--tlpdb-url"));
+        arguments.push(OsString::from(&managed.registry_url));
+        arguments.push(OsString::from("--tlpdb-sha256"));
+        arguments.push(OsString::from(&managed.registry_metadata_sha256));
+    } else if manifest.packages.remote
+        && let (Some(base), Some(digest)) = (
+            &toolchain.identity.registry_url,
+            &toolchain.identity.registry_metadata_digest,
+        )
+    {
+        arguments.extend([
+            "--tlpdb-url".into(),
+            format!("{base}/tlpkg/texlive.tlpdb.xz").into(),
+            "--tlpdb-sha256".into(),
+            digest.trim_start_matches("sha256:").into(),
+        ]);
+    } else if manifest.packages.remote {
+        arguments.push(OsString::from("--remote"));
+        arguments.push(OsString::from("latest"));
+    }
+    append_consumer_requirement_arguments(&mut arguments, requirements);
+    for package in packages.values() {
+        arguments.extend([OsString::from("--package"), OsString::from(package)]);
+    }
+    append_registry_transport_argument(&mut arguments, toolchain);
+    append_store_argument(&mut arguments, project_root, manifest);
+    Ok(arguments)
+}
+
 /// What an existing lock asks to keep across a refresh.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct LockedRequirements {
@@ -819,6 +893,9 @@ struct LockedRequirements {
     /// loaded them: the locked owner's exact path, or the request when the
     /// lock does not show which file answered it.
     runtime_files: BTreeSet<String>,
+    /// Packages from the pqty registry that the paper uses, as the exact
+    /// release to ask for again.
+    registry_packages: BTreeMap<String, String>,
 }
 
 fn locked_requirements(lock: &Path) -> LockedRequirements {
@@ -863,7 +940,35 @@ fn locked_requirements(lock: &Path) -> LockedRequirements {
     LockedRequirements {
         explicit,
         runtime_files,
+        registry_packages: locked_registry_packages(&value),
     }
+}
+
+/// `neurips` from `neurips@2025`.
+pub(crate) fn registry_package_name(package: &str) -> &str {
+    package.split_once('@').map_or(package, |(name, _)| name)
+}
+
+/// The locked releases of registry packages. One that the paper no longer
+/// loads is left out, so that it leaves the lock.
+fn locked_registry_packages(lock: &serde_json::Value) -> BTreeMap<String, String> {
+    let used = lock["closure"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["provider"].as_str())
+        .collect::<BTreeSet<_>>();
+    lock["selections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|selection| {
+            let name = selection["package"].as_str()?;
+            let version = selection["version"].as_str()?;
+            used.contains(name)
+                .then(|| (name.to_string(), format!("{name}@{version}")))
+        })
+        .collect()
 }
 
 /// The `files` (exact TDS paths, or bare names) that no provider in the lock
@@ -1284,9 +1389,9 @@ mod tests {
         CAPABILITIES_SCHEMA, CONVERGENCE_REPORT_SCHEMA, Capabilities, ENVIRONMENT_SCHEMA,
         LOCK_SCHEMA, LockedConsumerRequirements, LockedRequirements, PROGRESS_SCHEMA, PqtyClient,
         TRACE_REPORT_SCHEMA, TRACE_SCHEMA, UnresolvedInput, append_consumer_requirement_arguments,
-        describe_package_failure, files_absent_from_lock, locked_requirements,
-        name_uncached_requirement, package_input_roots, uncached_requirement, undeclared_language,
-        unresolved_runtime_input_summary,
+        describe_package_failure, files_absent_from_lock, is_exact_lock, locked_registry_packages,
+        locked_requirements, name_uncached_requirement, package_input_roots, registry_package_name,
+        uncached_requirement, undeclared_language, unresolved_runtime_input_summary,
     };
     use crate::ux::ErrorCategory;
     use crate::{ProjectManifest, TexeError};
@@ -1655,6 +1760,31 @@ mod tests {
             files_absent_from_lock(&lock, &BTreeSet::new()),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn registry_packages_stay_at_their_locked_release_while_they_are_used() {
+        let lock = serde_json::json!({
+            "schema": "pqty.lock/v2",
+            "stage": "exact",
+            "closure": [{ "provider": "neurips" }, { "provider": "natbib" }],
+            "selections": [
+                { "package": "neurips", "version": "2025", "sequence": 2 },
+                { "package": "icml", "version": "2026", "sequence": 4 },
+            ],
+        });
+        assert!(is_exact_lock(&lock));
+        assert_eq!(
+            locked_registry_packages(&lock)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [("neurips".to_string(), "neurips@2025".to_string())]
+        );
+        assert_eq!(registry_package_name("neurips@2025"), "neurips");
+        assert_eq!(registry_package_name("acl"), "acl");
+        assert!(!is_exact_lock(
+            &serde_json::json!({ "schema": "pqty.lock/v3", "stage": "exact" })
+        ));
     }
 
     #[test]

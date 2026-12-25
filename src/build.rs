@@ -24,7 +24,7 @@ use crate::guard::BuildGuard;
 use crate::lockfile::{project_lock_bytes, restore_package_lock};
 use crate::package::{
     Convergence, EnsureLockRequest, PackageEnvironment, PqtyClient, ReconcileRequest,
-    Reconciliation, Requirements,
+    Reconciliation, Requirements, registry_package_name,
 };
 use crate::progress::{PhaseKind, Progress};
 use crate::state;
@@ -135,6 +135,8 @@ struct BuildState {
     managed_format: Option<ManagedFormat>,
     convergence_rounds: usize,
     required_runtime_providers: BTreeSet<String>,
+    /// Packages added from the pqty registry in this build.
+    registry_packages: BTreeSet<String>,
     engine_passes: usize,
     bibliography: BibliographyState,
     index: IndexState,
@@ -714,6 +716,7 @@ impl<'a> BuildContext<'a> {
                 entry: &self.entry,
                 lock: &self.lock,
                 frozen: true,
+                registry_packages: &[],
                 progress: &self.progress,
             })?;
         } else {
@@ -730,6 +733,7 @@ impl<'a> BuildContext<'a> {
                     entry: &self.entry,
                     lock: &self.lock,
                     frozen: false,
+                    registry_packages: &[],
                     progress: &self.progress,
                 })
             })?;
@@ -772,6 +776,7 @@ impl<'a> BuildContext<'a> {
             managed_format,
             convergence_rounds: 0,
             required_runtime_providers: BTreeSet::new(),
+            registry_packages: BTreeSet::new(),
             engine_passes: 0,
             bibliography: BibliographyState::from_cache(auxiliary_cache.bibliography),
             index: IndexState::from_cache(auxiliary_cache.index),
@@ -1271,6 +1276,45 @@ impl<'a> BuildContext<'a> {
         Ok(true)
     }
 
+    /// Add the packages of the pqty registry that ship `files`, which TeX Live
+    /// does not have, to the lock. Returns whether it changed.
+    fn add_registry_packages(
+        &self,
+        state: &mut BuildState,
+        files: &[String],
+    ) -> Result<bool, TexeError> {
+        let mut packages = Vec::new();
+        for (file, package) in self.tools.registry_packages(self.project_root, files) {
+            let name = registry_package_name(&package).to_string();
+            if state.registry_packages.insert(name.clone()) {
+                self.progress.warning(&format!(
+                    "{file} is not in TeX Live; using {name} from the pqty registry"
+                ));
+                packages.push(package);
+            }
+        }
+        if packages.is_empty() {
+            return Ok(false);
+        }
+        self.progress.phase(
+            PhaseKind::Package,
+            "adding packages from the pqty registry",
+            || {
+                self.tools.ensure_lock(&EnsureLockRequest {
+                    project_root: self.project_root,
+                    manifest: self.manifest,
+                    toolchain: self.toolchain,
+                    entry: &self.entry,
+                    lock: &self.lock,
+                    frozen: false,
+                    registry_packages: &packages,
+                    progress: &self.progress,
+                })
+            },
+        )?;
+        Ok(true)
+    }
+
     fn reconcile_run(
         &self,
         state: &mut BuildState,
@@ -1329,6 +1373,9 @@ impl<'a> BuildContext<'a> {
                     .registry_misses
                     .write(self.project_root, &self.registry_misses_path)?;
                 continue;
+            }
+            if self.add_registry_packages(state, &requested)? {
+                return Ok(Convergence::Changed);
             }
             return Err(package_error_with_engine_context(
                 TexeError::Packages {
