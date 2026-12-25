@@ -6,7 +6,9 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.10](https://github.com/backmatter/texe/compare/v0.1.9...v0.1.10) - 2026-12-25
+## [0.1.11](https://github.com/backmatter/texe/compare/v0.1.9...v0.1.11) - 2026-12-25
+
+Version 0.1.10 was tagged but never published. Its changes are listed here.
 
 ### Added
 - Use packages from the pqty registry ([#61](https://github.com/backmatter/texe/pull/61))
