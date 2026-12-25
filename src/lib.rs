@@ -18,6 +18,7 @@ mod compiler_sandbox;
 mod config;
 mod diagnostics;
 mod error;
+mod executable;
 mod guard;
 mod integrations;
 mod lockfile;

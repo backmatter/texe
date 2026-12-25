@@ -77,6 +77,8 @@ pub struct BuildOptions {
     /// Fail when the PDF cannot be what the document asks for (missing
     /// hyphenation patterns or font definitions) instead of warning.
     pub strict: bool,
+    /// Also write the pages as slides, which only Shipout can do.
+    pub presentation: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,6 +86,9 @@ pub struct BuildReport {
     pub schema: String,
     pub engine: String,
     pub artifact: PathBuf,
+    /// The slides, if the build should make them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<PathBuf>,
     pub engine_passes: usize,
     pub bibliography_runs: usize,
     pub index_runs: usize,
@@ -121,6 +126,7 @@ struct BuildContext<'a> {
     auxiliary_cache_path: PathBuf,
     registry_misses_path: PathBuf,
     timestamp: BuildTimestamp,
+    presentation: bool,
     progress: Progress,
 }
 
@@ -295,24 +301,12 @@ pub fn build_project(
         manifest
     };
     let portable = crate::portable::active(project_root)?;
-    if let Some(descriptor) = &portable {
-        if crate::portable::manifest_for_project(project_root, descriptor)? != *manifest {
-            return Err(TexeError::Build(
-                "The build environment changed; retry this build".into(),
-            ));
-        }
-        if descriptor["engine"] == "shipout" {
-            return crate::portable::native::build(
-                project_root,
-                manifest,
-                toolchain,
-                tools,
-                descriptor,
-                options,
-                &progress,
-                true,
-            );
-        }
+    if let Some(descriptor) = &portable
+        && crate::portable::manifest_for_project(project_root, descriptor)? != *manifest
+    {
+        return Err(TexeError::Build(
+            "The build environment changed; retry this build".into(),
+        ));
     }
     let options = BuildOptions {
         frozen: options.frozen || portable.is_some(),
@@ -331,7 +325,8 @@ pub fn build_project(
         generated::MAX_METADATA,
     )?;
     let started = Instant::now();
-    let context = BuildContext::new(project_root, manifest, toolchain, tools, progress)?;
+    let mut context = BuildContext::new(project_root, manifest, toolchain, tools, progress)?;
+    context.presentation = options.presentation;
     // Held for the whole build, including the fast path: the check reads the
     // published outputs another build could be replacing.
     let _guard = BuildGuard::acquire(&context.build_root)?;
@@ -367,6 +362,7 @@ pub fn build_project(
             schema: "texe.build-report/v1".to_string(),
             engine: toolchain.engine.clone(),
             artifact: published.artifact,
+            presentation: context.written_presentation()?,
             engine_passes: passes,
             convergence_rounds: 0,
             environment_fingerprint: prepared.environment_fingerprint().to_string(),
@@ -475,6 +471,7 @@ pub fn build_project(
         schema: "texe.build-report/v1".to_string(),
         engine: toolchain.engine.clone(),
         artifact: published.artifact,
+        presentation: context.written_presentation()?,
         engine_passes: state.engine_passes,
         convergence_rounds: state.convergence_rounds,
         environment_fingerprint: portable
@@ -582,6 +579,7 @@ impl<'a> BuildContext<'a> {
             discovery_dir,
             output_dir,
             timestamp: resolve_build_timestamp(project_root),
+            presentation: false,
             progress,
         })
     }
@@ -612,6 +610,7 @@ impl<'a> BuildContext<'a> {
             schema: "texe.build-report/v1".to_string(),
             engine: self.toolchain.engine.clone(),
             artifact,
+            presentation: None,
             engine_passes: 0,
             bibliography_runs: 0,
             index_runs: 0,
@@ -1147,6 +1146,19 @@ impl<'a> BuildContext<'a> {
     /// protected builds use the environment's shared tree; every other build
     /// installs into the Paper's own.
     fn materialize_environment(&self) -> Result<PackageEnvironment, TexeError> {
+        let environment = self.materialize_packages()?;
+        if self.toolchain.engine == "shipout" {
+            shipout::write_font_map(
+                self.project_root,
+                &self.build_root,
+                &self.texmf(),
+                &environment.font_maps,
+            )?;
+        }
+        Ok(environment)
+    }
+
+    fn materialize_packages(&self) -> Result<PackageEnvironment, TexeError> {
         if shared_tree::enabled(self.project_root, self.manifest, self.toolchain) {
             let environment =
                 self.tools
@@ -1411,7 +1423,7 @@ pub(crate) fn capture_render_sources(
     ))
 }
 
-pub(crate) fn verify_render_sources(
+fn verify_render_sources(
     root: &Path,
     manifest: &ProjectManifest,
     expected: &str,
@@ -1457,58 +1469,3 @@ fn record_if_sources_unchanged(
 
 #[cfg(test)]
 mod tests;
-
-pub(crate) fn materialize_portable_generated(
-    output_dir: &Path,
-    manifest: &ProjectManifest,
-) -> Result<(), TexeError> {
-    engine::write_generated_inputs(output_dir, &manifest.project.generated)
-}
-
-pub(crate) fn prepare_portable(
-    root: &Path,
-    manifest: &ProjectManifest,
-    toolchain: &ResolvedToolchain,
-    tools: &PqtyClient,
-    descriptor: &serde_json::Value,
-    progress: &Progress,
-) -> Result<(), TexeError> {
-    crate::portable::private_directory(root, &manifest.project.build_dir)?;
-    crate::portable::private_directory(root, &manifest.packages.texmf)?;
-    crate::portable::restore_package_lock_from_descriptor(root, manifest, descriptor)?;
-    let lock = root.join(&manifest.packages.lock);
-    let texmf = root.join(&manifest.packages.texmf);
-    let build_root = root.join(&manifest.project.build_dir);
-    std::fs::create_dir_all(&build_root).map_err(|source| TexeError::Io {
-        path: build_root.clone(),
-        source,
-    })?;
-    tools.install(root, manifest, toolchain, &lock, &texmf, progress)?;
-    let environment = tools.environment(root, &lock, &build_root.join("pqty.env.json"))?;
-    if environment.fingerprint != descriptor["packageFingerprint"].as_str().unwrap_or("") {
-        return Err(TexeError::Build(
-            "Portable environment fingerprint mismatch".into(),
-        ));
-    }
-    if toolchain.engine != "shipout" {
-        format::ensure(
-            root,
-            toolchain,
-            &texmf,
-            &environment,
-            &build_root,
-            true,
-            progress,
-        )?;
-    }
-    Ok(())
-}
-
-pub(crate) fn publish_native(
-    root: &Path,
-    output: &Path,
-    lock: &[u8],
-    lock_path: &Path,
-) -> Result<PathBuf, TexeError> {
-    Ok(artifact::publish_artifact_at(root, output, lock, lock_path)?.artifact)
-}

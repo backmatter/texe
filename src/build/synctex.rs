@@ -1,5 +1,6 @@
+use std::cell::OnceCell;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 
@@ -34,75 +35,92 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>, total: &mut usize) ->
     }
 }
 
+/// Where the source of a generated entry file is, for projects that build a
+/// generated copy of it.
+struct Sources<'a> {
+    root: &'a Path,
+    /// The entry of the project, once a record has asked for it.
+    entry: OnceCell<Option<PathBuf>>,
+}
+
+impl Sources<'_> {
+    /// The name of an input as editors have to see it, if it is another one.
+    fn published(&self, filename: &Path) -> io::Result<Option<PathBuf>> {
+        if let Some(entry) = self.original(filename) {
+            return Ok(Some(entry));
+        }
+        if filename.as_os_str().is_empty() || filename.is_absolute() {
+            return Ok(None);
+        }
+        std::path::absolute(self.root.join(filename)).map(Some)
+    }
+
+    fn original(&self, filename: &Path) -> Option<PathBuf> {
+        let root = self.root;
+        let relative = match filename.strip_prefix(root) {
+            Ok(relative) => relative,
+            Err(_) if filename.is_relative() => filename,
+            Err(_) => return None,
+        };
+        let generated = |c: std::path::Component<'_>| c.as_os_str() == ".texe-generated";
+        if !relative.components().any(generated) {
+            return None;
+        }
+        let entry = self.entry.get_or_init(|| {
+            let portable = crate::portable::active(root).ok().flatten()?;
+            portable.get("managedBibliography")?;
+            portable["entry"].as_str().map(PathBuf::from)
+        });
+        let entry = entry.as_deref()?;
+        (filename.file_name() == entry.file_name()).then(|| root.join(entry))
+    }
+}
+
 /// Resolve engine-relative input records before moving `SyncTeX` beside the PDF.
 /// Editors need not have the project's working directory. Recompute byte-distance
 /// anchors as well, so native `SyncTeX` readers can still seek within the stream.
+/// A file that needs no change keeps its bytes.
 pub(super) fn for_publication(bytes: &[u8], root: &Path) -> io::Result<Vec<u8>> {
     let mut input = BufReader::new(GzDecoder::new(bytes));
-    let mut output = GzEncoder::new(Vec::new(), Compression::default());
+    let entry = OnceCell::new();
+    let sources = Sources { root, entry };
+    let mut output = Vec::new();
     let mut line = Vec::new();
-    let mut offset = 0usize;
     let mut previous_anchor = 0;
     let mut changed = false;
     let mut expanded = 0usize;
     while read_line(&mut input, &mut line, &mut expanded)? {
-        if let Ok(text) = std::str::from_utf8(&line) {
+        // Other records have neither names nor distances.
+        let text = matches!(line.first(), Some(b'I' | b'!'))
+            .then(|| std::str::from_utf8(&line).ok())
+            .flatten();
+        if let Some(text) = text {
             let content = text.trim_end_matches(['\r', '\n']);
             let ending = &text[content.len()..];
-            if let Some(record) = content.strip_prefix("Input:") {
-                if let Some((tag, filename)) = record.split_once(':') {
-                    let filename = Path::new(filename);
-                    let portable = crate::portable::active(root).ok().flatten();
-                    let mapped = portable
-                        .as_ref()
-                        .filter(|v| v.get("managedBibliography").is_some())
-                        .and_then(|v| {
-                            let entry = Path::new(v["entry"].as_str()?);
-                            let absolute = if filename.is_absolute() {
-                                filename.to_owned()
-                            } else {
-                                root.join(filename)
-                            };
-                            let relative = absolute.strip_prefix(root).ok()?;
-                            (relative
-                                .components()
-                                .any(|c| c.as_os_str() == ".texe-generated")
-                                && filename.file_name() == entry.file_name())
-                            .then(|| root.join(entry))
-                        });
-                    let filename = mapped.as_deref().unwrap_or(filename);
-                    if mapped.is_some() {
-                        line = format!(
-                            "Input:{tag}:{}{ending}",
-                            super::process::engine_path(filename).to_string_lossy()
-                        )
-                        .into_bytes();
-                        changed = true;
-                    } else if !filename.as_os_str().is_empty() && filename.is_relative() {
-                        let absolute = std::path::absolute(root.join(filename))?;
-                        let absolute = super::process::engine_path(&absolute);
-                        line = format!("Input:{tag}:{}{ending}", absolute.to_string_lossy())
-                            .into_bytes();
-                        changed = true;
-                    }
+            let input = content.strip_prefix("Input:");
+            if let Some((tag, filename)) = input.and_then(|record| record.split_once(':')) {
+                if let Some(published) = sources.published(Path::new(filename))? {
+                    let published = super::process::engine_path(&published);
+                    line =
+                        format!("Input:{tag}:{}{ending}", published.to_string_lossy()).into_bytes();
+                    changed = true;
                 }
             } else if content
                 .strip_prefix('!')
                 .is_some_and(|value| value.parse::<usize>().is_ok())
             {
-                let distance = offset - previous_anchor;
-                previous_anchor = offset;
+                let distance = output.len() - previous_anchor;
+                previous_anchor = output.len();
                 line = format!("!{distance}{ending}").into_bytes();
             }
         }
-        if offset.saturating_add(line.len()) > MAX_EXPANDED_BYTES {
+        if output.len().saturating_add(line.len()) > MAX_EXPANDED_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Rewritten SyncTeX output exceeded its expanded size limit",
             ));
         }
-        output.write_all(&line)?;
-        offset += line.len();
+        output.extend_from_slice(&line);
         line.clear();
     }
     if !input.into_inner().into_inner().is_empty() {
@@ -111,8 +129,12 @@ pub(super) fn for_publication(bytes: &[u8], root: &Path) -> io::Result<Vec<u8>> 
             "SyncTeX contains trailing compressed data",
         ));
     }
-    let rewritten = output.finish()?;
-    Ok(if changed { rewritten } else { bytes.to_vec() })
+    if !changed {
+        return Ok(bytes.to_vec());
+    }
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&output)?;
+    encoder.finish()
 }
 
 #[cfg(test)]
@@ -151,6 +173,23 @@ mod tests {
             }
             offset += line.len();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_generated_entry_leads_to_its_source() {
+        let root = Path::new("/project");
+        let entry = OnceCell::from(Some("paper/main.tex".into()));
+        let sources = Sources { root, entry };
+        let published = |name: &str| sources.published(Path::new(name)).unwrap();
+        let source = Some(root.join("paper/main.tex"));
+        assert_eq!(published("/project/out/.texe-generated/main.tex"), source);
+        assert_eq!(published("out/.texe-generated/main.tex"), source);
+        let other = Some(root.join("out/.texe-generated/part.tex"));
+        assert_eq!(published("out/.texe-generated/part.tex"), other);
+        assert_eq!(published("/project/main.tex"), None);
+        assert_eq!(published("/other/.texe-generated/main.tex"), None);
+        assert_eq!(published(""), None);
     }
 
     #[test]

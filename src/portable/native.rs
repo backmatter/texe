@@ -2,10 +2,7 @@
 use super::{error, text};
 use crate::{
     TexeError,
-    build::{BuildOptions, BuildReport},
     config::ProjectManifest,
-    package::PqtyClient,
-    progress::Progress,
     toolchain::{ResolvedToolchain, ToolchainIdentity, VerificationPolicy},
 };
 use flate2::bufread::GzDecoder;
@@ -113,10 +110,6 @@ fn valid_path(path: &Path) -> bool {
         && path
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(_)))
-        && path
-            .components()
-            .next()
-            .is_some_and(|part| matches!(part.as_os_str().to_str(), Some("bin" | "assets" | "tex")))
 }
 fn runtime_root(descriptor: &Value) -> Result<PathBuf, TexeError> {
     let checksum = text(&descriptor["runtime"], "sha256")?;
@@ -161,7 +154,7 @@ fn target_name() -> String {
 }
 fn executable(root: &Path, descriptor: &Value) -> Result<PathBuf, TexeError> {
     let name = match text(descriptor, "engine")? {
-        "shipout" => "citet-shipout",
+        "shipout" => "shipout",
         _ => return Err(error("Unsupported native runtime engine")),
     };
     Ok(root
@@ -260,12 +253,14 @@ fn verify_cache(
     {
         return Err(error("Invalid native runtime index"));
     }
-    let mut index: RuntimeIndex = serde_json::from_reader(
-        fs::File::open(&path)
-            .map_err(|source| io(&path, source))?
-            .take(MAX_INDEX_BYTES + 1),
-    )
-    .map_err(|_| error("Native runtime requires verified preparation"))?;
+    // Read it in one go: a JSON reader asks an unbuffered file for one byte at a
+    // time, and the index of a runtime has megabytes.
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .and_then(|file| file.take(MAX_INDEX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|source| io(&path, source))?;
+    let mut index: RuntimeIndex = serde_json::from_slice(&bytes)
+        .map_err(|_| error("Native runtime requires verified preparation"))?;
     if index.schema != INDEX_SCHEMA
         || index.sha256 != text(&descriptor["runtime"], "sha256")?
         || index.target != text(&descriptor["runtime"], "target")?
@@ -425,6 +420,7 @@ fn extract_archive(file: fs::File, staging: &Path, descriptor: &Value) -> Result
     let mut path_override = None;
     let mut metadata_pending = false;
     let mut headers = 0;
+    let mut release = None;
     for entry in archive
         .entries()
         .map_err(|_| error("Invalid native runtime archive"))?
@@ -468,6 +464,7 @@ fn extract_archive(file: fs::File, staging: &Path, descriptor: &Value) -> Result
             .components()
             .filter(|component| *component != std::path::Component::CurDir)
             .collect();
+        let path = inside_release(&path, &mut release)?;
         if path.as_os_str().is_empty() && entry.header().entry_type().is_dir() {
             continue;
         }
@@ -520,7 +517,6 @@ fn extract_archive(file: fs::File, staging: &Path, descriptor: &Value) -> Result
                 }))
                 .map_err(|source| io(&target, source))?;
             }
-            file.sync_all().map_err(|source| io(&target, source))?;
             let name = path
                 .to_str()
                 .unwrap()
@@ -555,6 +551,7 @@ fn extract_archive(file: fs::File, staging: &Path, descriptor: &Value) -> Result
     }
     super::verify_engine(descriptor, &executable(staging, descriptor)?)?;
     let (directories, files) = tree(staging)?;
+    sync_files(staging, files.keys())?;
     let files = files
         .into_iter()
         .map(|(name, metadata)| {
@@ -585,6 +582,36 @@ fn extract_archive(file: fs::File, staging: &Path, descriptor: &Value) -> Result
             verified_at: now(),
         },
     )
+}
+
+/// Bring the files of a runtime to the disk before its index says that they are
+/// there. There are tens of thousands, so one call for each takes minutes.
+#[cfg(target_os = "linux")]
+fn sync_files<'a>(root: &Path, _names: impl Iterator<Item = &'a String>) -> Result<(), TexeError> {
+    let directory = fs::File::open(root).map_err(|source| io(root, source))?;
+    rustix::fs::syncfs(&directory).map_err(|source| io(root, source.into()))
+}
+#[cfg(not(target_os = "linux"))]
+fn sync_files<'a>(root: &Path, names: impl Iterator<Item = &'a String>) -> Result<(), TexeError> {
+    for path in names.map(|name| root.join(name)) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.sync_all())
+            .map_err(|source| io(&path, source))?;
+    }
+    Ok(())
+}
+
+/// A release of an engine has everything in one directory with its name.
+fn inside_release(path: &Path, release: &mut Option<OsString>) -> Result<PathBuf, TexeError> {
+    let mut parts = path.components();
+    if let Some(first) = parts.next().map(std::path::Component::as_os_str)
+        && release.get_or_insert_with(|| first.to_owned()) != first
+    {
+        return Err(error("A native runtime archive must have one directory"));
+    }
+    Ok(parts.as_path().to_owned())
 }
 
 fn archive_path_metadata(kind: tar::EntryType, bytes: &[u8]) -> Result<Option<PathBuf>, TexeError> {
@@ -753,164 +780,6 @@ pub(crate) fn resolve(
         offline,
     })
 }
-#[allow(clippy::too_many_lines)]
-#[allow(clippy::too_many_arguments)] // Native builds share the selected project, tools and publication context.
-pub(crate) fn build(
-    root: &Path,
-    manifest: &ProjectManifest,
-    toolchain: &ResolvedToolchain,
-    tools: &PqtyClient,
-    descriptor: &Value,
-    _options: BuildOptions,
-    progress: &Progress,
-    publish: bool,
-) -> Result<BuildReport, TexeError> {
-    super::private_directory(root, &manifest.project.build_dir)?;
-    let _guard = crate::guard::BuildGuard::acquire(&root.join(&manifest.project.build_dir))?;
-    let rendered_sources = crate::build::capture_render_sources(root, manifest)?;
-    let started = std::time::Instant::now();
-    crate::build::prepare_portable(root, manifest, toolchain, tools, descriptor, progress)?;
-    let output_relative = manifest.project.build_dir.join("output");
-    super::private_directory(root, &output_relative)?;
-    let output_dir = root.join(&output_relative);
-    super::private_directory(root, &manifest.project.build_dir.join("formats"))?;
-    crate::build::materialize_portable_generated(&output_dir, manifest)?;
-    let source = super::entry_for_build(root, manifest, &output_dir, Some(descriptor))?;
-    let output = output_dir
-        .join(manifest.project.entry.file_name().unwrap())
-        .with_extension("pdf");
-    for artifact in [&output, &output.with_extension("synctex.gz")] {
-        crate::build::generated::remove(root, artifact)?;
-    }
-    let runtime = runtime_root(descriptor)?;
-    let args: Vec<OsString> = {
-        let input_roots = std::iter::once(output_dir.join(".texe-generated"))
-            .chain(manifest.inputs.roots.iter().map(|path| root.join(path)))
-            .chain(
-                manifest
-                    .bibliography
-                    .roots
-                    .iter()
-                    .map(|path| root.join(path)),
-            )
-            .collect::<Vec<_>>();
-        let input_roots =
-            serde_json::to_string(&input_roots).map_err(|_| error("Invalid native input roots"))?;
-        vec![
-            source.as_os_str().into(),
-            "--pdf".into(),
-            output.as_os_str().into(),
-            "--texmf".into(),
-            root.join(&manifest.packages.texmf).into_os_string(),
-            "--project-root".into(),
-            root.as_os_str().into(),
-            "--source-root".into(),
-            root.join(&manifest.project.entry)
-                .parent()
-                .unwrap()
-                .as_os_str()
-                .into(),
-            "--input-roots-json".into(),
-            input_roots.into(),
-            "--format-cache".into(),
-            root.join(&manifest.project.build_dir)
-                .join("formats")
-                .into_os_string(),
-        ]
-    };
-    let mut environment = vec![
-        (
-            "SHIPOUT_ASSETS_ROOT".into(),
-            runtime.join("assets/shipout-core").into_os_string(),
-        ),
-        (
-            "SOURCE_DATE_EPOCH".into(),
-            descriptor["source_date_epoch"]
-                .as_u64()
-                .unwrap()
-                .to_string()
-                .into(),
-        ),
-    ];
-    environment.extend(crate::compiler_sandbox::font_environment(
-        root,
-        &output_dir,
-        &[root.join(&manifest.packages.texmf).join("fonts")],
-    )?);
-    let policy = crate::compiler_sandbox::Policy::new(
-        root,
-        &[root.join(&manifest.project.build_dir)],
-        std::slice::from_ref(&runtime),
-        &[runtime.join("bin")],
-    )?
-    .with_shipout_arena(true);
-    let result = crate::compiler_sandbox::run(
-        &toolchain.engine_executable,
-        &args,
-        &output_dir,
-        &environment,
-        &policy,
-    )?;
-    crate::build::generated::validate_parent(root, &output.with_extension("log"))?;
-    crate::build::generated::write(
-        root,
-        &output.with_extension("log"),
-        &[result.stdout.as_slice(), result.stderr.as_slice()].concat(),
-    )?;
-    let regular_pdf = crate::build::generated::read(
-        root,
-        &output_dir,
-        &output,
-        crate::build::generated::MAX_ARTIFACT,
-    )
-    .is_ok_and(|bytes| crate::build::generated::valid_pdf(&bytes));
-    if result.status.success() && regular_pdf {
-        crate::build::generated::optional(
-            root,
-            &output_dir,
-            &output.with_extension("synctex.gz"),
-            crate::build::generated::MAX_ARTIFACT,
-        )?;
-    }
-    if !result.status.success() || !regular_pdf {
-        return Err(error(format!(
-            "{} build failed. The last PDF has been kept. {}",
-            toolchain.engine,
-            String::from_utf8_lossy(&result.stderr)
-        )));
-    }
-    let lock = serde_json::to_vec(descriptor).map_err(|_| error("Invalid portable environment"))?;
-    let published = if publish {
-        crate::build::publish_if_sources_unchanged(root, manifest, &rendered_sources, || {
-            crate::build::publish_native(
-                root,
-                &output,
-                &lock,
-                &root
-                    .join(&manifest.project.build_dir)
-                    .join("execution.lock"),
-            )
-        })?
-    } else {
-        crate::build::verify_render_sources(root, manifest, &rendered_sources)?;
-        output
-    };
-    Ok(BuildReport {
-        schema: "texe.build-report/v1".into(),
-        engine: toolchain.engine.clone(),
-        artifact: published,
-        engine_passes: 1,
-        bibliography_runs: 0,
-        index_runs: 0,
-        convergence_rounds: 0,
-        environment_fingerprint: text(descriptor, "id")?.into(),
-        cached: false,
-        duration_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        warning_count: 0,
-        warnings: vec![],
-    })
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -922,11 +791,11 @@ mod tests {
         let mut archive = tar::Builder::new(encoder);
         for (name, contents) in [
             (
-                "bin/citet-shipout",
+                "shipout-1.0/bin/shipout",
                 &b"#!/bin/sh\necho 'shipout/test-native'\n"[..],
             ),
             (
-                "assets/shipout-core/tex/kernel.tex",
+                "shipout-1.0/share/shipout/kernel.tex",
                 &b"kernel contents"[..],
             ),
         ] {
@@ -1028,13 +897,13 @@ mod tests {
                 let header = entry.header().clone();
                 archive.append(&header, &mut entry).unwrap();
             }
-            let name = format!("assets/{}/long font name.otf", "font-source-".repeat(12));
+            let name = format!("share/{}/long font name.otf", "font-source-".repeat(12));
             let body = if kind.is_gnu_longname() {
-                let mut bytes = name.as_bytes().to_vec();
+                let mut bytes = format!("shipout-1.0/{name}").into_bytes();
                 bytes.push(0);
                 bytes
             } else {
-                let record = format!(" path={name}\n");
+                let record = format!(" path=shipout-1.0/{name}\n");
                 let mut size = record.len() + 1;
                 while size != record.len() + size.to_string().len() {
                     size = record.len() + size.to_string().len();
@@ -1049,7 +918,7 @@ mod tests {
             archive.append(&extension, body.as_slice()).unwrap();
             let bytes = b"sealed font";
             let mut header = tar::Header::new_gnu();
-            header.set_path("assets/short-name.otf").unwrap();
+            header.set_path("shipout-1.0/short-name.otf").unwrap();
             header.set_size(bytes.len() as u64);
             header.set_cksum();
             archive.append(&header, bytes.as_slice()).unwrap();
@@ -1074,7 +943,7 @@ mod tests {
     #[test]
     fn changed_files_missing_files_and_extra_files_repair_from_the_verified_archive() {
         let (_directory, root, descriptor) = prepared();
-        let asset = root.join("assets/shipout-core/tex/kernel.tex");
+        let asset = root.join("share/shipout/kernel.tex");
         let original = fs::read(&asset).expect("original asset");
         fs::write(&asset, b"corrupt content").expect("damage an asset");
         assert!(verify_cache(&root, &descriptor, VerificationPolicy::Interval).is_err());
@@ -1084,11 +953,11 @@ mod tests {
         fs::remove_file(&asset).expect("remove an asset");
         install_at(&root, &descriptor, None, VerificationPolicy::Interval)
             .expect("restore missing asset");
-        fs::write(root.join("assets/foreign.tex"), b"unexpected").expect("extra asset");
+        fs::write(root.join("share/foreign.tex"), b"unexpected").expect("extra asset");
         assert!(verify_cache(&root, &descriptor, VerificationPolicy::Interval).is_err());
         install_at(&root, &descriptor, None, VerificationPolicy::Interval)
             .expect("remove unexpected asset by replacement");
-        assert!(!root.join("assets/foreign.tex").exists());
+        assert!(!root.join("share/foreign.tex").exists());
         verify_cache(&root, &descriptor, VerificationPolicy::Deep)
             .expect("fully verified repaired runtime");
     }
@@ -1096,7 +965,7 @@ mod tests {
     #[test]
     fn deep_verification_hashes_files_even_when_the_recorded_metadata_matches() {
         let (_directory, root, descriptor) = prepared();
-        let name = "assets/shipout-core/tex/kernel.tex";
+        let name = "share/shipout/kernel.tex";
         let path = root.join(name);
         fs::write(&path, b"corrupt content").expect("damage an asset");
         fs::File::open(&path)
@@ -1119,7 +988,7 @@ mod tests {
         let (directory, root, descriptor) = prepared();
         let outside = directory.path().join("research.tex");
         fs::write(&outside, b"research source").unwrap();
-        let path = root.join("assets/shipout-core/tex/kernel.tex");
+        let path = root.join("share/shipout/kernel.tex");
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&outside, &path).unwrap();
         assert!(verify_cache(&root, &descriptor, VerificationPolicy::Interval).is_err());
@@ -1168,7 +1037,7 @@ mod tests {
     #[test]
     fn a_corrupt_repair_archive_keeps_the_existing_cache() {
         let (_directory, root, descriptor) = prepared();
-        let asset = root.join("assets/shipout-core/tex/kernel.tex");
+        let asset = root.join("share/shipout/kernel.tex");
         fs::write(&asset, b"damaged content").unwrap();
         let archive = root.parent().unwrap().join(".archives").join(format!(
             "{}.tar.gz",
@@ -1185,7 +1054,7 @@ mod tests {
     fn an_unexecutable_engine_repairs_from_its_verified_archive() {
         use std::os::unix::fs::PermissionsExt as _;
         let (_directory, root, descriptor) = prepared();
-        let engine = root.join("bin/citet-shipout");
+        let engine = root.join("bin/shipout");
         fs::set_permissions(&engine, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(verify_cache(&root, &descriptor, VerificationPolicy::Interval).is_err());
         install_at(&root, &descriptor, None, VerificationPolicy::Interval)
@@ -1213,6 +1082,18 @@ mod tests {
             .is_err()
         );
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn a_runtime_archive_has_one_directory() {
+        let mut release = None;
+        let mut inside = |path: &str| inside_release(Path::new(path), &mut release);
+        assert_eq!(
+            inside("shipout-1.0/bin/shipout").unwrap(),
+            Path::new("bin/shipout")
+        );
+        assert_eq!(inside("shipout-1.0").unwrap(), Path::new(""));
+        assert!(inside("bin/shipout").is_err());
     }
 
     #[test]

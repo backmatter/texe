@@ -21,11 +21,14 @@ use serde_json::{Value, json};
 use crate::TexeError;
 use crate::build::errors::engine_failure;
 use crate::build::filesystem::{find_artifact, job_stem};
+use crate::build::format::pdftex_map;
+use crate::build::generated;
 use crate::build::process::{
     is_portable_build, raw_output, source_date_environment, source_read_roots,
 };
 use crate::build::warnings::remove_if_file;
 use crate::build::{BuildContext, BuildState, EngineRun, MAX_CONVERGENCE_ROUNDS};
+use crate::config::ProjectManifest;
 use crate::package::Convergence;
 use crate::progress::PhaseKind;
 
@@ -230,6 +233,19 @@ impl BuildContext<'_> {
         Ok(Some(result["passes"].as_u64().unwrap_or(0) as usize))
     }
 
+    /// The slides that this build has made beside its own PDF.
+    pub(super) fn written_presentation(&self) -> Result<Option<PathBuf>, TexeError> {
+        if !self.presentation {
+            return Ok(None);
+        }
+        let stem = job_stem(&self.manifest.project.entry)?;
+        let path = self.output_dir.join(format!("{stem}.presentation.json"));
+        if !path.is_file() {
+            return Err(TexeError::Build("Shipout produced no slides".into()));
+        }
+        Ok(Some(path))
+    }
+
     fn compile_once(&self, trace_path: &Path) -> Result<EngineRun, TexeError> {
         let mut arguments = vec![OsString::from("compile")];
         arguments.extend(self.shipout_arguments()?.into_iter().map(OsString::from));
@@ -294,20 +310,7 @@ impl BuildContext<'_> {
     }
 
     fn shipout_environment(&self) -> Vec<(OsString, OsString)> {
-        let mut environment =
-            source_date_environment(&self.timestamp.effective.to_string()).to_vec();
-        if let Some(runtime) = self
-            .toolchain
-            .engine_roots
-            .iter()
-            .find(|root| root.join("assets/shipout-core").is_dir())
-        {
-            environment.push((
-                "SHIPOUT_ASSETS_ROOT".into(),
-                runtime.join("assets/shipout-core").into_os_string(),
-            ));
-        }
-        environment
+        source_date_environment(&self.timestamp.effective.to_string()).to_vec()
     }
 
     fn shipout_arguments(&self) -> Result<Vec<String>, TexeError> {
@@ -331,22 +334,11 @@ impl BuildContext<'_> {
             "--synctex".to_string(),
             "--json".to_string(),
         ];
-        let roots = std::iter::once(self.output_dir.join(".texe-generated"))
-            .chain(
-                self.manifest
-                    .inputs
-                    .roots
-                    .iter()
-                    .map(|root| self.project_root.join(root)),
-            )
-            .chain(
-                self.manifest
-                    .bibliography
-                    .roots
-                    .iter()
-                    .map(|root| self.project_root.join(root)),
-            );
-        for root in roots {
+        if self.presentation {
+            arguments.push("--presentation".to_string());
+        }
+        let roots = input_roots(self.project_root, self.manifest, &self.output_dir, &entry);
+        for root in roots.into_iter().chain([font_map_root(&self.build_root)]) {
             arguments.push("--input-root".to_string());
             arguments.push(text(&root));
         }
@@ -354,9 +346,114 @@ impl BuildContext<'_> {
     }
 }
 
+/// The directory for the font map of the locked packages.
+fn font_map_root(build_root: &Path) -> PathBuf {
+    build_root.join("shipout-fonts")
+}
+
+/// Give Shipout the font map of the locked packages. Its own map names only the
+/// fonts that it ships with, and a package tree has the pieces of a map but no
+/// finished one. An unchanged map keeps its time, so the engine does not read
+/// it again.
+pub(super) fn write_font_map(
+    project_root: &Path,
+    build_root: &Path,
+    texmf: &Path,
+    names: &[String],
+) -> Result<(), TexeError> {
+    let map = pdftex_map(texmf, &[], names)?;
+    let path = font_map_root(build_root).join("pdftex.map");
+    if generated::read_local(&path, generated::MAX_METADATA).is_ok_and(|old| old == map) {
+        return Ok(());
+    }
+    generated::write(project_root, &path, &map)
+}
+
+/// The directories that hold a Paper's own files. Shipout looks beside the
+/// entry first, but an entry with managed citations is a copy below the build
+/// directory, so the place of the original one belongs here too. The other
+/// engines run in the project's root, so names may begin there as well.
+fn input_roots(
+    project_root: &Path,
+    manifest: &ProjectManifest,
+    output_dir: &Path,
+    entry: &Path,
+) -> Vec<PathBuf> {
+    let original = project_root.join(&manifest.project.entry);
+    let generated = entry != original;
+    let beside = original.parent().filter(|_| generated);
+    let below = original.parent() != Some(project_root);
+    let declared = manifest.inputs.roots.iter();
+    let declared = declared.chain(&manifest.bibliography.roots);
+    std::iter::once(output_dir.join(".texe-generated"))
+        .chain(beside.map(Path::to_path_buf))
+        .chain(below.then(|| project_root.to_owned()))
+        .chain(declared.map(|root| project_root.join(root)))
+        .collect()
+}
+
 fn reported_passes(stdout: &[u8]) -> usize {
     serde_json::from_slice::<Value>(stdout)
         .ok()
         .and_then(|result| result["passes"].as_u64())
         .map_or(0, |passes| passes as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_font_map_of_the_packages_is_written_once() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let (build, texmf) = (root.join(".texe/build"), root.join(".texe/texmf"));
+        let maps = texmf.join("fonts/map/dvips/cabin");
+        std::fs::create_dir_all(&maps).unwrap();
+        std::fs::write(
+            maps.join("cabin.map"),
+            "Cabin-Bold Cabin-Bold <Cabin-Bold.pfb",
+        )
+        .unwrap();
+        std::fs::write(maps.join("other.map"), "Other Other <Other.pfb\n").unwrap();
+        let write = |names: &[&str]| {
+            let names = names.iter().map(ToString::to_string);
+            write_font_map(root, &build, &texmf, &names.collect::<Vec<_>>())
+        };
+        let path = font_map_root(&build).join("pdftex.map");
+        write(&["cabin.map"]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\nCabin-Bold Cabin-Bold <Cabin-Bold.pfb\n"));
+        assert!(!text.contains("Other"));
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        write(&["cabin.map"]).unwrap();
+        assert_eq!(
+            written,
+            std::fs::metadata(&path).unwrap().modified().unwrap()
+        );
+        write(&["cabin.map", "other.map"]).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Other"));
+        assert!(write(&["absent.map"]).is_err());
+    }
+
+    #[test]
+    fn a_generated_entry_still_finds_the_files_of_the_paper() {
+        let manifest: ProjectManifest = toml::from_str(
+            "schema = \"texe.project/v1\"\n[project]\nentry = \"paper/main.tex\"\n\
+             [toolchain]\nengine = \"shipout\"\n[inputs]\nroots = [\"shared\"]\n",
+        )
+        .unwrap();
+        let output = Path::new("/work/.texe/build/output");
+        let roots = |entry: &Path| input_roots(Path::new("/work"), &manifest, output, entry);
+        // Compared as paths: Windows separates their parts in two ways.
+        let generated = "/work/.texe/build/output/.texe-generated";
+        assert_eq!(
+            roots(Path::new("/work/paper/main.tex")),
+            [generated, "/work", "/work/shared"].map(PathBuf::from)
+        );
+        assert_eq!(
+            roots(&output.join(".texe-generated/main.tex")),
+            [generated, "/work/paper", "/work", "/work/shared"].map(PathBuf::from)
+        );
+    }
 }

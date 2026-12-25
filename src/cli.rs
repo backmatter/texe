@@ -207,6 +207,10 @@ pub(crate) enum Command {
         /// its definition. Without this flag these are reported as warnings.
         #[arg(long)]
         strict: bool,
+        /// Also write the pages as slides for a presenter, with the notes,
+        /// motion and media of the document. Only Shipout can do this.
+        #[arg(long)]
+        presentation: bool,
         /// Rehash every installed managed runtime and component file now,
         /// rather than on the recorded verification interval.
         #[arg(long)]
