@@ -1,0 +1,35 @@
+\documentclass[10pt]{article}
+\usepackage[preprint]{tmlr}
+\usepackage{hyperref}
+\usepackage{url}
+\title{A Test Paper}
+\author{\name First Author \email first@example.org \\ \addr Example University}
+\begin{document}
+\maketitle
+\begin{abstract}
+This paper checks that the style builds.
+\end{abstract}
+\section{Introduction}
+A short paragraph with inline math $a^2 + b^2 = c^2$ and a display:
+\begin{equation}
+  \int_0^1 x^2 \, dx = \frac{1}{3}.
+\end{equation}
+Earlier work~\cite{knuth84} covers this.
+\begin{table}[t]
+  \centering
+  \caption{A small table.}
+  \begin{tabular}{lr}
+    \hline
+    Name & Value \\
+    \hline
+    One & 1 \\
+    Two & 2 \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+The end.
+\bibliographystyle{tmlr}
+\bibliography{references}
+\end{document}

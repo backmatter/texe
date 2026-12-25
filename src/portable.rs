@@ -72,8 +72,7 @@ fn validate_identity(value: &Value) -> Result<(), TexeError> {
 pub(crate) fn validate(value: &Value) -> Result<(), TexeError> {
     if value["schema"] != "texe.environment/v1"
         || value["profile"]["schema"] != "texe.hosted-profile/v1"
-        || value["packages"]["schema"] != "pqty.lock/v1"
-        || value["packages"]["stage"] != "exact"
+        || !crate::package::is_exact_lock(&value["packages"])
         || value["source_date_epoch"].as_u64().is_none()
     {
         return Err(error("Unsupported portable project environment"));
@@ -312,7 +311,7 @@ pub(crate) fn restore_package_lock_from_descriptor(
     descriptor: &Value,
 ) -> Result<(), TexeError> {
     let packages = &descriptor["packages"];
-    if packages["schema"] != "pqty.lock/v1" || packages["stage"] != "exact" {
+    if !crate::package::is_exact_lock(packages) {
         return Err(error("The portable environment has no exact package lock"));
     }
     let path = root.join(&manifest.packages.lock);

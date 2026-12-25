@@ -10,6 +10,13 @@ later; CTAN mirrors carry only the current TeX Live, so they cannot serve a
 locked paper. Each request is an HTTPS download of the snapshot's package index
 or of a package archive; texe sends no project data with it.
 
+When a paper loads a file that TeX Live does not have, texe downloads the small
+index of the [pqty registry](https://github.com/backmatter/pqty) from
+`backmatter.github.io` and looks for the file in it on your computer. If a
+package ships the file, texe downloads that package from the address in the
+index, which is often the website of a conference. The index is signed, and every
+download is checked against its digest.
+
 A paper whose locked packages are already downloaded builds without a network
 connection. `texe build --offline` forbids downloads altogether and fails when
 something is not cached yet.
