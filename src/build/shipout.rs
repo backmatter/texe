@@ -444,19 +444,16 @@ mod tests {
         )
         .unwrap();
         let output = Path::new("/work/.texe/build/output");
-        let roots = |entry: &Path| {
-            let roots = input_roots(Path::new("/work"), &manifest, output, entry);
-            let roots = roots.iter().map(|root| root.to_string_lossy().into_owned());
-            roots.collect::<Vec<_>>()
-        };
+        let roots = |entry: &Path| input_roots(Path::new("/work"), &manifest, output, entry);
+        // Compared as paths: Windows separates their parts in two ways.
         let generated = "/work/.texe/build/output/.texe-generated";
         assert_eq!(
             roots(Path::new("/work/paper/main.tex")),
-            [generated, "/work", "/work/shared"]
+            [generated, "/work", "/work/shared"].map(PathBuf::from)
         );
         assert_eq!(
             roots(&output.join(".texe-generated/main.tex")),
-            [generated, "/work/paper", "/work", "/work/shared"]
+            [generated, "/work/paper", "/work", "/work/shared"].map(PathBuf::from)
         );
     }
 }
