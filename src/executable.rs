@@ -9,11 +9,13 @@ use std::collections::HashMap;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
 use crate::TexeError;
 
 /// A clock need not tell two changes apart that are closer than this.
+#[cfg(unix)]
 const TICK: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2000 });
 
 type Answers = HashMap<(PathBuf, &'static str), (Vec<u64>, String)>;
