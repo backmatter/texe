@@ -99,7 +99,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/native-suite"
           case "${{ matrix.platform }}" in
-            x86_64-windows) unzip -q "dist/${{ matrix.archive }}" -d "$RUNNER_TEMP/native-suite" ;;
+            # The Windows runner image no longer ships unzip.
+            x86_64-windows)
+              pwsh -NoProfile -Command "Expand-Archive -LiteralPath 'dist/${{ matrix.archive }}' -DestinationPath '$RUNNER_TEMP/native-suite'"
+              ;;
             *) tar -C "$RUNNER_TEMP/native-suite" -xzf "dist/${{ matrix.archive }}" ;;
           esac
 
