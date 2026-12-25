@@ -312,10 +312,12 @@ fn platform(selected_bin: Option<&Path>) -> Result<()> {
     require_schema(&doctor, "texe.doctor-report/v1")?;
     faithful_output(&repo, root, &bin)?;
     lualatex_math(root, &bin)?;
+    registry_package(&repo, root, &bin)?;
     println!(
         "platform journey passed: both templates and engines, Biber, Unicode paths, offline \
          behavior, suite compatibility, byte-identical empty-cache frozen reproduction, \
-         locked hyphenation patterns and font definitions, and LuaLaTeX math fonts"
+         locked hyphenation patterns and font definitions, LuaLaTeX math fonts, and a \
+         package from the pqty registry"
     );
     Ok(())
 }
@@ -420,6 +422,49 @@ fn faithful_output(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
     )?)?;
     require_contains(&plain.join("texe.lock"), "\"provider\": \"psnfss\"")?;
     Ok(())
+}
+
+/// A paper with a style that TeX Live does not have builds without any setup,
+/// and stays with the locked release.
+fn registry_package(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
+    let paper = root.join("Registry paper");
+    copy_tree(&repo.join("examples/registry"), &paper)?;
+    successful(&texe(
+        root,
+        bin,
+        &["build", "--project", path(&paper)?, "--yes", "--json"],
+    )?)?;
+    let lock = paper.join("texe.lock");
+    require_contains(&lock, "\"pqty.lock/v2\"")?;
+    require_contains(&lock, "\"provider\": \"tmlr\"")?;
+    let locked = fs::read(&lock)?;
+    fs::remove_dir_all(paper.join(".texe"))?;
+    successful(&texe(
+        root,
+        bin,
+        &[
+            "build",
+            "--project",
+            path(&paper)?,
+            "--frozen",
+            "--offline",
+            "--json",
+        ],
+    )?)?;
+    require(fs::read(&lock)? == locked, "frozen build changed texe.lock")?;
+
+    // An ordinary build after an edit asks for the same release again.
+    let source = paper.join("main.tex");
+    fs::write(
+        &source,
+        read_text(&source)?.replace("The end.", "The very end."),
+    )?;
+    successful(&texe(
+        root,
+        bin,
+        &["build", "--project", path(&paper)?, "--offline", "--json"],
+    )?)?;
+    require_contains(&lock, "\"provider\": \"tmlr\"")
 }
 
 /// LuaLaTeX math needs the Computer Modern math metrics and outlines its
