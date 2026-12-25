@@ -6,6 +6,25 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.10](https://github.com/backmatter/texe/compare/v0.1.9...v0.1.10) - 2026-12-25
+
+### Added
+- Use packages from the pqty registry ([#61](https://github.com/backmatter/texe/pull/61))
+- Build with released Shipout and do less work on rebuilds ([#60](https://github.com/backmatter/texe/pull/60))
+
+### Fixed
+- Keep XeLaTeX builds alive when xdvipdfmx exits under the output monitor ([#59](https://github.com/backmatter/texe/pull/59))
+- Install Citet from citet.eu instead of the VS Code Marketplace ([#58](https://github.com/backmatter/texe/pull/58))
+- Wait for slow package hosts, lock LuaLaTeX math fonts and report package errors precisely ([#56](https://github.com/backmatter/texe/pull/56))
+- Lock the hyphenation patterns and font definitions a document selects ([#55](https://github.com/backmatter/texe/pull/55))
+- Write a tree's ls-R relative to the tree, not the filesystem root ([#53](https://github.com/backmatter/texe/pull/53))
+- Embed the base 14 fonts as TeX Live's updmap does ([#49](https://github.com/backmatter/texe/pull/49))
+
+### Performance
+- Install packages without syncing every file ([#63](https://github.com/backmatter/texe/pull/63))
+- Share each hosted package environment instead of copying it per Paper ([#52](https://github.com/backmatter/texe/pull/52))
+- Reuse the Biber runtime and formats, stop reruns caused by citation order ([#51](https://github.com/backmatter/texe/pull/51))
+
 ## [0.1.9](https://github.com/backmatter/texe/compare/v0.1.8...v0.1.9) - 2026-11-05
 
 ### Added
