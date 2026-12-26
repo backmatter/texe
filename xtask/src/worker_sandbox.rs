@@ -17,7 +17,7 @@
 //! The worker installs texe, pqty and pqty-fls in `/usr/local/bin`, inside its
 //! read-only `/usr`; here the directory holding the suite binaries stands in
 //! for it with the same rights. The worker's operator seccomp filter and its
-//! Shipout-only paths are not part of this policy.
+//! Paths that only the native engine needs are not part of this policy.
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ pub(crate) const LAUNCHER: &str = "__worker-sandbox";
 
 const ABI_VERSION: ABI = ABI::V3;
 
-/// The worker's `READ_ONLY_DIRECTORIES`, without its Shipout Python packages.
+/// The worker's `READ_ONLY_DIRECTORIES`, without its native engine Python packages.
 const READ_ONLY_DIRECTORIES: &[&str] = &[
     "/usr",
     "/bin",
@@ -45,7 +45,7 @@ const READ_ONLY_DIRECTORIES: &[&str] = &[
     "/etc/texmf",
     "/var/cache/fontconfig",
 ];
-/// The worker's `READ_ONLY_FILES`, without its Shipout outline helper.
+/// The worker's `READ_ONLY_FILES`, without its native engine outline helper.
 const READ_ONLY_FILES: &[&str] = &[
     "/etc/ld.so.cache",
     "/etc/localtime",

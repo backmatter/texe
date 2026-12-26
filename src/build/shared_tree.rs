@@ -41,7 +41,7 @@ struct ReadyMarker {
 }
 
 /// Whether this build materializes its packages into a shared tree: hosted,
-/// protected builds of engines whose package tree texe owns (Shipout serves
+/// protected builds of engines whose package tree texe owns (the native engine serves
 /// its own).
 pub(crate) fn enabled(
     project_root: &Path,

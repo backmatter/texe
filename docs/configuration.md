@@ -58,25 +58,6 @@ identical shaping across different library versions.
 The system provider is outside texe's reproducibility guarantee: host
 executables, formats, packages, and fonts can all affect the output.
 
-Shipout is an experimental engine that is not publicly available yet. If you
-have a `shipout` executable, put it on your `PATH` and select it:
-
-```toml
-[toolchain]
-provider = "system"
-engine = "shipout"
-```
-
-Shipout carries its own LaTeX kernel and base fonts, so it needs no TeX
-installation. It runs the passes, BibTeX, and index stages a document needs
-itself. Packages still come from `texe.lock`. `texe watch` keeps one Shipout
-process running, so an edit resumes from the engine state just before the
-change instead of starting over.
-
-`texe build --presentation` also has Shipout write the pages as slides for a
-presenter, with the notes, motion and media of the document. The [build
-report](json-output.md) names the file.
-
 ## Project inputs
 
 Declare additional project folders that contain classes, styles, images, or
@@ -198,7 +179,7 @@ populate verified runtime and package caches; `.texe/environment.json` cannot
 override `texe.toml` or `texe.lock`.
 
 Hosted operators can set `TEXE_HOSTED=1` to require managed tools (or the
-opt-in Shipout runtime), reject shell escape and external source roots, and
+opt-in native runtime), reject shell escape and external source roots, and
 set `TEXE_HOST_SECCOMP_PATH` to an operator-owned Linux BPF filter. The filter
 is intersected with texe's compiler policy for every source interpreter.
 Fetch can use an explicit proxy; protected offline builds never need it.
@@ -212,7 +193,7 @@ there. texe installs a tree from the trusted default package store, checks
 that it holds only plain files and directories, and marks it complete before
 renaming it into place; an incomplete or unmarked tree is never used.
 Compilers may read the tree but not write it, and a Paper cannot name it.
-Shipout builds keep their own tree.
+Builds with the native runtime keep their own tree.
 
 Locked formats retain Knuth's English patterns as language zero and enable
 additional languages whose registry declarations and complete pattern files are

@@ -4,6 +4,7 @@ use crate::app::doctor::confirm_first_download;
 use crate::app::output::{human_count, print_json};
 use crate::app::project::{load_project, resolve_components, verification_policy};
 use crate::build::{self, BuildOptions, build_project};
+use crate::diagnostics::{Sources, Style, render_all};
 use crate::progress::{self, PhaseKind, Progress, ProgressLayout};
 use crate::{TexeError, state, ux};
 
@@ -25,6 +26,7 @@ pub(super) fn run_build(
 }
 
 pub(super) struct BuildOutcome {
+    pub(super) root: PathBuf,
     pub(super) entry: PathBuf,
     pub(super) report: build::BuildReport,
     pub(super) progress: Progress,
@@ -51,31 +53,21 @@ pub(super) fn run_build_in_flow(
     {
         // The error carries the findings; a JSON caller gets one document.
         if !presentation.json {
-            present_build_report(
-                &outcome.entry,
-                &outcome.report,
-                &outcome.progress,
-                presentation,
-            )?;
+            present_build_report(&outcome, presentation)?;
         }
         return Err(error);
     }
-    present_build_report(
-        &outcome.entry,
-        &outcome.report,
-        &outcome.progress,
-        presentation,
-    )
+    present_build_report(&outcome, presentation)
 }
 
 /// The `--strict` failure for a build whose PDF is not what the document
 /// asks for. The PDF is still published: the caller decides what it is worth.
 fn wrong_output_error(report: &build::BuildReport) -> Option<TexeError> {
     let found = report
-        .warnings
+        .diagnostics
         .iter()
-        .filter(|warning| build::fidelity::is_fidelity_kind(&warning.kind))
-        .map(|warning| format!("{}: {}", warning.kind, warning.message))
+        .filter(|warning| build::fidelity::is_wrong_output(warning))
+        .map(|warning| format!("{}: {}", warning.code, warning.message))
         .collect::<Vec<_>>();
     (!found.is_empty()).then(|| TexeError::Stage {
         message: format!(
@@ -111,9 +103,10 @@ pub(super) fn execute_build(
         context.manifest = build::protected_manifest(&context.root, &context.manifest)?;
     }
     if options.presentation && context.manifest.toolchain.engine != "shipout" {
-        return Err(TexeError::Usage(
-            "`--presentation` needs the engine `shipout`".into(),
-        ));
+        return Err(TexeError::Usage(format!(
+            "`--presentation` does not work with the engine `{}`",
+            context.manifest.toolchain.engine
+        )));
     }
     let build_root = context.root.join(&context.manifest.project.build_dir);
     confirm_first_download(
@@ -190,6 +183,7 @@ pub(super) fn execute_build(
     };
     crate::portable::retention::built(&context.root, &report.environment_fingerprint);
     Ok(BuildOutcome {
+        root: context.root,
         entry: context.manifest.project.entry,
         report,
         progress,
@@ -197,49 +191,42 @@ pub(super) fn execute_build(
 }
 
 pub(super) fn present_build_report(
-    entry: &Path,
-    report: &build::BuildReport,
-    progress: &Progress,
+    outcome: &BuildOutcome,
     presentation: ux::Presentation,
 ) -> Result<(), TexeError> {
+    let report = &outcome.report;
     if presentation.json {
         return print_json(report);
     }
     if presentation.quiet {
         return Ok(());
     }
-    // What makes the PDF wrong is never folded into "3 more warnings".
-    let (wrong_output, warnings): (Vec<_>, Vec<_>) = report
-        .warnings
-        .iter()
-        .partition(|warning| build::fidelity::is_fidelity_kind(&warning.kind));
-    if progress.is_live() {
-        for warning in &wrong_output {
-            ux::prompt(cliclack::log::error(format!(
-                "The PDF is not what the document asks for. {}",
-                warning.message
-            )))?;
+    // What makes the PDF wrong is never among "3 more warnings".
+    let list = report.diagnostics.iter().cloned();
+    let (wrong_output, diagnostics): (Vec<_>, Vec<_>) =
+        list.partition(build::fidelity::is_wrong_output);
+    let wrong_output = wrong_output.iter().map(|warning| {
+        let help = warning.help.as_deref().unwrap_or_default();
+        format!("WRONG OUTPUT: {}\n  help: {help}", warning.message)
+    });
+    let sources = Sources::read(&outcome.root, &diagnostics);
+    let render = |style| render_all(&diagnostics, &sources, style, presentation.verbose);
+    if outcome.progress.is_live() {
+        // The line about the PDF is there already.
+        eprintln!();
+        for warning in wrong_output {
+            eprintln!("{warning}\n");
         }
-        for warning in warnings.iter().take(3) {
-            ux::prompt(cliclack::log::warning(&warning.message))?;
-        }
-        if warnings.len() > 3 {
-            ux::prompt(cliclack::log::warning(format!(
-                "{} more; use texe build --verbose to see all",
-                human_count(warnings.len() - 3, "warning", "warnings")
-            )))?;
-        }
+        eprint!("{}", render(Style::stderr()));
         return Ok(());
     }
+    print!("{}", render(Style::stdout()));
     if report.cached {
-        println!("checked {}", entry.display());
+        println!("checked {}", outcome.entry.display());
         println!(
             "{} is up to date; no project files changed",
             report.artifact.display()
         );
-        for warning in &wrong_output {
-            println!("WRONG OUTPUT: {}", warning.message);
-        }
     } else {
         println!(
             "built {} in {}",
@@ -247,51 +234,27 @@ pub(super) fn present_build_report(
             progress::format_duration(std::time::Duration::from_millis(report.duration_millis))
         );
         println!(
-            "{} engine pass{}, {} bibliography run{}, {} index run{}, {} package convergence round{}",
-            report.engine_passes,
-            if report.engine_passes == 1 { "" } else { "es" },
-            report.bibliography_runs,
-            if report.bibliography_runs == 1 {
-                ""
-            } else {
-                "s"
-            },
-            report.index_runs,
-            if report.index_runs == 1 { "" } else { "s" },
-            report.convergence_rounds,
-            if report.convergence_rounds == 1 {
-                ""
-            } else {
-                "s"
-            },
+            "{}, {}, {}, {}",
+            human_count(report.engine_passes, "engine pass", "engine passes"),
+            human_count(
+                report.bibliography_runs,
+                "bibliography run",
+                "bibliography runs"
+            ),
+            human_count(report.index_runs, "index run", "index runs"),
+            human_count(
+                report.convergence_rounds,
+                "package convergence round",
+                "package convergence rounds"
+            ),
         );
-        for warning in &wrong_output {
-            println!("WRONG OUTPUT: {}", warning.message);
-        }
-        if report.warning_count == 0 {
-            println!("no warnings");
-        } else {
-            for warning in warnings.iter().take(3) {
-                println!("warning: {}", warning.message);
-            }
-            if warnings.len() > 3 {
-                println!(
-                    "{} more; run `texe build --verbose` to show all",
-                    human_count(warnings.len() - 3, "warning", "warnings")
-                );
-            } else {
-                println!(
-                    "{}",
-                    human_count(report.warning_count, "warning", "warnings")
-                );
-            }
-        }
-        if presentation.verbose {
-            println!("package environment: {}", report.environment_fingerprint);
-            for warning in warnings.iter().skip(3) {
-                println!("warning: {}", warning.message);
-            }
-        }
+        println!("{}", warning_summary(report.warning_count));
+    }
+    for warning in wrong_output {
+        println!("{warning}");
+    }
+    if presentation.verbose && !report.cached {
+        println!("package environment: {}", report.environment_fingerprint);
     }
     Ok(())
 }
@@ -370,9 +333,12 @@ pub(super) fn run_fetch(
         closure
             .iter()
             .any(|package| package["provider"] == "biblatex")
-    }) && let Some(runtime) = &toolchain.managed
-    {
-        crate::toolchain::ensure_managed_biber(runtime)?;
+    }) {
+        if let Some(runtime) = &toolchain.managed {
+            crate::toolchain::ensure_managed_biber(runtime)?;
+        } else if toolchain.engine == "shipout" {
+            crate::toolchain::ensure_bundled_biber(toolchain.verification, toolchain.offline)?;
+        }
     }
     let bytes = crate::lockfile::project_lock_bytes(
         root,

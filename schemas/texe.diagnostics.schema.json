@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/backmatter/texe/main/schemas/texe.diagnostics.schema.json",
+  "title": "texe diagnostics of the last build v1",
+  "description": "What the last build said about the paper, in a file beside the engine's log.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "root", "status", "diagnostics"],
+  "properties": {
+    "schema": { "const": "texe.diagnostics/v1" },
+    "root": {
+      "type": "string",
+      "description": "The way from the directory of this file to the project's root, where the paths of the diagnostics begin."
+    },
+    "status": { "enum": ["success", "failure"] },
+    "diagnostics": {
+      "type": "array",
+      "items": { "$ref": "texe.diagnostic.schema.json" }
+    }
+  }
+}

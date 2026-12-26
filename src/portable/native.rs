@@ -22,7 +22,7 @@ const READY: &str = ".ready";
 const INDEX_SCHEMA: &str = "texe.native-runtime/v1";
 const MAX_RUNTIME_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 // Runtime extraction is streamed. Bound disk separately from the compressed
-// transfer: the current verified Shipout bundle expands beyond 512 MiB.
+// transfer: the current verified native engine bundle expands beyond 512 MiB.
 const MAX_RUNTIME_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_FILES: usize = 100_000;

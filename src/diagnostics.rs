@@ -1,958 +1,445 @@
-//! Deterministic, local translation of TeX diagnostics.
+//! What is wrong with a paper, in one shape for every engine.
 //!
-//! This catalog intentionally prefers a focused original diagnostic over an
-//! uncertain rewrite. It never reads outside the project and never performs a
-//! network request.
+//! The native engine looks at the source and says what is wrong, where, and what to do
+//! about it. texe keeps what it says. The other engines only leave a log, from
+//! which [`log`] makes the same kind of diagnostics, with the same codes and
+//! words. So a program needs one reader, and people read one language.
 
-use std::fmt;
+pub(crate) mod log;
+mod packages;
+mod render;
+mod source;
+
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize)]
+pub(crate) use render::{Style, render_all};
+pub(crate) use source::{Names, Paper, Sources};
+
+/// How bad something is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// There is no correct PDF.
+    Error,
+    /// The PDF can be wrong.
+    Warning,
+    /// A remark, such as a line that does not fit well.
+    Note,
+}
+
+/// A line of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// Its path from the project's root, with `/` between the parts.
+    pub file: String,
+    /// The line, from 1.
+    pub line: u32,
+}
+
+/// A part of a line, in characters from 1. The end is behind the last one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    /// The path of the file from the project's root.
+    pub file: String,
+    /// The line, from 1.
+    pub line: u32,
+    /// The first character.
+    pub column: u32,
+    /// Behind the last character.
+    pub end_column: u32,
+}
+
+/// Another place that belongs to a mistake.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Related {
+    /// Where it is.
+    #[serde(flatten)]
+    pub span: Span,
+    /// What it has to do with the mistake.
+    pub label: String,
+}
+
+/// A change that repairs a mistake, or one way to do so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fix {
+    /// What the change does.
+    pub title: String,
+    /// The text to replace. If it is empty, the change is an insertion.
+    #[serde(flatten)]
+    pub span: Span,
+    /// The new text.
+    pub replacement: String,
+}
+
+/// One mistake, warning or remark. `docs/json-output.md` describes the fields.
+/// The native engine writes the same ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
-    pub(crate) schema: &'static str,
-    pub(crate) family: &'static str,
-    pub(crate) message: String,
-    pub(crate) explanation: String,
-    pub(crate) action: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) location: Option<SourceLocation>,
-    pub(crate) original: String,
-    pub(crate) log: PathBuf,
-    pub(crate) previous_artifact: ArtifactStatus,
-    #[serde(skip)]
-    technical_details: String,
+    /// How bad it is.
+    pub severity: Severity,
+    /// What kind of mistake this is, such as `undefined-command`.
+    pub code: String,
+    /// One sentence that can stand alone, with names in backquotes.
+    pub message: String,
+    /// The file, by its path from the project's root.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// The line, from 1.
+    #[serde(default)]
+    pub line: Option<u32>,
+    /// The wrong part of the line, in characters from 1.
+    #[serde(default)]
+    pub column: Option<u32>,
+    /// Behind the last character of that part.
+    #[serde(default)]
+    pub end_column: Option<u32>,
+    /// A word about that part.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Other places that belong to the mistake.
+    #[serde(default)]
+    pub related: Vec<Related>,
+    /// More facts.
+    #[serde(default)]
+    pub notes: Vec<String>,
+    /// What to do.
+    #[serde(default)]
+    pub help: Option<String>,
+    /// Changes that repair the mistake, or different ways to do so.
+    #[serde(default)]
+    pub fixes: Vec<Fix>,
+    /// Where else the same mistake is.
+    #[serde(default)]
+    pub also_at: Vec<Place>,
+    /// How many more warnings differ only in names and numbers.
+    #[serde(default)]
+    pub similar: u32,
+    /// How many errors only followed from this one.
+    #[serde(default)]
+    pub consequences: u32,
+    /// The words of TeX, for a search.
+    #[serde(default)]
+    pub tex: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct SourceLocation {
-    pub(crate) file: PathBuf,
-    pub(crate) line: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) source: Option<String>,
+impl Diagnostic {
+    pub(crate) fn new(severity: Severity, code: &str, message: impl Into<String>) -> Self {
+        Self {
+            severity,
+            code: code.to_string(),
+            message: message.into(),
+            file: None,
+            line: None,
+            column: None,
+            end_column: None,
+            label: None,
+            related: Vec::new(),
+            notes: Vec::new(),
+            help: None,
+            fixes: Vec::new(),
+            also_at: Vec::new(),
+            similar: 0,
+            consequences: 0,
+            tex: None,
+        }
+    }
+
+    pub(crate) fn error(code: &str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, code, message)
+    }
+
+    pub(crate) fn warning(code: &str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, code, message)
+    }
+
+    pub(crate) fn help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    pub(crate) fn note(mut self, note: impl Into<String>) -> Self {
+        self.notes.push(note.into());
+        self
+    }
+
+    /// Put the mistake at a part of a line, if somebody knows where it is.
+    pub(crate) fn at(mut self, span: Option<Span>, label: impl Into<String>) -> Self {
+        if let Some(span) = span {
+            self.file = Some(span.file);
+            self.line = Some(span.line);
+            self.column = Some(span.column);
+            self.end_column = Some(span.end_column);
+            self.label = Some(label.into()).filter(|label| !label.is_empty());
+        }
+        self
+    }
+
+    pub(crate) fn related(mut self, span: Option<Span>, label: impl Into<String>) -> Self {
+        let label = label.into();
+        self.related
+            .extend(span.map(|span| Related { span, label }));
+        self
+    }
+
+    pub(crate) fn fix(
+        mut self,
+        title: impl Into<String>,
+        span: Option<Span>,
+        replacement: impl Into<String>,
+    ) -> Self {
+        self.fixes.extend(span.map(|span| Fix {
+            title: title.into(),
+            span,
+            replacement: replacement.into(),
+        }));
+        self
+    }
+
+    /// The wrong part of the line.
+    pub(crate) fn span(&self) -> Option<Span> {
+        Some(Span {
+            file: self.file.clone()?,
+            line: self.line?,
+            column: self.column?,
+            end_column: self.end_column?,
+        })
+    }
+
+    /// `main.tex:4:12`, as far as the place is known.
+    pub(crate) fn place(&self) -> Option<String> {
+        let mut place = self.file.clone()?;
+        if let Some(line) = self.line {
+            place = format!("{place}:{line}");
+            if let Some(column) = self.column {
+                place = format!("{place}:{column}");
+            }
+        }
+        Some(place)
+    }
+
+    /// Whether the mistake is a file that nobody has found, which another
+    /// selection of packages could have.
+    pub(crate) fn is_missing_file(&self) -> bool {
+        matches!(
+            self.code.as_str(),
+            "file-not-found" | "package-not-found" | "class-not-found" | "font-not-found"
+        )
+    }
+
+    /// Give the names of files another form.
+    fn rename(&mut self, name: impl Fn(&str) -> String) {
+        let spans = self.related.iter_mut().map(|related| &mut related.span);
+        let spans = spans.chain(self.fixes.iter_mut().map(|fix| &mut fix.span));
+        let files = spans.map(|span| &mut span.file);
+        let files = files.chain(self.also_at.iter_mut().map(|place| &mut place.file));
+        for file in files.chain(self.file.as_mut()) {
+            *file = name(file);
+        }
+    }
 }
 
+/// Give the files that an engine names their paths from the project's root.
+pub(crate) fn rename_files(diagnostics: &mut [Diagnostic], names: &Names<'_>) {
+    for diagnostic in diagnostics {
+        diagnostic.rename(|name| names.in_project(name));
+    }
+}
+
+pub(crate) fn count(diagnostics: &[Diagnostic], severity: Severity) -> usize {
+    let list = diagnostics.iter();
+    list.filter(|one| one.severity == severity).count()
+}
+
+/// `1 error` or `2 errors`.
+pub(crate) fn counted(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+}
+
+/// The PDF of an earlier build.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ArtifactStatus {
     pub(crate) path: PathBuf,
     pub(crate) retained: bool,
 }
 
-impl fmt::Display for Diagnostic {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.fmt_human(formatter, true)
-    }
+/// A build that has stopped because of the paper, with all that is known about
+/// it. There is at least one error.
+#[derive(Debug, Clone)]
+pub struct Failure {
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    /// The transcript of the program that has failed.
+    pub(crate) log: Option<PathBuf>,
+    pub(crate) previous_artifact: ArtifactStatus,
+    entry: PathBuf,
+    /// The lines that the diagnostics are about.
+    sources: Sources,
+    /// What the program itself has said.
+    details: String,
 }
 
-pub(crate) struct WatchDiagnostic<'a>(&'a Diagnostic);
-
-impl fmt::Display for WatchDiagnostic<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt_human(formatter, false)
-    }
-}
-
-impl Diagnostic {
-    pub(crate) fn for_watch(&self) -> WatchDiagnostic<'_> {
-        WatchDiagnostic(self)
-    }
-
-    fn fmt_human(
-        &self,
-        formatter: &mut fmt::Formatter<'_>,
-        include_artifact_status: bool,
-    ) -> fmt::Result {
-        if let Some(location) = &self.location {
-            writeln!(
-                formatter,
-                "Build stopped in {} at line {}",
-                location.file.display(),
-                location.line
-            )?;
-        } else {
-            writeln!(formatter, "Build stopped")?;
+impl Failure {
+    pub(crate) fn new(
+        project_root: &Path,
+        entry: &Path,
+        diagnostics: Vec<Diagnostic>,
+        log: Option<&Path>,
+        details: String,
+    ) -> Self {
+        let artifact = Path::new(entry.file_name().unwrap_or("main.tex".as_ref()));
+        let artifact = artifact.with_extension("pdf");
+        Self {
+            sources: Sources::read(project_root, &diagnostics),
+            diagnostics,
+            log: log.map(|log| log.strip_prefix(project_root).unwrap_or(log).to_path_buf()),
+            previous_artifact: ArtifactStatus {
+                retained: project_root.join(&artifact).is_file(),
+                path: artifact,
+            },
+            entry: entry.to_path_buf(),
+            details,
         }
-        writeln!(formatter)?;
-        writeln!(formatter, "{}", self.message)?;
-        writeln!(formatter, "{}", self.explanation)?;
-        if let Some(location) = &self.location
-            && let Some(source) = &location.source
-        {
-            writeln!(formatter)?;
-            writeln!(formatter, "{:>4} │ {}", location.line, source)?;
-            let indentation = source.len() - source.trim_start().len();
-            writeln!(
-                formatter,
-                "     │ {}{}",
-                " ".repeat(indentation),
-                "^".repeat(source.trim().chars().count().clamp(1, 72))
-            )?;
-        }
-        writeln!(formatter)?;
-        if include_artifact_status {
-            if self.previous_artifact.retained {
-                writeln!(
-                    formatter,
-                    "Build failed. The previous {} was kept.",
-                    self.previous_artifact.path.display()
-                )?;
-            } else {
-                writeln!(formatter, "Build failed. No previous PDF was available.")?;
-            }
-        }
-        write!(
-            formatter,
-            "Technical details: {} (or run `texe build --verbose`)",
-            self.log.display()
-        )
     }
-}
 
-pub(crate) fn from_engine_log(
-    project_root: &Path,
-    entry: &Path,
-    log_path: &Path,
-    log: &str,
-    process_stdout: &str,
-    process_stderr: &str,
-) -> Diagnostic {
-    let logical_log = unwrap_log(log);
-    let original = primary_original(&logical_log, process_stdout, process_stderr);
-    let evidence = format!("{original}\n{logical_log}");
-    let (family, mut message, mut explanation, mut action) = classify(&evidence, &original);
-    let missing = (family == "missing-input")
-        .then(|| missing_file(&original))
-        .flatten();
-    if let Some(name) = &missing {
-        message = format!("LaTeX could not find `{name}`.");
-        if let Some(figure) = name.strip_suffix("-eps-converted-to.pdf") {
-            // The one case where the shell-escape note of every graphicx
-            // document matters, explained where it stops the build.
-            message = format!("The EPS figure `{figure}.eps` could not be converted to PDF.");
-            explanation = "pdfLaTeX converts an EPS figure by running `epstopdf`, which needs \
-                           shell escape. texe builds with shell escape off by default."
-                .to_string();
-            action = "convert the figure to PDF once and include that, or set \
-                      `shell_escape = true` under `[toolchain]` in texe.toml"
-                .to_string();
-        } else if let Some(package) = name
-            .strip_suffix(".sty")
-            .or_else(|| name.strip_suffix(".cls"))
-        {
-            explanation = format!(
-                "`{package}` is neither in the project nor in the TeX Live snapshot this paper \
-                 builds with."
+    fn first(&self) -> Option<&Diagnostic> {
+        let mut list = self.diagnostics.iter();
+        list.find(|one| one.severity == Severity::Error)
+            .or(self.diagnostics.first())
+    }
+
+    /// The missing files can be in packages that only the lock does not have.
+    pub(crate) fn lack_of_the_lock(&mut self) {
+        let missing = self.diagnostics.iter_mut();
+        for one in missing.filter(|one| one.is_missing_file() && one.fixes.is_empty()) {
+            one.help = Some(
+                "no package in texe.lock has it: check the spelling, or add the file to the \
+                 project if it is your own"
+                    .to_string(),
             );
-            action = "check the spelling of the name; a package or class of your own belongs \
-                      in the project or in a directory listed under `[inputs].roots`"
-                .to_string();
         }
     }
-    let location = locate(&logical_log, entry).map(|(file, line)| {
-        let safe_file = confined_file(project_root, &file).unwrap_or_else(|| entry.to_path_buf());
-        let contents = crate::build::generated::read(
-            project_root,
-            project_root,
-            &project_root.join(&safe_file),
-            crate::build::generated::MAX_METADATA,
-        )
-        .ok()
-        .and_then(|contents| String::from_utf8(contents).ok());
-        // TeX reports a missing file where it stopped reading, which is the
-        // line after the command that asked for it.
-        let line = missing
-            .as_deref()
-            .zip(contents.as_deref())
-            .and_then(|(name, contents)| requesting_line(contents, line, name))
-            .unwrap_or(line);
-        let source = contents.and_then(|contents| {
-            contents
-                .lines()
-                .nth(line.saturating_sub(1))
-                .map(str::to_string)
-        });
-        SourceLocation {
-            file: safe_file,
-            line,
-            source,
-        }
-    });
-    let artifact = project_root.join(
-        entry
-            .file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new("main.tex")),
-    );
-    let artifact = artifact.with_extension("pdf");
-    Diagnostic {
-        schema: "texe.diagnostic/v1",
-        family,
-        message,
-        explanation,
-        action,
-        location,
-        original,
-        log: relative_or_original(project_root, log_path),
-        previous_artifact: ArtifactStatus {
-            path: relative_or_original(project_root, &artifact),
-            retained: artifact.is_file(),
-        },
-        technical_details: [log, process_stdout, process_stderr]
-            .into_iter()
-            .filter(|detail| !detail.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-    }
-}
 
-impl Diagnostic {
-    pub(crate) fn technical_details(&self) -> &str {
-        &self.technical_details
+    /// What to do about the first error.
+    pub(crate) fn action(&self) -> Option<&str> {
+        self.first()?.help.as_deref()
     }
-}
 
-type Classification = (&'static str, String, String, String);
-
-fn classify(evidence: &str, original: &str) -> Classification {
-    // Classification follows the focused fatal diagnostic. The complete log
-    // remains available for source-command context, but package probes and
-    // warnings elsewhere in a long log must not override the actual failure.
-    let lower = original.to_ascii_lowercase();
-    classify_syntax(evidence, &lower)
-        .or_else(|| classify_dependencies(&lower))
-        .or_else(|| classify_environment(&lower))
-        .unwrap_or_else(|| {
-            (
-                "latex-error",
-                "LaTeX reported an error.".to_string(),
-                original.to_string(),
-                "check the focused engine message and source line, then build again".to_string(),
-            )
-        })
-}
-
-fn classify_syntax(evidence: &str, lower: &str) -> Option<Classification> {
-    if lower.contains("undefined control sequence") {
-        return Some((
-            "undefined-command",
-            "LaTeX does not recognize a command near this line.".to_string(),
-            command_hint(evidence).map_or_else(
-                || {
-                    "The command may be misspelled or provided by a package that is not loaded."
-                        .to_string()
-                },
-                |command| {
-                    format!("Check the spelling of `{command}` and the package that defines it.")
-                },
-            ),
-            "correct the command or load its package, then build again".to_string(),
-        ));
-    }
-    if lower.contains("missing }")
-        || lower.contains("extra }")
-        || lower.contains("runaway argument")
-        || lower.contains("ended by \\end")
-    {
-        return Some((
-            "braces-or-environment",
-            "LaTeX found unbalanced braces or environments.".to_string(),
-            "A `{` needs a matching `}`, and every `\\begin{...}` needs the same `\\end{...}`."
-                .to_string(),
-            "check the braces and begin/end pair around the highlighted line".to_string(),
-        ));
-    }
-    if lower.contains("missing $ inserted")
-        || lower.contains("misplaced alignment tab")
-        || lower.contains("extra alignment tab")
-        || lower.contains("math mode")
-    {
-        return Some((
-            "math-or-alignment",
-            "LaTeX found a math-mode or table-alignment mistake.".to_string(),
-            "Math commands need math delimiters, and `&` may only separate columns in an alignment."
-                .to_string(),
-            "check `$...$`, equation delimiters, and `&` near this line".to_string(),
-        ));
-    }
-    None
-}
-
-fn classify_dependencies(lower: &str) -> Option<Classification> {
-    if (lower.contains("file `") || lower.contains("file '")) && lower.contains("not found")
-        || lower.contains("i can't find file")
-    {
-        return Some((
-            "missing-input",
-            "LaTeX could not find a required file.".to_string(),
-            "This may be a package, source file, image, font, or bibliography database."
-                .to_string(),
-            "check the filename and case; add project-owned directories to `[inputs].roots`"
-                .to_string(),
-        ));
-    }
-    if lower.contains("citation") && lower.contains("undefined")
-        || lower.contains("there were undefined references")
-    {
-        return Some((
-            "unresolved-reference",
-            "A citation or cross-reference could not be resolved.".to_string(),
-            "Check that the key exists and that the bibliography or label name matches exactly."
-                .to_string(),
-            "correct the citation/reference key, then build again".to_string(),
-        ));
-    }
-    if lower.contains("unicode character")
-        || lower.contains("inputenc error")
-        || lower.contains("missing character")
-    {
-        return Some((
-            "unicode-or-character",
-            "The selected engine or font cannot typeset a character.".to_string(),
-            "pdfLaTeX may need an encoding/package; LuaLaTeX may be a better fit for broad Unicode."
-                .to_string(),
-            "check the character and font, or select LuaLaTeX for Unicode-heavy documents"
-                .to_string(),
-        ));
-    }
-    if lower.contains("option clash for package") {
-        return Some((
-            "package-option-conflict",
-            "The same package was loaded with conflicting options.".to_string(),
-            "Pass its options once, before the package is first loaded.".to_string(),
-            "combine or move the package options, then build again".to_string(),
-        ));
-    }
-    None
-}
-
-/// The file a "not found" diagnostic names: ``File `name' not found``.
-fn missing_file(original: &str) -> Option<String> {
-    let lower = original.to_ascii_lowercase();
-    let start = lower.find("file `").or_else(|| lower.find("file '"))? + "file `".len();
-    let name = &original[start..];
-    let name = name[..name.find('\'')?].trim();
-    (!name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control))
-        .then(|| name.to_string())
-}
-
-/// The nearest line at or above `reported` that names the missing file,
-/// with or without the extension TeX appended.
-fn requesting_line(source: &str, reported: usize, name: &str) -> Option<usize> {
-    let stem = name
-        .rsplit_once('.')
-        .map_or(name, |(stem, _)| stem)
-        .rsplit('/')
-        .next()
-        .filter(|stem| !stem.is_empty())?;
-    source
-        .lines()
-        .take(reported)
-        .enumerate()
-        .filter(|(_, line)| line.contains(stem))
-        .last()
-        .map(|(index, _)| index + 1)
-}
-
-fn classify_environment(lower: &str) -> Option<Classification> {
-    if lower.contains("minted executable is unavailable or disabled") {
-        return Some((
-            "external-command-unavailable",
-            "minted could not run its syntax-highlighting executable.".to_string(),
-            "Shell escape may be disabled, or the executable required by minted may be unavailable."
-                .to_string(),
-            "check `toolchain.shell_escape` and the minted executable reported by the verbose log"
-                .to_string(),
-        ));
-    }
-    if lower.contains("shell escape") || lower.contains("shell-escape") || lower.contains("write18")
-    {
-        return Some((
-            "shell-escape-blocked",
-            "This document asks LaTeX to run an external command.".to_string(),
-            "texe keeps shell escape off because external commands are not pinned or isolated."
-                .to_string(),
-            "review the document; enable `toolchain.shell_escape` only if you trust the command"
-                .to_string(),
-        ));
-    }
-    if lower.contains("permission denied") {
-        return Some((
-            "permission",
-            "The build could not read or write a required path.".to_string(),
-            "The named file or directory is not writable by the current user.".to_string(),
-            "check ownership and permissions on the named path".to_string(),
-        ));
-    }
-    if lower.contains("no space left") || lower.contains("disk full") {
-        return Some((
-            "disk-space",
-            "The computer ran out of storage during the build.".to_string(),
-            "The previous PDF and verified cache entries were not replaced.".to_string(),
-            "free storage, inspect it with `texe storage`, then build again".to_string(),
-        ));
-    }
-    None
-}
-
-fn command_hint(evidence: &str) -> Option<String> {
-    let line = evidence
-        .lines()
-        .find(|line| line.trim_start().starts_with("l."))?;
-    let command_start = line.find('\\')?;
-    let command = line[command_start..]
-        .split(|character: char| {
-            !(character.is_ascii_alphabetic() || matches!(character, '\\' | '@'))
-        })
-        .next()?;
-    (command.len() > 1).then(|| command.to_string())
-}
-
-fn locate(log: &str, entry: &Path) -> Option<(PathBuf, usize)> {
-    for line in log.lines().rev().filter(|line| fatal_diagnostic_line(line)) {
-        if let Some(location) = file_line_location(line) {
-            return Some(location);
-        }
-    }
-    for line in log.lines() {
-        let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("l.") else {
-            continue;
+    /// Everything for people, with the errors last, because a terminal shows
+    /// the end.
+    pub(crate) fn human(&self, style: Style, verbose: bool, watching: bool) -> String {
+        let mut text = render_all(&self.diagnostics, &self.sources, style, verbose);
+        let warnings = match count(&self.diagnostics, Severity::Warning) {
+            0 => String::new(),
+            n => format!(", {}", counted(n, "warning")),
         };
-        let digits = rest
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>();
-        if let Ok(number) = digits.parse() {
-            return Some((entry.to_path_buf(), number));
+        // `texe watch` says itself what has become of the PDF.
+        let pdf = match (watching, self.previous_artifact.retained) {
+            (true, _) => String::new(),
+            (false, true) => format!(
+                "; the previous {} was kept",
+                self.previous_artifact.path.display()
+            ),
+            (false, false) => "; no PDF was produced".to_string(),
+        };
+        let errors = counted(count(&self.diagnostics, Severity::Error).max(1), "error");
+        let _ = write!(
+            text,
+            "{}: could not build {}: {errors}{warnings}{pdf}",
+            style.of(Severity::Error, "error"),
+            self.entry.display(),
+        );
+        if let Some(log) = &self.log {
+            let _ = write!(text, "\nfull log: {}", log.display());
         }
-    }
-    None
-}
-
-fn file_line_location(line: &str) -> Option<(PathBuf, usize)> {
-    for (index, _) in line.match_indices(':') {
-        let after = &line[index + 1..];
-        let digits = after
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>();
-        if digits.is_empty() || !after[digits.len()..].starts_with(':') {
-            continue;
+        if verbose && !self.details.trim().is_empty() {
+            text.push_str("\n\nFull engine details:\n");
+            text.push_str(self.details.trim_end());
         }
-        let file = line[..index].trim().trim_start_matches("./");
-        if file.is_empty() {
-            continue;
-        }
-        return digits
-            .parse()
-            .ok()
-            .map(|number| (PathBuf::from(file), number));
-    }
-    None
-}
-
-/// The width at which TeX wrapped `log`, if it did: 79 bytes for pdfTeX and
-/// `XeTeX`, 80 for `LuaTeX`. texe sets `max_print_line` so its own engine runs
-/// write whole lines; a log with a longer line was not wrapped.
-pub(crate) fn log_wrap_width(log: &str) -> Option<usize> {
-    let mut width = 79;
-    for line in log.lines() {
-        match line.len() {
-            80 => width = 80,
-            81.. => return None,
-            _ => {}
-        }
-    }
-    Some(width)
-}
-
-// TeX wraps its terminal/log output at a fixed width unless told otherwise,
-// including paths and fatal-summary words. Rejoin physical continuations
-// before classifying.
-fn unwrap_log(log: &str) -> String {
-    let Some(width) = log_wrap_width(log) else {
-        return log.to_string();
-    };
-    let mut result = String::new();
-    let mut wrapped = false;
-    for line in log.lines() {
-        if !result.is_empty() && !wrapped {
-            result.push('\n');
-        }
-        result.push_str(line);
-        wrapped = line.len() == width;
-    }
-    result
-}
-
-fn primary_original(log: &str, stdout: &str, stderr: &str) -> String {
-    let lines = log.lines().collect::<Vec<_>>();
-    if let Some(mut index) = lines.iter().rposition(|line| fatal_diagnostic_line(line)) {
-        // TeX's noninteractive missing-file prompt ends in an emergency stop.
-        // Preserve the fatal cause before that generic terminal message so
-        // editors can identify the missing dependency from the diagnostic.
-        let terminal = lines[index].trim().to_ascii_lowercase();
-        if (terminal.ends_with("emergency stop.") || terminal.ends_with("emergency stop"))
-            && let Some(cause) = lines[..index]
-                .iter()
-                .rposition(|line| fatal_diagnostic_line(line))
-        {
-            index = cause;
-        }
-        let mut focused = lines[index].trim_start_matches('!').trim().to_string();
-        let mut previous_width = lines[index].chars().count();
-        for continuation in lines.iter().skip(index + 1) {
-            let width = continuation.chars().count();
-            let continuation = continuation.trim();
-            if continuation.is_empty()
-                || continuation.starts_with("See the ")
-                || continuation.starts_with("Type ")
-                || continuation.starts_with("l.")
-                || continuation.starts_with("Here is how much")
-                || continuation.contains("==>")
-            {
-                break;
-            }
-            if previous_width < 79 {
-                focused.push(' ');
-            }
-            focused.push_str(continuation);
-            previous_width = width;
-        }
-        return focused;
-    }
-    for text in [stderr, stdout, log] {
-        if let Some(line) = text.lines().find(|line| !line.trim().is_empty()) {
-            return line.trim().to_string();
-        }
-    }
-    "The engine stopped without a detailed message.".to_string()
-}
-
-fn fatal_diagnostic_line(line: &str) -> bool {
-    !line.contains("==>")
-        && ((line.starts_with('!') && !line.starts_with("!  ==>"))
-            || (line.contains(": Package ") && line.contains(" Error:"))
-            || line.contains(": LaTeX Error:")
-            || (file_line_location(line).is_some()
-                && !line.to_ascii_lowercase().contains(" warning:")
-                && !line.to_ascii_lowercase().contains(" info:")))
-}
-
-fn confined_file(project_root: &Path, file: &Path) -> Option<PathBuf> {
-    let relative = if file.is_absolute() {
-        file.strip_prefix(project_root).ok()?
-    } else {
-        file
-    };
-    if relative
-        .components()
-        .all(|component| matches!(component, std::path::Component::Normal(_)))
-    {
-        Some(relative.to_path_buf())
-    } else {
-        None
+        text
     }
 }
 
-fn relative_or_original(root: &Path, path: &Path) -> PathBuf {
-    path.strip_prefix(root).unwrap_or(path).to_path_buf()
+/// The first error in one line.
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(first) = self.first() else {
+            return formatter.write_str("the build stopped without saying why");
+        };
+        if let Some(place) = first.place() {
+            write!(formatter, "{place}: ")?;
+        }
+        formatter.write_str(&first.message)?;
+        match count(&self.diagnostics, Severity::Error) {
+            0 | 1 => Ok(()),
+            n => write!(formatter, " (and {})", counted(n - 1, "more error")),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::Path;
 
-    use crate::diagnostics::{Diagnostic, from_engine_log};
+    use super::{Diagnostic, Failure, Severity, Style};
 
-    fn diagnose(log: &str, source: &str) -> Diagnostic {
-        let directory = tempfile::tempdir().expect("project");
-        fs::write(directory.path().join("main.tex"), source).expect("source");
-        let log_path = directory.path().join(".texe/build/output/main.log");
-        from_engine_log(
-            directory.path(),
-            Path::new("main.tex"),
-            &log_path,
-            log,
-            "",
-            "",
-        )
+    /// What the native engine says about a command in a macro.
+    const ENGINE_SAYS: &str = r#"{"also_at": [], "code": "undefined-command", "column": 12,
+        "consequences": 0, "end_column": 14, "file": "main.tex", "fixes": [{"column": 17,
+        "end_column": 25, "file": "main.tex", "line": 2, "replacement": "\\mathbb",
+        "title": "use `\\mathbb`"}], "help": "did you mean `\\mathbb`?", "label": "`\\R` uses it",
+        "line": 4, "message": "`\\mathbbb` is not defined", "notes": [], "related": [{"column": 17,
+        "end_column": 25, "file": "main.tex", "label": "in the definition of `\\R`", "line": 2}],
+        "severity": "error", "similar": 0, "tex": "Undefined control sequence"}"#;
+
+    #[test]
+    fn what_native_engine_says_goes_through_unchanged() {
+        let given: serde_json::Value = serde_json::from_str(ENGINE_SAYS).unwrap();
+        let read: Diagnostic = serde_json::from_value(given.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), given);
     }
 
     #[test]
-    fn undefined_command_has_a_source_location_and_local_explanation() {
-        let diagnostic = diagnose(
-            "! Undefined control sequence.\nl.2 \\\\includegrphics{result.pdf}",
-            "first\n\\includegrphics{result.pdf}\n",
-        );
-        assert_eq!(diagnostic.family, "undefined-command");
-        assert_eq!(diagnostic.location.expect("location").line, 2);
-        assert!(diagnostic.explanation.contains("\\includegrphics"));
-    }
-
-    #[test]
-    fn a_missing_package_is_named_and_located_where_it_is_loaded() {
-        // TeX stops reading on the line after the one that asked for the file.
-        let diagnostic = diagnose(
-            "! LaTeX Error: File `nonexistentpkgxyz.sty' not found.\n\n\
-             Type X to quit or <RETURN> to proceed,\n\
-             or enter new name. (Default extension: sty)\n\n\
-             Enter file name: \n\
-             ./main.tex:4: Emergency stop.\n<read *> \n         \n\
-             l.4 \\usepackage\n               {graphicx}^^M\n",
-            "\\documentclass{article}\n\\usepackage{amsmath}\n\
-             \\usepackage{nonexistentpkgxyz}\n\\usepackage{graphicx}\n",
-        );
-        assert_eq!(diagnostic.family, "missing-input");
-        assert_eq!(
-            diagnostic.message,
-            "LaTeX could not find `nonexistentpkgxyz.sty`."
-        );
-        assert!(
-            diagnostic
-                .explanation
-                .starts_with("`nonexistentpkgxyz` is neither in the project"),
-            "{}",
-            diagnostic.explanation
-        );
-        assert!(
-            diagnostic.action.contains("spelling"),
-            "{}",
-            diagnostic.action
-        );
-        let location = diagnostic.location.expect("location");
-        assert_eq!(location.line, 3);
-        assert_eq!(
-            location.source.as_deref(),
-            Some("\\usepackage{nonexistentpkgxyz}")
-        );
-    }
-
-    /// Hard-wrap `text` the way TeX does at `width` bytes.
-    fn wrap(text: &str, width: usize) -> String {
-        text.lines()
-            .flat_map(|line| {
-                line.as_bytes()
-                    .chunks(width)
-                    .map(|chunk| String::from_utf8(chunk.to_vec()).expect("ASCII"))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    #[test]
-    fn a_lualatex_log_wrapped_at_80_bytes_names_the_package_and_the_whole_path() {
-        let directory = tempfile::tempdir().expect("project");
-        let root = directory
-            .path()
-            .join("a-project-directory-whose-path-is-long-enough-to-wrap");
-        fs::create_dir_all(&root).expect("project root");
-        fs::write(
-            root.join("main.tex"),
-            "\\documentclass{article}\n\\usepackage{nonexistentpkgxyz}\n",
-        )
-        .expect("source");
-        let main = root.join("main.tex").display().to_string();
-        let log = wrap(
-            &format!(
-                "{main}:2: LaTeX Error: File `nonexistentpkgxyz.sty' not found.\n\
-                 \n\
-                 Type X to quit or <RETURN> to proceed,\n\
-                 or enter new name. (Default extension: sty)\n\
-                 \n\
-                 Enter file name: \n\
-                 {main}:2: Emergency stop.\n\
-                 <read *> \n\
-                 l.2 \\usepackage{{nonexistentpkgxyz}}\n"
-            ),
-            80,
-        );
-        let diagnostic = from_engine_log(
-            &root,
-            Path::new("main.tex"),
-            &root.join(".texe/build/output/main.log"),
-            &log,
-            "",
-            "",
-        );
-        assert_eq!(
-            diagnostic.message,
-            "LaTeX could not find `nonexistentpkgxyz.sty`."
-        );
-        let location = diagnostic.location.expect("location");
-        assert_eq!(location.file, Path::new("main.tex"));
-        assert_eq!(location.line, 2);
-    }
-
-    #[test]
-    fn an_unconverted_eps_figure_explains_shell_escape() {
-        let diagnostic = diagnose(
-            "! Package pdftex.def Error: File `plot-eps-converted-to.pdf' not found: using draft setting.\n\
-             l.3 \\includegraphics{plot.eps}",
-            "a\nb\n\\includegraphics{plot.eps}\n",
-        );
-        assert_eq!(diagnostic.family, "missing-input");
-        assert_eq!(
-            diagnostic.message,
-            "The EPS figure `plot.eps` could not be converted to PDF."
-        );
-        assert!(diagnostic.explanation.contains("shell escape"));
-        assert!(diagnostic.action.contains("shell_escape = true"));
-        assert_eq!(diagnostic.location.expect("location").line, 3);
-    }
-
-    #[test]
-    fn a_missing_file_no_source_line_names_keeps_the_reported_line() {
-        let diagnostic = diagnose(
-            "! LaTeX Error: File `figures/plot.pdf' not found.\nl.2 \\includegraphics{\\figure}",
-            "first\n\\includegraphics{\\figure}\n",
-        );
-        assert_eq!(
-            diagnostic.message,
-            "LaTeX could not find `figures/plot.pdf`."
-        );
-        assert!(
-            diagnostic
-                .explanation
-                .contains("package, source file, image")
-        );
-        assert_eq!(diagnostic.location.expect("location").line, 2);
-    }
-
-    #[test]
-    fn a_nearby_unrelated_error_is_not_called_an_undefined_command() {
-        let diagnostic = diagnose("! Missing $ inserted.\nl.4 value_1", "a\nb\nc\nvalue_1\n");
-        assert_eq!(diagnostic.family, "math-or-alignment");
-    }
-
-    #[test]
-    fn minted_failure_is_not_overridden_by_an_earlier_missing_file_probe() {
-        let diagnostic = diagnose(
-            r#"
-Package biblatex Info: ... file 'authoryear.dbx' not found.
-
-./chapters/code.tex:18: Package minted Error: Missing definition for highlighti
-ng style "default" (minted executable is unavailable or disabled); attempting t
-o substitute fallback style.
-
-See the minted package documentation for explanation.
-l.18 \end{minted}
-
-./chapters/code.tex:18:  ==> Fatal error occurred, no output PDF file produced!
-"#,
-            "",
-        );
-
-        assert_eq!(diagnostic.family, "external-command-unavailable");
-        assert!(diagnostic.original.contains("minted executable"));
-        assert!(diagnostic.explanation.contains("may be disabled"));
-    }
-
-    #[test]
-    fn wrapped_fatal_summary_does_not_hide_the_source_error() {
-        let diagnostic = diagnose(
-            "/tmp/texe-vscode-hlxmI3/paper with spaces/paper.v2.tex:3: Undefined control seq\nuence.\nl.3 \\undefinedTexeCommand\n\n/tmp/texe-vscode-hlxmI3/paper with spaces/paper.v2.tex:3:  ==> Fatal error occu\nrred, no output PDF file produced!\n",
-            "",
-        );
-        assert_eq!(diagnostic.family, "undefined-command");
-        assert!(diagnostic.original.contains("Undefined control sequence"));
-    }
-
-    #[test]
-    fn wrapping_inside_the_word_error_does_not_select_the_fatal_summary() {
-        let diagnostic = diagnose(
-            "/tmp/texe-vscode-final-hropnsl2/paper with spaces/paper.v2.tex:3: Undefined con\ntrol sequence.\nl.3 \\undefinedTexeCommand\n\n/tmp/texe-vscode-final-hropnsl2/paper with spaces/paper.v2.tex:3:  ==> Fatal er\nror occurred, no output PDF file produced!\n",
-            "",
-        );
-        assert_eq!(diagnostic.family, "undefined-command");
-        assert!(diagnostic.original.contains("Undefined control sequence"));
-    }
-
-    #[test]
-    fn file_line_engine_errors_ignore_the_banner_and_earlier_warning() {
-        let diagnostic = diagnose(
-            r"
-This is pdfTeX, Version 3.141592653.
-./chapters/preface.tex:3: Package example Warning: Probe failed.
-./chapters/results.tex:42: Undefined control sequence.
-l.42 \includegrphics{result.pdf}
-",
-            "",
-        );
-
-        assert_eq!(diagnostic.family, "undefined-command");
-        assert!(diagnostic.original.contains("Undefined control sequence"));
-        let location = diagnostic.location.expect("location");
-        assert_eq!(location.file, Path::new("chapters/results.tex"));
-        assert_eq!(location.line, 42);
-    }
-
-    #[test]
-    fn file_line_errors_support_nested_sources() {
-        let diagnostic = diagnose(
-            "./chapters/results.tex:42: LaTeX Error: Missing } inserted.",
-            "",
-        );
-        let location = diagnostic.location.expect("location");
-        assert_eq!(location.file, Path::new("chapters/results.tex"));
-        assert_eq!(location.line, 42);
-    }
-
-    #[test]
-    fn unknown_errors_preserve_the_original_message() {
-        let diagnostic = diagnose("! An unusual engine failure.\nl.1 text", "text\n");
-        assert_eq!(diagnostic.family, "latex-error");
-        assert!(diagnostic.explanation.contains("unusual engine failure"));
-    }
-
-    #[test]
-    fn missing_package_before_emergency_stop_keeps_the_structured_dependency_family() {
-        for terminal in [
-            "./main.tex:3: Emergency stop.",
-            "/home/citet/vscode-audit/environment-final/remote paper/main.tex:3: Emergency s\ntop.",
-        ] {
-            let diagnostic = diagnose(
-                &format!(
-                    "! LaTeX Error: File `geometry.sty' not found.\n\nType X to quit or <RETURN> to proceed,\nor enter new name. (Default extension: sty)\n\n{terminal}\n<read *>\nl.3 \\begin{{document}}\n"
-                ),
-                "\\documentclass{article}\n\\usepackage{geometry}\n\\begin{document}\n",
-            );
-            assert_eq!(diagnostic.family, "missing-input");
-            assert!(diagnostic.original.contains("geometry.sty"));
-            assert!(!diagnostic.original.contains("Emergency stop"));
-            let json = serde_json::to_value(diagnostic).unwrap();
-            assert_eq!(json["family"], "missing-input");
-        }
-    }
-
-    #[test]
-    fn informational_missing_package_before_emergency_stop_is_not_a_dependency_failure() {
-        let diagnostic = diagnose(
-            "Package biblatex Info: ... file 'authoryear.dbx' not found.\n./main.tex:3: Emergency stop.\nl.3 \\begin{document}\n",
-            "source\n",
-        );
-        assert_eq!(diagnostic.family, "latex-error");
-        assert!(diagnostic.original.contains("Emergency stop"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn diagnostic_source_preview_does_not_follow_log_nominated_source_aliases() {
-        let directory = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        fs::write(outside.path().join("private.tex"), "private sentinel\n").unwrap();
-        std::os::unix::fs::symlink(
-            outside.path().join("private.tex"),
-            directory.path().join("main.tex"),
+    fn a_failure_shows_the_source_and_one_line_for_programs() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join("main.tex"),
+            "\\documentclass{article}\n\\newcommand{\\R}{\\mathbbb{R}}\n\\begin{document}\n\
+             Let $x \\in \\R$ be real.\n",
         )
         .unwrap();
-        let diagnostic = from_engine_log(
-            directory.path(),
+        let error: Diagnostic = serde_json::from_str(ENGINE_SAYS).unwrap();
+        let warning = Diagnostic::new(Severity::Warning, "undefined-reference", "no label `a`");
+        let failure = Failure::new(
+            project.path(),
             Path::new("main.tex"),
-            &directory.path().join(".texe/build/output/main.log"),
-            "! Undefined control sequence.\nl.1 \\badmacro",
-            "",
-            "",
+            vec![error, warning],
+            Some(&project.path().join(".texe/build/output/main.log")),
+            String::new(),
         );
-        assert!(diagnostic.location.as_ref().unwrap().source.is_none());
-        assert!(
-            !serde_json::to_string(&diagnostic)
-                .unwrap()
-                .contains("private sentinel")
+        assert_eq!(
+            failure.to_string(),
+            "main.tex:4:12: `\\mathbbb` is not defined"
         );
-    }
+        assert_eq!(
+            failure.human(Style::PLAIN, false, false),
+            "\
+warning[undefined-reference]: no label `a`
 
-    #[test]
-    fn oversized_source_preview_is_omitted_without_changing_the_source() {
-        let directory = tempfile::tempdir().unwrap();
-        let source = directory.path().join("main.tex");
-        let bytes = crate::build::generated::MAX_METADATA + 1;
-        fs::File::create(&source).unwrap().set_len(bytes).unwrap();
-        let diagnostic = from_engine_log(
-            directory.path(),
-            Path::new("main.tex"),
-            &directory.path().join(".texe/build/output/main.log"),
-            "! Undefined control sequence.\nl.1 \\badmacro",
-            "",
-            "",
+error[undefined-command]: `\\mathbbb` is not defined
+ --> main.tex:4:12
+  |
+2 | \\newcommand{\\R}{\\mathbbb{R}}
+  |                 -------- in the definition of `\\R`
+  |
+4 | Let $x \\in \\R$ be real.
+  |            ^^ `\\R` uses it
+  |
+  = help: did you mean `\\mathbb`?
+
+error: could not build main.tex: 1 error, 1 warning; no PDF was produced
+full log: .texe/build/output/main.log"
         );
-        assert!(diagnostic.location.as_ref().unwrap().source.is_none());
-        assert_eq!(fs::metadata(source).unwrap().len(), bytes);
-    }
-
-    #[test]
-    fn every_catalog_family_has_positive_and_near_miss_coverage() {
-        let cases = [
-            (
-                "undefined-command",
-                "! Undefined control sequence.\nl.1 \\\\mispelled",
-                "! Missing $ inserted.\nl.1 _",
-            ),
-            (
-                "braces-or-environment",
-                "! Missing } inserted.\nl.1 {text",
-                "! Missing $ inserted.\nl.1 _",
-            ),
-            (
-                "math-or-alignment",
-                "! Misplaced alignment tab character &.\nl.1 A & B",
-                "! Missing } inserted.\nl.1 {text",
-            ),
-            (
-                "missing-input",
-                "! LaTeX Error: File `chart.pdf' not found.",
-                "! LaTeX Error: An unusual failure.",
-            ),
-            (
-                "unresolved-reference",
-                "LaTeX Warning: There were undefined references.",
-                "LaTeX Warning: Reference output changed.",
-            ),
-            (
-                "unicode-or-character",
-                "! LaTeX Error: Unicode character α not set up.",
-                "! LaTeX Error: Character count failed.",
-            ),
-            (
-                "package-option-conflict",
-                "! LaTeX Error: Option clash for package geometry.",
-                "! LaTeX Error: Package geometry failed.",
-            ),
-            (
-                "external-command-unavailable",
-                "! Package minted Error: minted executable is unavailable or disabled.",
-                "! Package minted Error: Python executable is ready.",
-            ),
-            (
-                "shell-escape-blocked",
-                "! Package minted Error: You must invoke LaTeX with -shell-escape.",
-                "! Package minted Error: Python executable not found.",
-            ),
-            (
-                "permission",
-                "main.tex:1: Permission denied",
-                "main.tex:1: File is read-only metadata",
-            ),
-            (
-                "disk-space",
-                "write failed: No space left on device",
-                "write failed: invalid data",
-            ),
-        ];
-
-        for (family, positive, near_miss) in cases {
-            assert_eq!(
-                diagnose(positive, "source\n").family,
-                family,
-                "positive case for {family}"
-            );
-            assert_ne!(
-                diagnose(near_miss, "source\n").family,
-                family,
-                "near miss for {family}"
-            );
-        }
     }
 }

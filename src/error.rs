@@ -104,6 +104,16 @@ pub enum TexeError {
         /// from the missing file, is what the user must act on.
         forbidden: bool,
     },
+    /// The document needs files or fonts that the lock does not have, and
+    /// `--frozen` forbids adding them.
+    #[error("{message}")]
+    LockIncomplete {
+        /// The files, and why texe does not add them.
+        message: String,
+        /// The mistakes that the engine has found without these files, if it
+        /// could not go on.
+        paper: Option<Box<diagnostics::Failure>>,
+    },
     /// The document build failed.
     #[error("build error: {0}")]
     Build(String),
@@ -122,9 +132,9 @@ pub enum TexeError {
     /// Saved inputs changed while the compiler was rendering them.
     #[error("The paper changed during its build. The previous PDF has been kept.")]
     SourcesChanged,
-    /// A structured diagnostic already suitable for user-facing rendering.
+    /// The paper has mistakes, with the place and the repair of each.
     #[error("{0}")]
-    Diagnostic(Box<diagnostics::Diagnostic>),
+    Diagnostic(Box<diagnostics::Failure>),
 }
 
 impl TexeError {
@@ -140,6 +150,7 @@ impl TexeError {
             Self::Build(_)
             | Self::Stage { .. }
             | Self::Packages { .. }
+            | Self::LockIncomplete { .. }
             | Self::SourcesChanged
             | Self::Process { .. }
             | Self::Diagnostic(_) => ux::ErrorCategory::Build,
@@ -149,9 +160,21 @@ impl TexeError {
         }
     }
 
+    /// What is wrong with the paper itself.
+    pub(crate) fn failure(&self) -> Option<&diagnostics::Failure> {
+        match self {
+            Self::Diagnostic(failure) => Some(failure),
+            Self::LockIncomplete { paper, .. } => paper.as_deref(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn action(&self) -> Option<&str> {
         match self {
             Self::Packages { action, .. } | Self::Stage { action, .. } => Some(action),
+            Self::LockIncomplete { .. } => {
+                Some("build once without `--frozen` to add them to texe.lock, then commit the lock")
+            }
             Self::Usage(_) => Some("correct the command using `texe --help`, then try again"),
             Self::Manifest(message) if message.contains("could not find texe.toml") => {
                 Some("run `texe` to create a paper, or `texe init` in an existing LaTeX folder")
@@ -179,7 +202,7 @@ impl TexeError {
                 )
             }
             Self::Build(_) => Some(
-                "fix the first source error shown above, then build again; use `--verbose` for the full engine detail",
+                "run `texe build --verbose` for more, or `texe doctor` to check the project and tools",
             ),
             Self::Process { .. } => {
                 Some("run `texe doctor --verbose` to check the tools, then build again")
@@ -188,7 +211,7 @@ impl TexeError {
             Self::ScratchSpace(_) => Some(
                 "free disk space, or run `texe clean` to remove derived files, then build again",
             ),
-            Self::Diagnostic(_) => None,
+            Self::Diagnostic(failure) => failure.action(),
             Self::Io { .. } | Self::Json { .. } | Self::Spawn { .. } => {
                 Some("check the named path and permissions, then try again")
             }

@@ -2,7 +2,7 @@
 //!
 //! `texe watch` resolves its tools again for every edit, so that an update of
 //! one of them takes effect. Hashing a compiler with an embedded format or
-//! asking a tool for its version takes longer than Shipout needs for the edit,
+//! asking a tool for its version takes longer than the native engine needs for the edit,
 //! and gives the same answer until somebody replaces the file.
 
 use std::collections::HashMap;

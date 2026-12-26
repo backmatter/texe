@@ -6,7 +6,7 @@
 //! the PDF is wrong. A normal build prevents this by locking what was
 //! missing; a build that may not change its lock (`--frozen`, `--offline`,
 //! a hosted build of an existing lock) cannot, and reports it with the
-//! warning kinds below instead of leaving it among the layout warnings.
+//! warning codes below instead of leaving it among the layout warnings.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -14,17 +14,20 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::TexeError;
-use crate::build::BuildWarning;
 use crate::build::languages::LanguageRequest;
+use crate::diagnostics::Diagnostic;
 
 /// A selected language has no hyphenation patterns in the build.
 pub(crate) const MISSING_HYPHENATION: &str = "missing-hyphenation-patterns";
 /// A selected font family has no font definition in the build.
 pub(crate) const MISSING_FONT_DEFINITION: &str = "missing-font-definition";
 
-/// Whether a warning kind means the PDF differs from what the document asks.
-pub(crate) fn is_fidelity_kind(kind: &str) -> bool {
-    matches!(kind, MISSING_HYPHENATION | MISSING_FONT_DEFINITION)
+/// Whether a warning means that the PDF differs from what the document asks.
+pub(crate) fn is_wrong_output(warning: &Diagnostic) -> bool {
+    matches!(
+        &*warning.code,
+        MISSING_HYPHENATION | MISSING_FONT_DEFINITION
+    )
 }
 
 const MISSES_SCHEMA: &str = "texe.registry-misses/v1";
@@ -128,7 +131,7 @@ pub(super) fn warnings(
     available: &BTreeSet<String>,
     misses: &RegistryMisses,
     absent_definitions: &BTreeSet<String>,
-) -> Vec<BuildWarning> {
+) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
     let mut unserved_names = BTreeSet::new();
     let mut explained = false;
@@ -150,28 +153,28 @@ pub(super) fn warnings(
     }
     if !unserved_names.is_empty() {
         let names = unserved_names.into_iter().collect::<Vec<_>>().join(", ");
-        warnings.push(BuildWarning {
-            kind: MISSING_HYPHENATION.to_string(),
-            message: format!(
-                "No hyphenation patterns are locked for {names}: text in that language is \
-                 hyphenated with the wrong patterns. Run `texe build` without --frozen or \
-                 --offline to add them to texe.lock."
-            ),
-        });
+        let message = format!(
+            "texe.lock has no hyphenation patterns for {names}, so text in that language is \
+             hyphenated with the wrong ones"
+        );
+        warnings.push(
+            Diagnostic::warning(MISSING_HYPHENATION, message)
+                .help("run `texe build` without `--frozen` or `--offline` to add them"),
+        );
     } else if !explained {
         // Nothing texe looked for is missing, yet the engine says patterns
         // are: a language selected in a way no scan or trace could see.
         let reported = languages_without_patterns(log);
         if !reported.is_empty() {
             let names = reported.into_iter().collect::<Vec<_>>().join(", ");
-            warnings.push(BuildWarning {
-                kind: MISSING_HYPHENATION.to_string(),
-                message: format!(
-                    "The document's language {names} has no hyphenation patterns in this \
-                     build: its text is hyphenated with the wrong patterns. Name the language \
-                     under `[languages] hyphenation` in texe.toml."
-                ),
-            });
+            let message = format!(
+                "there are no hyphenation patterns for the language {names}, so its text is \
+                 hyphenated with the wrong ones"
+            );
+            warnings.push(
+                Diagnostic::warning(MISSING_HYPHENATION, message)
+                    .help("name the language under `[languages] hyphenation` in texe.toml"),
+            );
         }
     }
     let definitions = absent_definitions
@@ -183,15 +186,14 @@ pub(super) fn warnings(
         .map(String::as_str)
         .collect::<Vec<_>>();
     if !definitions.is_empty() {
-        warnings.push(BuildWarning {
-            kind: MISSING_FONT_DEFINITION.to_string(),
-            message: format!(
-                "No font definition is locked for {}: LaTeX substituted another font for \
-                 that family. Run `texe build` without --frozen or --offline to add its \
-                 package to texe.lock.",
-                definitions.join(", ")
-            ),
-        });
+        let message = format!(
+            "texe.lock has no font definition {}, so LaTeX uses another font",
+            definitions.join(", ")
+        );
+        warnings.push(
+            Diagnostic::warning(MISSING_FONT_DEFINITION, message)
+                .help("run `texe build` without `--frozen` or `--offline` to add its package"),
+        );
     }
     warnings
 }
@@ -256,7 +258,7 @@ mat.
             &BTreeSet::new(),
         );
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].kind, MISSING_HYPHENATION);
+        assert_eq!(found[0].code, MISSING_HYPHENATION);
         assert!(found[0].message.contains("ngerman"), "{}", found[0].message);
     }
 
@@ -290,9 +292,15 @@ mat.
             &BTreeSet::new(),
         );
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].kind, MISSING_HYPHENATION);
+        assert_eq!(found[0].code, MISSING_HYPHENATION);
         assert!(found[0].message.contains("German (current orthography)"));
-        assert!(found[0].message.contains("[languages] hyphenation"));
+        assert!(
+            found[0]
+                .help
+                .as_ref()
+                .unwrap()
+                .contains("[languages] hyphenation")
+        );
     }
 
     #[test]
@@ -308,7 +316,7 @@ mat.
             &names(&["OT1ptm.fd", "OMSxyz.fd"]),
         );
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].kind, MISSING_FONT_DEFINITION);
+        assert_eq!(found[0].code, MISSING_FONT_DEFINITION);
         assert!(found[0].message.contains("OT1ptm.fd"));
         assert!(!found[0].message.contains("OMSxyz.fd"));
     }

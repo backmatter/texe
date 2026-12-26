@@ -491,7 +491,7 @@ impl PqtyClient {
             OsString::from("--link"),
             OsString::from(&manifest.packages.link),
         ];
-        // Shipout's edit loop installs on every rebuild; the tree is texe's own.
+        // The native engine's edit loop installs on every rebuild; the tree is texe's own.
         if toolchain.engine == "shipout" && self.install_reuse_matching_tree {
             arguments.push(OsString::from("--reuse-matching-tree"));
         }
@@ -1165,15 +1165,12 @@ fn frozen_trace_failure(error: &TexeError, offline: bool) -> TexeError {
             .join("\n  "),
         error => error.to_string(),
     };
-    TexeError::Packages {
+    TexeError::LockIncomplete {
         message: format!(
             "the document loaded files that texe.lock does not contain, and `--frozen` forbids \
              changing the lock\n  {detail}"
         ),
-        action: "build once without `--frozen` to add them to texe.lock, then commit the lock"
-            .to_string(),
-        network: false,
-        forbidden: true,
+        paper: None,
     }
 }
 
@@ -1259,27 +1256,6 @@ fn package_input_roots(manifest: &ProjectManifest) -> Vec<PathBuf> {
         }
     }
     roots
-}
-
-pub(crate) fn unresolved_runtime_input_summary(unresolved: &[UnresolvedInput]) -> String {
-    let details = unresolved
-        .iter()
-        .take(8)
-        .map(|input| format!("{} ({})", input.requested, input.reason))
-        .collect::<Vec<_>>();
-    if details.is_empty() {
-        return String::new();
-    }
-    let remainder = unresolved.len().saturating_sub(details.len());
-    format!(
-        ": {}{}",
-        details.join(", "),
-        if remainder == 0 {
-            String::new()
-        } else {
-            format!(", and {remainder} more")
-        }
-    )
 }
 
 fn resolve_suite_executable(
@@ -1391,7 +1367,7 @@ mod tests {
         TRACE_REPORT_SCHEMA, TRACE_SCHEMA, UnresolvedInput, append_consumer_requirement_arguments,
         describe_package_failure, files_absent_from_lock, is_exact_lock, locked_registry_packages,
         locked_requirements, name_uncached_requirement, package_input_roots, registry_package_name,
-        uncached_requirement, undeclared_language, unresolved_runtime_input_summary,
+        uncached_requirement, undeclared_language,
     };
     use crate::ux::ErrorCategory;
     use crate::{ProjectManifest, TexeError};
@@ -1407,9 +1383,16 @@ mod tests {
         .filter_map(UnresolvedInput::from_report)
         .collect::<Vec<_>>();
 
+        let named = unresolved
+            .iter()
+            .map(|input| (&*input.requested, &*input.reason))
+            .collect::<Vec<_>>();
         assert_eq!(
-            unresolved_runtime_input_summary(&unresolved),
-            ": Version.tex (no-provider), example.sty (ambiguous-provider)"
+            named,
+            [
+                ("Version.tex", "no-provider"),
+                ("example.sty", "ambiguous-provider")
+            ]
         );
     }
 
@@ -1514,10 +1497,7 @@ mod tests {
         assert_eq!(missing.category(), ErrorCategory::Build);
         assert!(matches!(
             missing,
-            TexeError::Packages {
-                forbidden: true,
-                ..
-            }
+            TexeError::LockIncomplete { paper: None, .. }
         ));
     }
 

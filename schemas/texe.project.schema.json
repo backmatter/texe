@@ -60,6 +60,11 @@
       "properties": {
         "provider": { "type": "string", "default": "managed" },
         "engine": { "type": "string", "minLength": 1 },
+        "engine_mode": {
+          "enum": ["auto", "pdftex", "unicode"],
+          "default": "auto",
+          "description": "How an engine that has both modes reads the document. The other engines do not take it."
+        },
         "channel": {
           "type": "string",
           "default": "stable",

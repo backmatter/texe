@@ -16,7 +16,7 @@ pub(super) fn run_watch(
     accept_downloads: bool,
     view: bool,
 ) -> Result<(), TexeError> {
-    build::shipout::keep_engine_warm();
+    build::native_engine::keep_engine_warm();
     let (signal_sender, signals) = std::sync::mpsc::channel();
     let stop_sender = signal_sender.clone();
     ctrlc::set_handler(move || {
@@ -202,12 +202,7 @@ fn present_watch_attempt(
             if presentation.json {
                 print_json_line(&watch_build_succeeded_event(build_number, &outcome.report))?;
             } else {
-                present_build_report(
-                    &outcome.entry,
-                    &outcome.report,
-                    &outcome.progress,
-                    presentation,
-                )?;
+                present_build_report(&outcome, presentation)?;
             }
             if let Some(viewer) = viewer {
                 viewer.notify_success();

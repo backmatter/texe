@@ -39,7 +39,7 @@ impl ToolchainProvider for SystemToolchainProvider {
             )));
         }
         if request.engine == "shipout" {
-            return resolve_shipout(project_root, request, verification, offline);
+            return resolve_native_engine(project_root, request, verification, offline);
         }
         let mut engine_executable = resolve_executable(project_root, &request.engine)?;
         let mut kpsewhich_executable = resolve_executable(project_root, &request.kpsewhich)?;
@@ -95,9 +95,9 @@ impl ToolchainProvider for SystemToolchainProvider {
     }
 }
 
-/// Shipout carries its own kernel, fonts, and format, so unlike a TeX Live
+/// The native engine carries its own kernel, fonts, and format, so unlike a TeX Live
 /// engine it has no kpathsea tree to discover.
-fn resolve_shipout(
+fn resolve_native_engine(
     project_root: &Path,
     request: &ToolchainConfig,
     verification: VerificationPolicy,
@@ -282,7 +282,7 @@ pub(crate) fn validate_protected_tools(
     manifest: &crate::config::ProjectManifest,
 ) -> Result<(), TexeError> {
     if !crate::build::process::protection_requested() || manifest.toolchain.engine == "shipout" {
-        // Shipout validates its resolved native executable itself and has no
+        // The native engine validates its resolved native executable itself and has no
         // ambient kpathsea executable to probe.
         return Ok(());
     }
