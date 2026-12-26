@@ -780,11 +780,12 @@ fn resident_bytes_in_group(stat: &str, group: u32) -> Result<u64, TexeError> {
         .ok_or_else(|| error("could not read compiler memory usage"))?
         .split_whitespace()
         .collect::<Vec<_>>();
+    // Linux reports -1 for a process that has just been reaped.
     let process_group = fields
         .get(2)
-        .and_then(|field| field.parse::<u32>().ok())
+        .and_then(|field| field.parse::<i32>().ok())
         .ok_or_else(|| error("could not read compiler process group"))?;
-    if process_group != group {
+    if u32::try_from(process_group) != Ok(group) {
         return Ok(0);
     }
     let resident_pages = fields
@@ -1585,6 +1586,8 @@ mod tests {
             8192 * 4096
         );
         assert_eq!(super::resident_bytes_in_group(stat, 43).unwrap(), 0);
+        let reaped = "42 (compiler) X 0 -1 -1 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0";
+        assert_eq!(super::resident_bytes_in_group(reaped, 42).unwrap(), 0);
         assert!(super::resident_bytes_in_group("bad stat", 42).is_err());
     }
 
