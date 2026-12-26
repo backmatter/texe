@@ -10,7 +10,7 @@ use std::io::IsTerminal as _;
 use serde::Serialize;
 
 use crate::TexeError;
-use crate::diagnostics::{ArtifactStatus, Diagnostic, Style};
+use crate::diagnostics::{ArtifactStatus, Diagnostic, Place, Severity, Style};
 
 pub(crate) const ERROR_SCHEMA: &str = "texe.error/v1";
 
@@ -99,6 +99,8 @@ struct ErrorBody {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     diagnostics: Vec<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<FirstError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     log: Option<std::path::PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_artifact: Option<ArtifactStatus>,
@@ -106,6 +108,41 @@ struct ErrorBody {
     retry: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+}
+
+/// The first error for Citet's VS Code extension until 0.1.8, which does not
+/// read `diagnostics`. It can go once a newer extension is the released one.
+#[derive(Debug, Serialize)]
+struct FirstError {
+    schema: &'static str,
+    family: &'static str,
+    location: Place,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action: Option<String>,
+}
+
+impl FirstError {
+    fn of(diagnostics: &[Diagnostic]) -> Option<Self> {
+        let first = diagnostics
+            .iter()
+            .find(|one| one.severity == Severity::Error)?;
+        Some(Self {
+            schema: "texe.diagnostic/v1",
+            // The extension refreshes the packages of a paper that lacks one.
+            family: if first.code.ends_with("-not-found") {
+                "missing-input"
+            } else {
+                "latex"
+            },
+            location: Place {
+                file: first.file.clone()?,
+                line: first.line?,
+            },
+            message: first.message.clone(),
+            action: first.help.clone(),
+        })
+    }
 }
 
 impl ErrorEnvelope {
@@ -126,6 +163,7 @@ impl ErrorEnvelope {
                     _ => error.action().map(str::to_string),
                 },
                 diagnostics: failure.map_or_else(Vec::new, |one| one.diagnostics.clone()),
+                diagnostic: failure.and_then(|one| FirstError::of(&one.diagnostics)),
                 log: failure.and_then(|one| one.log.clone()),
                 previous_artifact: failure.map(|one| one.previous_artifact.clone()),
                 retry: matches!(error, TexeError::SourcesChanged).then_some("source-changed"),

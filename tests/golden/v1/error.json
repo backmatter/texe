@@ -42,6 +42,13 @@
         "tex": "Undefined control sequence."
       }
     ],
+    "diagnostic": {
+      "schema": "texe.diagnostic/v1",
+      "family": "latex",
+      "location": { "file": "main.tex", "line": 4 },
+      "message": "`\\mathbbb` is not defined",
+      "action": "did you mean `\\mathbb`? (`\\mathbb` needs the package `amssymb`)"
+    },
     "log": ".texe/build/output/main.log",
     "previous_artifact": {
       "path": "main.pdf",

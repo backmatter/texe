@@ -270,6 +270,12 @@ fn an_error_of_shipout_reaches_people_and_programs_whole() {
     );
     assert_eq!(first["fixes"][0]["replacement"], "\\emph");
     assert_eq!(error["diagnostics"][1]["severity"], "warning");
+    // What the released extension of Citet reads.
+    assert_eq!(
+        error["diagnostic"]["location"],
+        serde_json::json!({"file": "main.tex", "line": 3})
+    );
+    assert_eq!(error["diagnostic"]["message"], first["message"]);
     assert_eq!(error["previous_artifact"]["retained"], false);
     assert_eq!(paper.read("compiles").len(), 1);
 

@@ -85,6 +85,10 @@ codes. texe adds what only it can know, such as the lock. pdfLaTeX, XeLaTeX and
 LuaLaTeX leave a log, from which texe makes diagnostics with the same codes and
 words. A log says less than the source, so `column` is more often `null` there.
 
+A failed build also has the first error as `error.diagnostic`, in the older shape
+that released versions of Citet's VS Code extension read. It goes away: use
+`diagnostics`.
+
 An editor that did not start the build has no need to read the log. Every build
 leaves its diagnostics beside it, also if it fails: by default in
 `.texe/build/output/main.diagnostics.json` for `main.tex`. `root` in this file is
