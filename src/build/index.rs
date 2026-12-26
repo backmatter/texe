@@ -374,12 +374,11 @@ fn run_makeindex(
         processor_log
     };
     Err(super::processor_errors::failure(
+        project_root,
+        manifest,
         "MakeIndex",
         &detail,
-        control
-            .log
-            .strip_prefix(project_root)
-            .unwrap_or(&control.log),
+        &control.log,
     ))
 }
 

@@ -10,6 +10,7 @@ use std::io::IsTerminal as _;
 use serde::Serialize;
 
 use crate::TexeError;
+use crate::diagnostics::{ArtifactStatus, Diagnostic, Style};
 
 pub(crate) const ERROR_SCHEMA: &str = "texe.error/v1";
 
@@ -94,8 +95,13 @@ struct ErrorBody {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     action: Option<String>,
+    /// What is wrong with the paper, the errors first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    diagnostics: Vec<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    diagnostic: Option<crate::diagnostics::Diagnostic>,
+    log: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_artifact: Option<ArtifactStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +111,10 @@ struct ErrorBody {
 impl ErrorEnvelope {
     pub(crate) fn from_error(error: &TexeError) -> Self {
         let category = error.category();
+        let failure = match error {
+            TexeError::Diagnostic(failure) => Some(failure),
+            _ => None,
+        };
         Self {
             schema: ERROR_SCHEMA,
             error: ErrorBody {
@@ -118,10 +128,9 @@ impl ErrorEnvelope {
                     }
                     _ => error.action().map(str::to_string),
                 },
-                diagnostic: match error {
-                    TexeError::Diagnostic(diagnostic) => Some((**diagnostic).clone()),
-                    _ => None,
-                },
+                diagnostics: failure.map_or_else(Vec::new, |one| one.diagnostics.clone()),
+                log: failure.and_then(|one| one.log.clone()),
+                previous_artifact: failure.map(|one| one.previous_artifact.clone()),
                 retry: matches!(error, TexeError::SourcesChanged).then_some("source-changed"),
                 reason: matches!(error, TexeError::ScratchSpace(_))
                     .then_some("insufficient-scratch-space"),
@@ -161,13 +170,8 @@ pub(crate) fn present_error(error: &TexeError, presentation: Presentation) {
 }
 
 pub(crate) fn human_error(error: &TexeError, verbose: bool) -> String {
-    if let TexeError::Diagnostic(diagnostic) = error {
-        let mut output = format!("{diagnostic}\nnext: {}", diagnostic.action);
-        if verbose && !diagnostic.technical_details().is_empty() {
-            output.push_str("\n\nFull engine details:\n");
-            output.push_str(diagnostic.technical_details());
-        }
-        return output;
+    if let TexeError::Diagnostic(failure) = error {
+        return failure.human(Style::stderr(), verbose, false);
     }
     let mut output = format!("texe: {}", friendly_message(error));
     if let Some(action) = error.action() {
@@ -178,15 +182,10 @@ pub(crate) fn human_error(error: &TexeError, verbose: bool) -> String {
 }
 
 pub(crate) fn human_watch_error(error: &TexeError, verbose: bool) -> String {
-    let TexeError::Diagnostic(diagnostic) = error else {
-        return human_error(error, verbose);
-    };
-    let mut output = format!("{}\nnext: {}", diagnostic.for_watch(), diagnostic.action);
-    if verbose && !diagnostic.technical_details().is_empty() {
-        output.push_str("\n\nFull engine details:\n");
-        output.push_str(diagnostic.technical_details());
+    match error {
+        TexeError::Diagnostic(failure) => failure.human(Style::stderr(), verbose, true),
+        _ => human_error(error, verbose),
     }
-    output
 }
 
 fn friendly_message(error: &TexeError) -> String {
@@ -266,15 +265,18 @@ fn normalize_duration(line: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/schemas.rs"]
+mod schemas;
+
+#[cfg(test)]
 mod tests {
     use crate::TexeError;
-    use crate::ux::{ErrorCategory, human_error, normalize_transcript};
+    use crate::ux::{ErrorCategory, human_error, normalize_transcript, schemas};
     use std::path::Path;
 
     #[test]
     fn source_change_retry_is_a_schema_declared_build_error_only() {
-        let schema: serde_json::Value =
-            serde_json::from_str(include_str!("../schemas/texe.error.schema.json")).unwrap();
+        let schema = include_str!("../schemas/texe.error.schema.json");
         for (error, retry) in [
             (TexeError::SourcesChanged, Some("source-changed")),
             (TexeError::Build("failed compiler".into()), None),
@@ -283,22 +285,21 @@ mod tests {
             assert_eq!(envelope["error"]["category"], "build");
             assert_eq!(envelope["error"]["code"], 6);
             assert_eq!(envelope["error"]["retry"].as_str(), retry);
-            jsonschema::draft202012::validate(&schema, &envelope).unwrap();
+            schemas::check(schema, &envelope).unwrap();
         }
         let mut invalid =
             serde_json::to_value(super::ErrorEnvelope::from_error(&TexeError::SourcesChanged))
                 .unwrap();
         invalid["error"]["retry"] = "retry-anything".into();
-        assert!(jsonschema::draft202012::validate(&schema, &invalid).is_err());
+        assert!(schemas::check(schema, &invalid).is_err());
     }
 
     #[test]
     fn insufficient_scratch_space_has_a_machine_reason_and_no_cli_advice() {
-        let schema: serde_json::Value =
-            serde_json::from_str(include_str!("../schemas/texe.error.schema.json")).unwrap();
+        let schema = include_str!("../schemas/texe.error.schema.json");
         let error = TexeError::ScratchSpace("less than 512 MiB of free disk space remains".into());
         let envelope = serde_json::to_value(super::ErrorEnvelope::from_error(&error)).unwrap();
-        jsonschema::draft202012::validate(&schema, &envelope).unwrap();
+        schemas::check(schema, &envelope).unwrap();
         assert_eq!(envelope["error"]["reason"], "insufficient-scratch-space");
         assert_eq!(envelope["error"]["category"], "system");
         assert_eq!(envelope["error"]["code"], 7);

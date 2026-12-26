@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/backmatter/texe/main/schemas/texe.diagnostic.schema.json",
+  "title": "texe diagnostic v1",
+  "description": "An error, a warning or a note about a paper. Build reports and errors contain it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "severity",
+    "code",
+    "message",
+    "file",
+    "line",
+    "column",
+    "end_column",
+    "label",
+    "related",
+    "notes",
+    "help",
+    "fixes",
+    "also_at",
+    "similar",
+    "consequences",
+    "tex"
+  ],
+  "properties": {
+    "severity": { "enum": ["error", "warning", "note"] },
+    "code": {
+      "type": "string",
+      "description": "What kind of mistake this is, such as undefined-command. A code never gets another meaning."
+    },
+    "message": {
+      "type": "string",
+      "description": "One sentence that can stand alone, with names in backquotes."
+    },
+    "file": {
+      "type": ["string", "null"],
+      "description": "The path from the project's root, with / between its parts."
+    },
+    "line": { "type": ["integer", "null"], "minimum": 1 },
+    "column": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "description": "The first wrong character of the line, from 1."
+    },
+    "end_column": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "description": "Behind the last wrong character."
+    },
+    "label": { "type": ["string", "null"], "description": "A word about the wrong part of the line." },
+    "related": {
+      "type": "array",
+      "description": "Other places that belong to the mistake.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "column", "end_column", "label"],
+        "properties": {
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "column": { "type": "integer", "minimum": 1 },
+          "end_column": { "type": "integer", "minimum": 1 },
+          "label": { "type": "string" }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "help": { "type": ["string", "null"], "description": "What to do." },
+    "fixes": {
+      "type": "array",
+      "description": "Changes that repair the mistake, or different ways to do so. If both columns are the same, the change is an insertion.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "file", "line", "column", "end_column", "replacement"],
+        "properties": {
+          "title": { "type": "string" },
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "column": { "type": "integer", "minimum": 1 },
+          "end_column": { "type": "integer", "minimum": 1 },
+          "replacement": { "type": "string" }
+        }
+      }
+    },
+    "also_at": {
+      "type": "array",
+      "description": "Where else the same mistake is.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line"],
+        "properties": {
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "similar": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many more warnings differ only in names and numbers."
+    },
+    "consequences": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many errors only followed from this one."
+    },
+    "tex": { "type": ["string", "null"], "description": "The words of TeX, for a search." }
+  }
+}

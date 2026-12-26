@@ -46,29 +46,67 @@ With `--presentation`, `presentation` is the path of the slides that Shipout
 has written, in its format `shipout.presentation/v1`. They stay in the build
 directory, and the next build replaces them.
 
-## Build warnings
+## Diagnostics
 
-Each entry of the build report's `warnings` has a `kind` and a `message`. The
-kinds are `unresolved-citation`, `unresolved-reference`, `missing-character`,
-`layout` and `latex`, and two that mean the PDF is not what the document asks
-for:
+What is wrong with a paper has one shape, whichever engine typeset it. The build
+report, the error object and the events of `texe watch` all have a list
+`diagnostics`: the errors, then the warnings, then the notes. The schema is
+[`texe.diagnostic.schema.json`](../schemas/texe.diagnostic.schema.json). Every
+field is always there; those without a value are `null` or empty.
 
-| Kind | Meaning |
+| Field | Content |
+| --- | --- |
+| `severity` | `error`, `warning` (the PDF can be wrong) or `note` (such as a line that does not fit well) |
+| `code` | What kind of mistake this is, such as `undefined-command`. A code never gets another meaning |
+| `message` | One sentence that can stand alone, with names in backquotes |
+| `file`, `line` | The place, with a path from the project's root |
+| `column`, `end_column` | The wrong part of the line, in characters from 1. The end is behind the last one |
+| `label` | A word about that part |
+| `related` | Other places that belong to the mistake, each with `file`, `line`, `column`, `end_column` and `label` |
+| `help` | What to do |
+| `notes` | More facts |
+| `fixes` | Changes that repair the mistake, or different ways to do so |
+| `also_at` | Where else the same mistake is, each with `file` and `line` |
+| `similar` | How many more warnings differ only in names and numbers |
+| `consequences` | How many errors only followed from this one |
+| `tex` | The words of TeX, for a search |
+
+A fix has a `title`, a place, and the `replacement` for the text there. If both
+columns are the same, it is an insertion:
+
+```json
+{"title": "load `amsmath`", "file": "main.tex", "line": 3, "column": 1,
+ "end_column": 1, "replacement": "\\usepackage{amsmath}\n"}
+```
+
+Shipout reports diagnostics of this kind itself, and its documentation lists the
+codes. texe adds what only it can know, such as the lock. pdfLaTeX, XeLaTeX and
+LuaLaTeX leave a log, from which texe makes diagnostics with the same codes and
+words. A log says less than the source, so `column` is more often `null` there.
+
+`warning_count` counts only the warnings, not the notes. Two warnings mean that
+the PDF is not what the document asks for:
+
+| Code | Meaning |
 | --- | --- |
 | `missing-hyphenation-patterns` | A selected language has no hyphenation patterns in the locked environment; its text is hyphenated with the wrong patterns. |
 | `missing-font-definition` | A selected font family has no font definition in the locked environment; LaTeX substituted another font. |
 
-These two come first in `warnings`, are repeated by a cached build
+These two come first in `diagnostics`, are repeated by a cached build
 (`"cached": true`) of the same PDF, and only occur when the build could not
 change its lock (`--frozen`, `--offline`, or a hosted build of an existing
 lock). Treat them as failures of the result: `texe build --strict` does so
 itself and exits with a `texe.error/v1` build error after publishing the PDF.
-A message is one complete warning, not one line of the engine log.
 
 ## Errors
 
 A `texe.error/v1` object carries `category`, the matching exit `code`, a
-`message` and usually an `action`. Two optional fields let a host react without
+`message` and usually an `action`. If the paper is at fault, `diagnostics` has
+all that is wrong with it, `message` is its first error in one line, and `action`
+is the help for that error. `log` is then the path of the engine's own log, and
+`previous_artifact` says whether the PDF of an earlier build is still there.
+
+Two optional fields let a host react without
 reading the message:
 
 | Field | Value | Meaning |

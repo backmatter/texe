@@ -1261,27 +1261,6 @@ fn package_input_roots(manifest: &ProjectManifest) -> Vec<PathBuf> {
     roots
 }
 
-pub(crate) fn unresolved_runtime_input_summary(unresolved: &[UnresolvedInput]) -> String {
-    let details = unresolved
-        .iter()
-        .take(8)
-        .map(|input| format!("{} ({})", input.requested, input.reason))
-        .collect::<Vec<_>>();
-    if details.is_empty() {
-        return String::new();
-    }
-    let remainder = unresolved.len().saturating_sub(details.len());
-    format!(
-        ": {}{}",
-        details.join(", "),
-        if remainder == 0 {
-            String::new()
-        } else {
-            format!(", and {remainder} more")
-        }
-    )
-}
-
 fn resolve_suite_executable(
     project_root: &Path,
     command: &str,
@@ -1391,7 +1370,7 @@ mod tests {
         TRACE_REPORT_SCHEMA, TRACE_SCHEMA, UnresolvedInput, append_consumer_requirement_arguments,
         describe_package_failure, files_absent_from_lock, is_exact_lock, locked_registry_packages,
         locked_requirements, name_uncached_requirement, package_input_roots, registry_package_name,
-        uncached_requirement, undeclared_language, unresolved_runtime_input_summary,
+        uncached_requirement, undeclared_language,
     };
     use crate::ux::ErrorCategory;
     use crate::{ProjectManifest, TexeError};
@@ -1407,9 +1386,16 @@ mod tests {
         .filter_map(UnresolvedInput::from_report)
         .collect::<Vec<_>>();
 
+        let named = unresolved
+            .iter()
+            .map(|input| (&*input.requested, &*input.reason))
+            .collect::<Vec<_>>();
         assert_eq!(
-            unresolved_runtime_input_summary(&unresolved),
-            ": Version.tex (no-provider), example.sty (ambiguous-provider)"
+            named,
+            [
+                ("Version.tex", "no-provider"),
+                ("example.sty", "ambiguous-provider")
+            ]
         );
     }
 

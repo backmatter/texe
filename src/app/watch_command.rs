@@ -202,12 +202,7 @@ fn present_watch_attempt(
             if presentation.json {
                 print_json_line(&watch_build_succeeded_event(build_number, &outcome.report))?;
             } else {
-                present_build_report(
-                    &outcome.entry,
-                    &outcome.report,
-                    &outcome.progress,
-                    presentation,
-                )?;
+                present_build_report(&outcome, presentation)?;
             }
             if let Some(viewer) = viewer {
                 viewer.notify_success();

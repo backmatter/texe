@@ -169,6 +169,10 @@ pub struct ToolchainConfig {
     /// texe.lock.
     #[serde(default)]
     pub shell_escape: bool,
+    /// Which engine Shipout uses: `pdftex`, `unicode` (with the fonts and
+    /// commands of `XeTeX`) or `auto` for the one that the document needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shipout_engine: Option<String>,
     /// Permit project or host overrides for pqty, recorder, bibliography, and
     /// index commands while using the managed provider. These commands sit
     /// outside the managed runtime and disable the no-op build cache.
@@ -395,6 +399,25 @@ engine = "pdflatex"
         assert_eq!(manifest.packages.lock, Path::new(".texe/state/pqty.lock"));
         assert!(manifest.packages.remote);
         assert_eq!(manifest.packages.link, "copy");
+    }
+
+    #[test]
+    fn only_shipout_has_a_choice_of_its_engine() {
+        let check = |engine: &str, choice: &str| {
+            let text = format!(
+                "schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n[toolchain]\n\
+                 provider = \"system\"\nengine = \"{engine}\"\nshipout_engine = \"{choice}\"\n"
+            );
+            let manifest: ProjectManifest = toml::from_str(&text).expect("manifest");
+            manifest.validate().map_err(|error| error.to_string())
+        };
+        for choice in ["auto", "pdftex", "unicode"] {
+            check("shipout", choice).expect("a choice");
+        }
+        let error = check("shipout", "xetex").expect_err("no choice");
+        assert!(error.contains("`auto`, `pdftex` or `unicode`; got `xetex`"));
+        let error = check("pdflatex", "auto").expect_err("another engine");
+        assert!(error.contains("needs `engine = \"shipout\"`"));
     }
 
     #[test]

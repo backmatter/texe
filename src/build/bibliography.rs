@@ -69,6 +69,8 @@ pub(super) struct BibliographyContext<'a> {
     pub(super) output_dir: &'a Path,
     pub(super) recorder_path: &'a Path,
     pub(super) progress: &'a Progress,
+    /// Shipout makes the bibliographies of BibTeX itself.
+    pub(super) only_biber: bool,
 }
 
 pub(super) fn process_pending(
@@ -82,6 +84,9 @@ pub(super) fn process_pending(
     )?;
     let mut ran = false;
     for control in controls {
+        if context.only_biber && control.processor != BibliographyProcessor::Biber {
+            continue;
+        }
         let digest = persistent_control_digest(&control, context)?;
         if state.processed.get(&control.path) == Some(&digest) {
             continue;
@@ -712,11 +717,11 @@ fn run_bibliography_processor(
     }
     let published_log = control.path.with_extension("blg");
     Err(super::processor_errors::failure(
+        project_root,
+        manifest,
         name,
         &detail,
-        published_log
-            .strip_prefix(project_root)
-            .unwrap_or(&published_log),
+        &published_log,
     ))
 }
 
@@ -1387,6 +1392,7 @@ engine = "pdflatex"
             output_dir: &output,
             recorder_path: &recorder,
             progress: &progress,
+            only_biber: false,
         };
         let initial = persistent_control_digest(&control, &context).expect("initial digest");
 

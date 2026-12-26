@@ -296,6 +296,30 @@ pub(super) fn drop_unanswered_probes(
     Ok(true)
 }
 
+/// Shipout has packages of its own, which are a part of the engine. It reports
+/// them like those of the lock, but no provider has to have them: some are made
+/// for Shipout, and TeX Live does not know their names.
+pub(super) fn accept_bundled_files(
+    project_root: &Path,
+    trace_path: &Path,
+    texmf: &Path,
+) -> Result<(), TexeError> {
+    let mut trace = read_trace(trace_path)?;
+    let mut changed = false;
+    for input in &mut trace.inputs {
+        let file = input.resolved.as_ref().filter(|_| input.scope == "package");
+        if file.is_some_and(|file| !texmf.join(file).is_file()) {
+            input.resolved = None;
+            input.scope = "engine".to_string();
+            changed = true;
+        }
+    }
+    if changed {
+        write_trace(project_root, trace_path, &mut trace)?;
+    }
+    Ok(())
+}
+
 struct ClassificationRoot {
     flag: &'static str,
     #[cfg(windows)]
@@ -626,7 +650,7 @@ fn missing_package_inputs(log: &str, texmf: &Path) -> Vec<(String, String)> {
 
 fn logical_log_lines(log: &str) -> Vec<Cow<'_, str>> {
     let physical = log.lines().collect::<Vec<_>>();
-    let Some(width) = crate::diagnostics::log_wrap_width(log) else {
+    let Some(width) = crate::diagnostics::log::log_wrap_width(log) else {
         return physical.into_iter().map(Cow::Borrowed).collect();
     };
     let mut logical = Vec::with_capacity(physical.len());
@@ -1016,10 +1040,10 @@ mod tests {
     #[cfg(unix)]
     use crate::build::trace::canonical_root;
     use crate::build::trace::{
-        InputTrace, Probe, TRACE_SCHEMA, TraceInput, drop_unanswered_probes,
+        InputTrace, Probe, TRACE_SCHEMA, TraceInput, accept_bundled_files, drop_unanswered_probes,
         font_definition_probes, missing_babel_language, missing_font_definitions,
         missing_font_metric, missing_fontspec_file, missing_package_inputs,
-        missing_pdftex_type1_provider, read_trace, runtime_provider_requirements,
+        missing_pdftex_type1_provider, read_trace, runtime_provider_requirements, write_trace,
     };
     #[cfg(windows)]
     use crate::build::trace::{equivalent_root_alias, recorder_spelling_matches};
@@ -1059,6 +1083,42 @@ No file ../escape.fd.
             missing_package_inputs(SUBSTITUTED_FAMILIES, Path::new("/missing-texmf")),
             []
         );
+    }
+
+    #[test]
+    fn only_files_outside_the_locked_tree_belong_to_shipout() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let (texmf, trace) = (root.join(".texe/texmf"), root.join(".texe/trace.json"));
+        fs::create_dir_all(texmf.join("tex")).unwrap();
+        fs::write(texmf.join("tex/locked.sty"), "").unwrap();
+        let input = |name: &str, resolved: bool| TraceInput {
+            requested: name.to_string(),
+            resolved: resolved.then(|| format!("tex/{name}")),
+            scope: "package".to_string(),
+            kind: None,
+        };
+        let inputs = [
+            ("locked.sty", true),
+            ("bundled.sty", true),
+            ("absent.sty", false),
+        ];
+        let mut written = InputTrace {
+            schema: TRACE_SCHEMA.to_string(),
+            producer: None,
+            environment_fingerprint: None,
+            inputs: inputs.map(|(name, found)| input(name, found)).to_vec(),
+        };
+        write_trace(root, &trace, &mut written).unwrap();
+        accept_bundled_files(root, &trace, &texmf).unwrap();
+        let inputs = read_trace(&trace).unwrap().inputs;
+        let scope = |name: &str| {
+            let found = inputs.iter().find(|one| one.requested == name);
+            found.map(|one| (one.scope.as_str(), one.resolved.is_some()))
+        };
+        assert_eq!(scope("locked.sty"), Some(("package", true)));
+        assert_eq!(scope("bundled.sty"), Some(("engine", false)));
+        assert_eq!(scope("absent.sty"), Some(("package", false)));
     }
 
     #[test]

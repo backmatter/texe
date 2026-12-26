@@ -60,6 +60,11 @@
       "properties": {
         "provider": { "type": "string", "default": "managed" },
         "engine": { "type": "string", "minLength": 1 },
+        "shipout_engine": {
+          "enum": ["auto", "pdftex", "unicode"],
+          "default": "auto",
+          "description": "How Shipout reads the document. Only for the engine shipout."
+        },
         "channel": {
           "type": "string",
           "default": "stable",

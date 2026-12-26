@@ -1,0 +1,51 @@
+{
+  "schema": "texe.error/v1",
+  "error": {
+    "category": "build",
+    "code": 6,
+    "message": "main.tex:4:12: `\\mathbbb` is not defined",
+    "action": "did you mean `\\mathbb`? (`\\mathbb` needs the package `amssymb`)",
+    "diagnostics": [
+      {
+        "severity": "error",
+        "code": "undefined-command",
+        "message": "`\\mathbbb` is not defined",
+        "file": "main.tex",
+        "line": 4,
+        "column": 12,
+        "end_column": 14,
+        "label": "`\\R` uses it",
+        "related": [
+          {
+            "file": "main.tex",
+            "line": 2,
+            "column": 17,
+            "end_column": 25,
+            "label": "in the definition of `\\R`"
+          }
+        ],
+        "notes": [],
+        "help": "did you mean `\\mathbb`? (`\\mathbb` needs the package `amssymb`)",
+        "fixes": [
+          {
+            "title": "use `\\mathbb`",
+            "file": "main.tex",
+            "line": 2,
+            "column": 17,
+            "end_column": 25,
+            "replacement": "\\mathbb"
+          }
+        ],
+        "also_at": [],
+        "similar": 0,
+        "consequences": 0,
+        "tex": "Undefined control sequence."
+      }
+    ],
+    "log": ".texe/build/output/main.log",
+    "previous_artifact": {
+      "path": "main.pdf",
+      "retained": true
+    }
+  }
+}

@@ -467,84 +467,6 @@ fn an_inherited_timestamp_renders_a_build_without_repinning_the_project() {
 }
 
 #[test]
-fn an_engine_failure_reports_the_diagnostic_not_the_memory_statistics() {
-    let log = "\
-(/texmf/tex/latex/base/article.cls)
-! Undefined control sequence.
-l.3 \\undefinedmacro
-
-The control sequence at the end of the top line
-was never \\def'ed.
-
-Here is how much of TeX's memory you used:
- 419 strings out of 469515
- 433756 words of memory out of 5000000
- 35i,0n,38p,257b,37s stack positions out of 10000i
-!  ==> Fatal error occurred, no output PDF file produced!
-";
-    let excerpt = engine_log_excerpt(log);
-
-    assert!(excerpt.starts_with("! Undefined control sequence."));
-    assert!(excerpt.contains("l.3 \\undefinedmacro"));
-    assert!(
-        excerpt.contains("Fatal error occurred"),
-        "the verdict survives the statistics block"
-    );
-    assert!(!excerpt.contains("strings out of"));
-    assert!(!excerpt.contains("stack positions"));
-    assert!(!excerpt.contains("article.cls"), "noise above the error");
-}
-
-#[test]
-fn an_engine_failure_keeps_pdf_driver_stderr() {
-    let detail = engine_failure_detail(
-        "! LaTeX Warning: rerun.\n",
-        "duplicate transcript",
-        "xdvipdfmx:fatal: Unrecognized paper format: a4\n",
-    );
-    assert!(detail.contains("LaTeX Warning"));
-    assert!(detail.contains("xdvipdfmx:fatal"));
-    assert!(!detail.contains("duplicate transcript"));
-}
-
-#[test]
-fn a_log_without_a_diagnostic_falls_back_to_its_tail() {
-    let log = (1..=60)
-        .map(|line| format!("line {line}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let excerpt = engine_log_excerpt(&log);
-    assert_eq!(excerpt.lines().count(), LOG_EXCERPT_LINES);
-    assert!(excerpt.ends_with("line 60"));
-    assert!(!excerpt.contains("line 30\n"));
-}
-
-#[test]
-fn warnings_are_deduplicated_and_prioritized_for_scientists() {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let log = directory.path().join("main.log");
-    fs::write(
-        &log,
-        "\
-Overfull \\hbox (2.0pt too wide)
-LaTeX Warning: Label(s) may have changed.
-LaTeX Warning: Citation `paper' on page 1 undefined.
-LaTeX Warning: Reference `result' on page 1 undefined.
-Missing character: There is no α in font cmr10!
-LaTeX Warning: Citation `paper' on page 1 undefined.
-",
-    )
-    .expect("log");
-    let warnings = collect_warnings(&log);
-    assert_eq!(warnings.len(), 5);
-    assert_eq!(warnings[0].kind, "unresolved-citation");
-    assert_eq!(warnings[1].kind, "unresolved-reference");
-    assert_eq!(warnings[2].kind, "missing-character");
-    assert_eq!(warnings[3].kind, "latex");
-    assert_eq!(warnings[4].kind, "layout");
-}
-
-#[test]
 fn publishes_only_the_final_artifact_at_the_project_root() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let internal = directory.path().join(".texe/build/output/main.pdf");
@@ -616,18 +538,16 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::build::AuxiliaryPassBudget;
 use crate::build::artifact::{BuildTimestamp, build_timestamp, publish_artifact};
 use crate::build::engine::{
     engine_interaction_arguments, write_generated_inputs, write_system_fontconfig,
 };
 use crate::build::environment::{EngineEnvironmentContext, engine_environment};
-use crate::build::errors::{LOG_EXCERPT_LINES, engine_failure_detail, engine_log_excerpt};
 use crate::build::filesystem::{
     auxiliary_settled, auxiliary_snapshot, mirror_project_directories, package_search_path_value,
 };
 use crate::build::format::ManagedFormat;
-use crate::build::warnings::collect_warnings;
-use crate::build::{AuxiliaryPassBudget, missing_artifact_error};
 use crate::config::GeneratedInput;
 use crate::toolchain::ResolvedToolchain;
 
@@ -998,38 +918,5 @@ fn changed_and_reverted_render_inputs_keep_the_previous_pdf_and_retry_publicatio
     assert_eq!(
         fs::read(root.join("texe.lock")).unwrap(),
         b"researcher-owned lock"
-    );
-}
-
-#[test]
-fn an_empty_document_is_reported_as_having_no_content() {
-    let output = tempfile::tempdir().unwrap();
-    let log = output.path().join("main.log");
-    fs::write(
-        &log,
-        "LaTeX2e <2025-11-01>\n No pages of output.\nTranscript written on main.log.\n",
-    )
-    .unwrap();
-
-    let error = missing_artifact_error("pdflatex", output.path(), &log);
-
-    let message = error.to_string();
-    assert!(message.contains("The document has no content"), "{message}");
-    assert!(!message.contains("succeeded"), "{message}");
-    assert!(error.action().unwrap().contains("\\begin{document}"));
-    assert_eq!(error.category(), crate::ux::ErrorCategory::Build);
-}
-
-#[test]
-fn a_missing_artifact_without_an_empty_page_log_keeps_the_engine_detail() {
-    let output = tempfile::tempdir().unwrap();
-    let log = output.path().join("main.log");
-    fs::write(&log, "Output written on main.pdf (1 page).\n").unwrap();
-
-    let message = missing_artifact_error("pdflatex", output.path(), &log).to_string();
-
-    assert!(
-        message.contains("pdflatex succeeded but produced no PDF or DVI"),
-        "{message}"
     );
 }

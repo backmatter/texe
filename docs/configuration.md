@@ -69,9 +69,23 @@ engine = "shipout"
 
 Shipout carries its own LaTeX kernel and base fonts, so it needs no TeX
 installation. It runs the passes, BibTeX, and index stages a document needs
-itself. Packages still come from `texe.lock`. `texe watch` keeps one Shipout
-process running, so an edit resumes from the engine state just before the
-change instead of starting over.
+itself. Packages still come from `texe.lock`, except the files that Shipout
+brings along. If a bibliography needs Biber, texe runs its own pinned Biber
+between two runs of Shipout. `texe watch` keeps one Shipout process running, so
+an edit resumes from the engine state just before the change instead of starting
+over. Papers with Biber start over at each change.
+
+Shipout chooses between pdfTeX and a Unicode engine by looking at the document.
+Choose yourself if it is wrong:
+
+```toml
+[toolchain]
+provider = "system"
+engine = "shipout"
+shipout_engine = "unicode" # or "pdftex"; the default is "auto"
+```
+
+`shell_escape = true` in the same table also applies to Shipout.
 
 `texe build --presentation` also has Shipout write the pages as slides for a
 presenter, with the notes, motion and media of the document. The [build

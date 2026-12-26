@@ -122,9 +122,9 @@ pub enum TexeError {
     /// Saved inputs changed while the compiler was rendering them.
     #[error("The paper changed during its build. The previous PDF has been kept.")]
     SourcesChanged,
-    /// A structured diagnostic already suitable for user-facing rendering.
+    /// The paper has mistakes, with the place and the repair of each.
     #[error("{0}")]
-    Diagnostic(Box<diagnostics::Diagnostic>),
+    Diagnostic(Box<diagnostics::Failure>),
 }
 
 impl TexeError {
@@ -179,7 +179,7 @@ impl TexeError {
                 )
             }
             Self::Build(_) => Some(
-                "fix the first source error shown above, then build again; use `--verbose` for the full engine detail",
+                "run `texe build --verbose` for more, or `texe doctor` to check the project and tools",
             ),
             Self::Process { .. } => {
                 Some("run `texe doctor --verbose` to check the tools, then build again")
@@ -188,7 +188,7 @@ impl TexeError {
             Self::ScratchSpace(_) => Some(
                 "free disk space, or run `texe clean` to remove derived files, then build again",
             ),
-            Self::Diagnostic(_) => None,
+            Self::Diagnostic(failure) => failure.action(),
             Self::Io { .. } | Self::Json { .. } | Self::Spawn { .. } => {
                 Some("check the named path and permissions, then try again")
             }
