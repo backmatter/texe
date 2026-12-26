@@ -123,7 +123,7 @@ else:
 const BIBER: &str = r#"#!/bin/sh
 echo run >> "$BIBER_RUNS"
 for last in "$@"; do :; done
-echo '\entry{knuth}' > "${last%.bcf}.bbl"
+printf '%s\n' '\entry{knuth}' > "${last%.bcf}.bbl"
 "#;
 
 struct Paper {
