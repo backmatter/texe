@@ -1108,7 +1108,7 @@ impl<'a> BuildContext<'a> {
     /// usual cause.
     fn missing_artifact(&self, run: &EngineRun) -> TexeError {
         let log = fs::read(&run.log_path).unwrap_or_default();
-        let empty = String::from_utf8_lossy(&log).contains("No pages of output.");
+        let empty = crate::diagnostics::log::says_no_pages(&String::from_utf8_lossy(&log));
         if empty || has_no_pages(&run.diagnostics) {
             return self.no_pages(&run.log_path, &run.diagnostics);
         }

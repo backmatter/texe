@@ -125,5 +125,7 @@ Releases are cut by hand and stay on 0.1.x while texe has no users:
 2. After it is merged, tag the merge commit `vX.Y.Z` and push the tag.
 3. The release workflow builds and tests the suite, publishes the crate, and
    creates the GitHub release from the changelog entry.
+   Publishing is the same in every project and lives in
+   [backmatter/.github](https://github.com/backmatter/.github#releasing).
 
 Contributions are licensed under the [MIT License](LICENSE).

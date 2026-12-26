@@ -13,6 +13,12 @@ use super::{Diagnostic, Paper, Place, Span};
 pub(crate) use errors::{errors, missing_bibliography, missing_style, no_pages, unresolved};
 pub(crate) use warnings::warnings;
 
+/// Whether TeX says that it has made no page: `No pages of output.`, or
+/// `warning  (pdf backend): no pages of output.` in `LuaTeX`.
+pub(crate) fn says_no_pages(log: &str) -> bool {
+    log.contains("No pages of output.") || log.contains("(pdf backend): no pages of output")
+}
+
 /// The width at which TeX wrapped `log`, if it did: 79 bytes for pdfTeX and
 /// `XeTeX`, 80 for `LuaTeX`. texe sets `max_print_line` so its own engine runs
 /// write whole lines; a log with a longer line was not wrapped.
