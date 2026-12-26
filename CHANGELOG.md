@@ -6,6 +6,11 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.13](https://github.com/backmatter/texe/compare/v0.1.12...v0.1.13) - 2026-12-26
+
+### Fixed
+- Keep builds alive when another program on the computer exits while the memory of a build is measured
+
 ## [0.1.12](https://github.com/backmatter/texe/compare/v0.1.11...v0.1.12) - 2026-12-26
 
 ### Fixed
