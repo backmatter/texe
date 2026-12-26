@@ -113,6 +113,7 @@ reading the message:
 | --- | --- | --- |
 | `retry` | `source-changed` | The sources changed during the build; build the latest saved paper again. |
 | `reason` | `insufficient-scratch-space` | The build's private output ran out of disk space, files or handles (category `system`). The document is not at fault; free scratch space and build again. |
+| `reason` | `lock-incomplete` | The document loads files that `texe.lock` does not have, and `--frozen` forbids adding them. A build without `--frozen` can repair this. `diagnostics` has what the engine found without the files. |
 
 ## Viewer status
 

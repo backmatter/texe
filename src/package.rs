@@ -1165,15 +1165,12 @@ fn frozen_trace_failure(error: &TexeError, offline: bool) -> TexeError {
             .join("\n  "),
         error => error.to_string(),
     };
-    TexeError::Packages {
+    TexeError::LockIncomplete {
         message: format!(
             "the document loaded files that texe.lock does not contain, and `--frozen` forbids \
              changing the lock\n  {detail}"
         ),
-        action: "build once without `--frozen` to add them to texe.lock, then commit the lock"
-            .to_string(),
-        network: false,
-        forbidden: true,
+        paper: None,
     }
 }
 
@@ -1500,10 +1497,7 @@ mod tests {
         assert_eq!(missing.category(), ErrorCategory::Build);
         assert!(matches!(
             missing,
-            TexeError::Packages {
-                forbidden: true,
-                ..
-            }
+            TexeError::LockIncomplete { paper: None, .. }
         ));
     }
 

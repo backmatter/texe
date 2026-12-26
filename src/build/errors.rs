@@ -102,6 +102,17 @@ impl BuildContext<'_> {
         error: TexeError,
         run: &EngineRun,
     ) -> TexeError {
+        if let TexeError::LockIncomplete { message, .. } = error {
+            let failure = (!run.status.success()).then(|| self.engine_failure(run));
+            let paper = match failure {
+                Some(TexeError::Diagnostic(mut failure)) => {
+                    failure.lack_of_the_lock();
+                    Some(failure)
+                }
+                _ => None,
+            };
+            return TexeError::LockIncomplete { message, paper };
+        }
         // A download that failed or was forbidden is the cause; the engine error
         // that follows from the missing package is only its consequence.
         if run.status.success()

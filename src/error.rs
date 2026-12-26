@@ -104,6 +104,16 @@ pub enum TexeError {
         /// from the missing file, is what the user must act on.
         forbidden: bool,
     },
+    /// The document loaded files that the lock does not have, and `--frozen`
+    /// forbids adding them.
+    #[error("{message}")]
+    LockIncomplete {
+        /// The files, and why texe does not add them.
+        message: String,
+        /// The mistakes that the engine has found without these files, if it
+        /// could not go on.
+        paper: Option<Box<diagnostics::Failure>>,
+    },
     /// The document build failed.
     #[error("build error: {0}")]
     Build(String),
@@ -140,6 +150,7 @@ impl TexeError {
             Self::Build(_)
             | Self::Stage { .. }
             | Self::Packages { .. }
+            | Self::LockIncomplete { .. }
             | Self::SourcesChanged
             | Self::Process { .. }
             | Self::Diagnostic(_) => ux::ErrorCategory::Build,
@@ -149,9 +160,21 @@ impl TexeError {
         }
     }
 
+    /// What is wrong with the paper itself.
+    pub(crate) fn failure(&self) -> Option<&diagnostics::Failure> {
+        match self {
+            Self::Diagnostic(failure) => Some(failure),
+            Self::LockIncomplete { paper, .. } => paper.as_deref(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn action(&self) -> Option<&str> {
         match self {
             Self::Packages { action, .. } | Self::Stage { action, .. } => Some(action),
+            Self::LockIncomplete { .. } => {
+                Some("build once without `--frozen` to add them to texe.lock, then commit the lock")
+            }
             Self::Usage(_) => Some("correct the command using `texe --help`, then try again"),
             Self::Manifest(message) if message.contains("could not find texe.toml") => {
                 Some("run `texe` to create a paper, or `texe init` in an existing LaTeX folder")

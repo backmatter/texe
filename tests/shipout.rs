@@ -30,6 +30,9 @@ elif "lock" in arguments:
     after("--output").write_text('{"schema":"pqty.lock/v1","stage":"exact"}')
 elif "env" in arguments:
     print(json.dumps({"schema": "pqty.env/v1", "fingerprint": "sha256:" + "a" * 64}))
+elif "check-trace" in arguments:
+    if "absent.sty" in after("--trace").read_text():
+        sys.exit("pqty: lock is missing absent.sty")
 elif "converge" in arguments:
     inputs = json.loads(after("--trace").read_text())["inputs"]
     wanted = [
@@ -78,6 +81,10 @@ def compile(arguments, how):
                 severity="error", code="undefined-command", message="`\\mistake` is not defined",
                 label="not defined", help="did you mean `\\emph`?",
                 fixes=[{"title": "use `\\emph`", **place, "replacement": "\\emph"}], **place))
+            if "absent" in line:
+                found.append(diagnostic(
+                    severity="error", code="package-not-found", message="there is no package `absent`",
+                    help="nobody has it"))
     failed = bool(found)
     found.append(diagnostic(
         severity="warning", code="undefined-reference", message="there is no label `a`",
@@ -89,10 +96,11 @@ def compile(arguments, how):
         log += "(main.bcf)\n"
     (work / "main.log").write_text(log)
     if "--trace" in arguments:
-        after("--trace").write_text(json.dumps({"schema": "pqty.trace/v1", "inputs": [
-            {"requested": "bundled.sty", "resolved": "tex/latex/bundled/bundled.sty",
-             "scope": "package"},
-        ]}))
+        inputs = [{"requested": "bundled.sty", "resolved": "tex/latex/bundled/bundled.sty",
+                   "scope": "package"}]
+        if "absent" in "".join(lines):
+            inputs.append({"requested": "absent.sty", "scope": "package"})
+        after("--trace").write_text(json.dumps({"schema": "pqty.trace/v1", "inputs": inputs}))
     if not failed:
         write_pdf(output)
     return {"schema": "shipout.result/v1", "status": "failure" if failed else "success",
@@ -186,10 +194,12 @@ impl Paper {
 
     /// Build, check the answer against its schema, and return it.
     fn build(&self, schema: &str) -> Value {
-        let output = self
-            .texe(&["build", "--offline", "--json"])
-            .output()
-            .unwrap();
+        self.build_with(&[], schema)
+    }
+
+    fn build_with(&self, options: &[&str], schema: &str) -> Value {
+        let mut command = self.texe(&["build", "--offline", "--json"]);
+        let output = command.args(options).output().unwrap();
         let answer = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
             panic!("no JSON: {}", String::from_utf8_lossy(&output.stderr));
         });
@@ -253,6 +263,20 @@ error[undefined-command]: `\\mistake` is not defined
   = help: did you mean `\\emph`?
 ";
     assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
+fn a_frozen_build_says_that_the_lock_lacks_files_and_what_the_engine_found() {
+    let paper = Paper::new("Text", "");
+    paper.build(REPORT);
+    paper.write("A \\mistake of an absent package");
+    let error = &paper.build_with(&["--frozen"], ERROR)["error"];
+    assert_eq!(error["reason"], "lock-incomplete");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("texe.lock does not contain"), "{message}");
+    assert_eq!(error["diagnostics"][0]["code"], "undefined-command");
+    let help = error["diagnostics"][1]["help"].as_str().unwrap();
+    assert!(help.starts_with("no package in texe.lock has it"), "{help}");
 }
 
 #[test]

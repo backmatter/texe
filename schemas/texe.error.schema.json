@@ -32,7 +32,7 @@
           }
         },
         "retry": { "enum": ["source-changed"] },
-        "reason": { "enum": ["insufficient-scratch-space"] }
+        "reason": { "enum": ["insufficient-scratch-space", "lock-incomplete"] }
       }
     }
   }

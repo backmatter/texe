@@ -111,10 +111,7 @@ struct ErrorBody {
 impl ErrorEnvelope {
     pub(crate) fn from_error(error: &TexeError) -> Self {
         let category = error.category();
-        let failure = match error {
-            TexeError::Diagnostic(failure) => Some(failure),
-            _ => None,
-        };
+        let failure = error.failure();
         Self {
             schema: ERROR_SCHEMA,
             error: ErrorBody {
@@ -132,8 +129,11 @@ impl ErrorEnvelope {
                 log: failure.and_then(|one| one.log.clone()),
                 previous_artifact: failure.map(|one| one.previous_artifact.clone()),
                 retry: matches!(error, TexeError::SourcesChanged).then_some("source-changed"),
-                reason: matches!(error, TexeError::ScratchSpace(_))
-                    .then_some("insufficient-scratch-space"),
+                reason: match error {
+                    TexeError::ScratchSpace(_) => Some("insufficient-scratch-space"),
+                    TexeError::LockIncomplete { .. } => Some("lock-incomplete"),
+                    _ => None,
+                },
             },
         }
     }

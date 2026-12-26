@@ -309,6 +309,18 @@ impl Failure {
             .or(self.diagnostics.first())
     }
 
+    /// The missing files can be in packages that only the lock does not have.
+    pub(crate) fn lack_of_the_lock(&mut self) {
+        let missing = self.diagnostics.iter_mut();
+        for one in missing.filter(|one| one.is_missing_file() && one.fixes.is_empty()) {
+            one.help = Some(
+                "no package in texe.lock has it: check the spelling, or add the file to the \
+                 project if it is your own"
+                    .to_string(),
+            );
+        }
+    }
+
     /// What to do about the first error.
     pub(crate) fn action(&self) -> Option<&str> {
         self.first()?.help.as_deref()
