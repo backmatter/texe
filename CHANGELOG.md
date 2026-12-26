@@ -6,6 +6,17 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.14](https://github.com/backmatter/texe/compare/v0.1.13...v0.1.14) - 2026-12-26
+
+### Added
+- Say for each error and warning what is wrong, show the exact place in the source, and say what to do ([#70](https://github.com/backmatter/texe/pull/70))
+- Leave `<name>.diagnostics.json` beside the log of every build, also of a failed one, for editors and other programs
+- Warn about a missing file of `\include`
+
+### Changed
+- `--json` has a list `diagnostics` instead of `warnings`, also in the error of a failed build. `error.diagnostic` stays for now and goes away later
+- A frozen build that needs files outside its lock fails with the reason `lock-incomplete`
+
 ## [0.1.13](https://github.com/backmatter/texe/compare/v0.1.12...v0.1.13) - 2026-12-26
 
 ### Fixed
