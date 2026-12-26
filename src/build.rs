@@ -4,9 +4,9 @@ mod format;
 pub(crate) mod generated;
 mod index;
 mod languages;
+pub(crate) mod native_engine;
 pub(crate) mod process;
 pub(crate) mod shared_tree;
-pub(crate) mod shipout;
 mod synctex;
 mod trace;
 
@@ -16,10 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::TexeError;
 use crate::config::ProjectManifest;
+use crate::diagnostics::{Diagnostic, Severity};
 use crate::guard::BuildGuard;
 use crate::lockfile::{project_lock_bytes, restore_package_lock};
 use crate::package::{
@@ -77,7 +78,7 @@ pub struct BuildOptions {
     /// Fail when the PDF cannot be what the document asks for (missing
     /// hyphenation patterns or font definitions) instead of warning.
     pub strict: bool,
-    /// Also write the pages as slides, which only Shipout can do.
+    /// Also write the pages as slides, which only the native engine can do.
     pub presentation: bool,
 }
 
@@ -99,13 +100,8 @@ pub struct BuildReport {
     pub cached: bool,
     pub duration_millis: u64,
     pub warning_count: usize,
-    pub warnings: Vec<BuildWarning>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BuildWarning {
-    pub kind: String,
-    pub message: String,
+    /// The warnings, and then the remarks, which do not count.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 struct BuildContext<'a> {
@@ -163,22 +159,8 @@ struct EngineRun {
     stderr: Vec<u8>,
     log_path: PathBuf,
     fls_path: PathBuf,
-}
-
-/// Why a successful engine run left no PDF or DVI. An empty document is the
-/// usual cause, and the engine says so in its log.
-fn missing_artifact_error(engine: &str, output_dir: &Path, log_path: &Path) -> TexeError {
-    let log = fs::read(log_path).unwrap_or_default();
-    if String::from_utf8_lossy(&log).contains("No pages of output.") {
-        return TexeError::Stage {
-            message: "The document has no content: nothing between \\begin{document} and \\end{document} produced a page".into(),
-            action: "add text between \\begin{document} and \\end{document}, then build again".into(),
-        };
-    }
-    TexeError::Build(format!(
-        "{engine} succeeded but produced no PDF or DVI in {}",
-        output_dir.display()
-    ))
+    /// What the native engine says about the paper. The other engines only have a log.
+    diagnostics: Vec<Diagnostic>,
 }
 
 /// Resolve only derived paths in memory, then reject source aliases before the
@@ -330,6 +312,30 @@ pub fn build_project(
     // Held for the whole build, including the fast path: the check reads the
     // published outputs another build could be replacing.
     let _guard = BuildGuard::acquire(&context.build_root)?;
+    let built = run_build(
+        &mut context,
+        options,
+        portable.as_ref(),
+        frozen_packages,
+        original_project_lock.as_deref(),
+        started,
+    );
+    context.save_diagnostics(&built);
+    built
+}
+
+/// The build itself, with the lock held.
+#[allow(clippy::too_many_lines)]
+fn run_build(
+    context: &mut BuildContext<'_>,
+    options: BuildOptions,
+    portable: Option<&serde_json::Value>,
+    frozen_packages: bool,
+    original_project_lock: Option<&[u8]>,
+    started: Instant,
+) -> Result<BuildReport, TexeError> {
+    let (project_root, manifest) = (context.project_root, context.manifest);
+    let toolchain = context.toolchain;
     announce_configuration_warnings(manifest, &context.progress);
     let unmanaged_commands = manifest.uses_unmanaged_commands();
     let cacheable = manifest.toolchain.provider == "managed"
@@ -341,37 +347,32 @@ pub fn build_project(
         && let Some(mut report) = context.current_build()
         // A PDF with a substituted language or font is only up to date for
         // a build that cannot repair it; any other build locks what it lacks.
-        && (report.warnings.is_empty() || frozen_packages || options.offline)
+        && (report.diagnostics.is_empty() || frozen_packages || options.offline)
     {
-        if let Some(environment) = &portable {
+        if let Some(environment) = portable {
             report.environment_fingerprint = environment["id"].as_str().unwrap().into();
         }
         return Ok(report);
     }
     if toolchain.engine == "shipout"
-        && let Some((prepared, passes)) = context.warm_edit()?
-        && let Some(artifact) = find_artifact(&context.output_dir, &manifest.project.entry)
+        && let Some((prepared, artifact, result)) = context.warm_edit()?
     {
         let published = publish_artifact(project_root, &artifact, prepared.project_lock())?;
-        let warnings = collect_warnings(
-            &context
-                .output_dir
-                .join(format!("{}.log", job_stem(&manifest.project.entry)?)),
-        );
+        let environment_fingerprint = prepared.environment_fingerprint().to_string();
         return Ok(BuildReport {
             schema: "texe.build-report/v1".to_string(),
             engine: toolchain.engine.clone(),
             artifact: published.artifact,
             presentation: context.written_presentation()?,
-            engine_passes: passes,
+            engine_passes: result.passes,
             convergence_rounds: 0,
-            environment_fingerprint: prepared.environment_fingerprint().to_string(),
+            environment_fingerprint,
             bibliography_runs: 0,
             index_runs: 0,
             cached: false,
             duration_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            warning_count: warnings.len(),
-            warnings,
+            warning_count: warning_count(&result.diagnostics),
+            diagnostics: result.diagnostics,
         });
     }
     context.progress.announce_rebuild();
@@ -388,8 +389,8 @@ pub fn build_project(
         None
     };
     let mut state = context.prepare(options.frozen, frozen_packages)?;
-    let internal_artifact = if toolchain.engine == "shipout" {
-        context.shipout_build(&mut state, frozen_packages)?
+    let (internal_artifact, remarks) = if toolchain.engine == "shipout" {
+        context.native_build(&mut state, frozen_packages)?
     } else {
         if !frozen_packages && context.discovery_required(&state) {
             context.discover_packages(&mut state)?;
@@ -401,8 +402,14 @@ pub fn build_project(
         .join(format!("{}.log", job_stem(&manifest.project.entry)?));
     // What makes the PDF differ from the document leads the list.
     let wrong_output = context.wrong_output_warnings(&state, &log_path);
-    let mut warnings = wrong_output.clone();
-    warnings.extend(collect_warnings(&log_path));
+    let mut diagnostics = wrong_output.clone();
+    // Babel says in its own way that patterns are missing.
+    let told = |one: &Diagnostic| {
+        let mut list = wrong_output.iter();
+        list.any(|wrong| wrong.code == fidelity::MISSING_HYPHENATION)
+            && one.message.contains("hyphenation patterns were")
+    };
+    diagnostics.extend(remarks.into_iter().filter(|one| !told(one)));
     let project_lock = project_lock_bytes(
         project_root,
         &context.lock,
@@ -416,7 +423,9 @@ pub fn build_project(
                 project_root,
                 &project_root.join(crate::lockfile::LOCK_NAME),
                 generated::MAX_METADATA,
-            )? != original_project_lock
+            )?
+            .as_deref()
+                != original_project_lock
         {
             return Err(TexeError::SourcesChanged);
         }
@@ -456,9 +465,6 @@ pub fn build_project(
     ) {
         eprintln!("texe: warning: could not save build cache: {error}");
     }
-    if toolchain.engine == "shipout" {
-        context.record_prepared_build(&state.environment.fingerprint, &project_lock);
-    }
     let auxiliary_cache = auxiliary::AuxiliaryCache::from_entries(
         &state.auxiliary_cache_key,
         state.bibliography.cache_entries(),
@@ -467,6 +473,10 @@ pub fn build_project(
     if let Err(error) = auxiliary::write(&context.auxiliary_cache_path, &auxiliary_cache) {
         eprintln!("texe: warning: could not save auxiliary build cache: {error}");
     }
+    let bibliography_runs = state.bibliography.runs();
+    if toolchain.engine == "shipout" {
+        context.record_prepared_build(&state.environment.fingerprint, &project_lock);
+    }
     let report = BuildReport {
         schema: "texe.build-report/v1".to_string(),
         engine: toolchain.engine.clone(),
@@ -474,17 +484,15 @@ pub fn build_project(
         presentation: context.written_presentation()?,
         engine_passes: state.engine_passes,
         convergence_rounds: state.convergence_rounds,
-        environment_fingerprint: portable
-            .as_ref()
-            .map_or(state.environment.fingerprint, |v| {
-                v["id"].as_str().unwrap().into()
-            }),
-        bibliography_runs: state.bibliography.runs(),
+        environment_fingerprint: portable.map_or(state.environment.fingerprint, |v| {
+            v["id"].as_str().unwrap().into()
+        }),
+        bibliography_runs,
         index_runs: state.index.runs(),
         cached: false,
         duration_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        warning_count: warnings.len(),
-        warnings,
+        warning_count: warning_count(&diagnostics),
+        diagnostics,
     };
     context.progress.finish(
         report.engine_passes,
@@ -494,6 +502,10 @@ pub fn build_project(
         &report.environment_fingerprint,
     );
     Ok(report)
+}
+
+fn warning_count(diagnostics: &[Diagnostic]) -> usize {
+    crate::diagnostics::count(diagnostics, Severity::Warning)
 }
 
 pub(crate) fn announce_configuration_warnings(manifest: &ProjectManifest, progress: &Progress) {
@@ -518,14 +530,14 @@ mod environment;
 mod errors;
 mod filesystem;
 mod processor_errors;
+mod saved;
 mod warnings;
 
 use artifact::{BuildTimestamp, PublishedBuild, publish_artifact, resolve_build_timestamp};
-use errors::{engine_failure, package_error_with_engine_context};
+use errors::has_no_pages;
 use filesystem::{
     auxiliary_settled, auxiliary_snapshot, find_artifact, job_stem, mirror_project_directories,
 };
-use warnings::collect_warnings;
 
 impl<'a> BuildContext<'a> {
     fn new(
@@ -584,6 +596,30 @@ impl<'a> BuildContext<'a> {
         })
     }
 
+    /// Leave what a build said beside the engine's log, for editors and others
+    /// that did not start it.
+    fn save_diagnostics(&self, built: &Result<BuildReport, TexeError>) {
+        let Ok(stem) = job_stem(&self.manifest.project.entry) else {
+            return;
+        };
+        let path = self.output_dir.join(format!("{stem}.diagnostics.json"));
+        let (status, list) = match built {
+            // A cached build does not say again what the PDF's own one said.
+            Ok(report) if report.cached && saved::is_of_success(self.project_root, &path) => return,
+            Ok(report) => ("success", report.diagnostics.as_slice()),
+            Err(error) => {
+                let failure = error.failure();
+                (
+                    "failure",
+                    failure.map_or(&[][..], |one| one.diagnostics.as_slice()),
+                )
+            }
+        };
+        if let Err(error) = saved::write(self.project_root, &path, status, list) {
+            eprintln!("texe: warning: could not save the diagnostics: {error}");
+        }
+    }
+
     /// Report the previous build when nothing a rebuild would read has moved
     /// since it finished. `texe build` sits in an editing loop, where a build
     /// with no edits behind it should not repeat a package scan, a
@@ -620,13 +656,13 @@ impl<'a> BuildContext<'a> {
             duration_millis: 0,
             // An unchanged build is still a wrong PDF if the last one was.
             warning_count: recorded.wrong_output.len(),
-            warnings: recorded.wrong_output,
+            diagnostics: recorded.wrong_output,
         })
     }
 
     /// What the finished build could not honour: selected languages without
     /// hyphenation patterns and font families without a definition.
-    fn wrong_output_warnings(&self, state: &BuildState, log_path: &Path) -> Vec<BuildWarning> {
+    fn wrong_output_warnings(&self, state: &BuildState, log_path: &Path) -> Vec<Diagnostic> {
         if !self.manages_languages() {
             return Vec::new();
         }
@@ -642,7 +678,7 @@ impl<'a> BuildContext<'a> {
     }
 
     /// Whether texe generates the format, and so owns its hyphenation
-    /// patterns. Shipout carries a sealed format, and a system TeX its own.
+    /// patterns. The native engine carries a sealed format, and a system TeX its own.
     fn manages_languages(&self) -> bool {
         self.toolchain.engine != "shipout"
             && (self.toolchain.managed.is_some() || self.manifest.packages.remote)
@@ -656,7 +692,7 @@ impl<'a> BuildContext<'a> {
         published: &PublishedBuild,
         environment_fingerprint: &str,
         rendered_sources: Option<&str>,
-        wrong_output: &[BuildWarning],
+        wrong_output: &[Diagnostic],
     ) -> Result<(), TexeError> {
         record_if_sources_unchanged(
             self.project_root,
@@ -671,7 +707,7 @@ impl<'a> BuildContext<'a> {
         &self,
         published: &PublishedBuild,
         environment_fingerprint: &str,
-        wrong_output: &[BuildWarning],
+        wrong_output: &[Diagnostic],
     ) -> Result<(), TexeError> {
         let Some(fingerprint) = state::build_fingerprint(
             self.project_root,
@@ -967,12 +1003,7 @@ impl<'a> BuildContext<'a> {
                             if verified.status.success() {
                                 return Ok(());
                             }
-                            return Err(engine_failure(
-                                self.project_root,
-                                &self.manifest.project.entry,
-                                self.toolchain,
-                                &verified,
-                            ));
+                            return Err(self.engine_failure(&verified));
                         }
                     }
                 }
@@ -997,7 +1028,11 @@ impl<'a> BuildContext<'a> {
     /// still takes as many passes as it needs. Engine attempts that discover a
     /// changed package environment are bounded separately and do not consume
     /// this auxiliary-stabilization budget.
-    fn frozen_build(&self, state: &mut BuildState, frozen: bool) -> Result<PathBuf, TexeError> {
+    fn frozen_build(
+        &self,
+        state: &mut BuildState,
+        frozen: bool,
+    ) -> Result<(PathBuf, Vec<Diagnostic>), TexeError> {
         let mut previous_auxiliary = Some(auxiliary_snapshot(&self.output_dir)?);
         let mut artifact: Option<PathBuf> = None;
         let mut pass_budget = AuxiliaryPassBudget::new(self.manifest.toolchain.max_passes);
@@ -1047,12 +1082,7 @@ impl<'a> BuildContext<'a> {
                 }
             }
             if !run.status.success() {
-                return Err(engine_failure(
-                    self.project_root,
-                    &self.manifest.project.entry,
-                    self.toolchain,
-                    &run,
-                ));
+                return Err(self.engine_failure(&run));
             }
             pass_budget.record_stable_environment_pass();
             artifact = find_artifact(&self.output_dir, &self.manifest.project.entry);
@@ -1067,12 +1097,26 @@ impl<'a> BuildContext<'a> {
                 .as_ref()
                 .is_some_and(|previous| auxiliary_settled(previous, &auxiliary))
             {
-                return artifact.ok_or_else(|| {
-                    missing_artifact_error(&self.toolchain.engine, &self.output_dir, &run.log_path)
-                });
+                let artifact = artifact.ok_or_else(|| self.missing_artifact(&run))?;
+                return Ok((artifact, self.run_warnings(&run)));
             }
             previous_auxiliary = Some(auxiliary);
         }
+    }
+
+    /// Why a successful engine run left no PDF or DVI. An empty document is the
+    /// usual cause.
+    fn missing_artifact(&self, run: &EngineRun) -> TexeError {
+        let log = fs::read(&run.log_path).unwrap_or_default();
+        let empty = String::from_utf8_lossy(&log).contains("No pages of output.");
+        if empty || has_no_pages(&run.diagnostics) {
+            return self.no_pages(&run.log_path, &run.diagnostics);
+        }
+        TexeError::Build(format!(
+            "{} succeeded but produced no PDF or DVI in {}",
+            self.toolchain.engine,
+            self.output_dir.display()
+        ))
     }
 
     fn create_run_trace(
@@ -1122,6 +1166,7 @@ impl<'a> BuildContext<'a> {
                 output_dir: &self.output_dir,
                 recorder_path: &run.fls_path,
                 progress: &self.progress,
+                only_biber: false,
             },
             &mut state.bibliography,
         )?;
@@ -1148,7 +1193,7 @@ impl<'a> BuildContext<'a> {
     fn materialize_environment(&self) -> Result<PackageEnvironment, TexeError> {
         let environment = self.materialize_packages()?;
         if self.toolchain.engine == "shipout" {
-            shipout::write_font_map(
+            native_engine::write_font_map(
                 self.project_root,
                 &self.build_root,
                 &self.texmf(),
@@ -1228,17 +1273,13 @@ impl<'a> BuildContext<'a> {
             .filter(|provider| !state.required_runtime_providers.contains(provider))
             .collect::<Vec<_>>();
         if !providers.is_empty() && frozen {
-            return Err(TexeError::Packages {
+            return Err(TexeError::LockIncomplete {
                 message: format!(
                     "the document needs the font package(s) {}, which texe.lock does not \
                      contain, and `--frozen` forbids changing the lock",
                     providers.join(", ")
                 ),
-                action: "build once without `--frozen` to add them to texe.lock, then commit \
-                         the lock"
-                    .to_string(),
-                network: false,
-                forbidden: true,
+                paper: None,
             });
         }
         let languages_changed =
@@ -1340,15 +1381,7 @@ impl<'a> BuildContext<'a> {
                         })
                     },
                 )
-                .map_err(|error| {
-                    package_error_with_engine_context(
-                        error,
-                        self.project_root,
-                        &self.manifest.project.entry,
-                        self.toolchain,
-                        run,
-                    )
-                })?;
+                .map_err(|error| self.package_error_with_engine_context(error, run))?;
             let unresolved = match reconciliation {
                 Reconciliation::Stable => return Ok(Convergence::Stable),
                 Reconciliation::Changed => return Ok(Convergence::Changed),
@@ -1377,26 +1410,9 @@ impl<'a> BuildContext<'a> {
             if self.add_registry_packages(state, &requested)? {
                 return Ok(Convergence::Changed);
             }
-            return Err(package_error_with_engine_context(
-                TexeError::Packages {
-                    message: format!(
-                        "the document loads {} file(s) that are neither in the project nor \
-                         provided by this TeX Live snapshot{}",
-                        unresolved.len(),
-                        crate::package::unresolved_runtime_input_summary(&unresolved)
-                    ),
-                    action: "check the spelling of the file or package name; for a file of \
-                             your own, put it in the project or list its folder under \
-                             `[inputs].roots`"
-                        .to_string(),
-                    network: false,
-                    forbidden: false,
-                },
-                self.project_root,
-                &self.manifest.project.entry,
-                self.toolchain,
-                run,
-            ));
+            return Err(
+                self.package_error_with_engine_context(self.unresolved_inputs(&unresolved), run)
+            );
         }
     }
 }

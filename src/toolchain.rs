@@ -34,7 +34,7 @@ pub(crate) fn locked_format_bootstrap_providers(
     let recipe_engine = match engine {
         "pdflatex" | "xelatex" => "pdflatex",
         "lualatex" => "lualatex",
-        // Shipout's kernel and format ship with the compiler.
+        // The native engine's kernel and format ship with the compiler.
         "shipout" => return Ok(&[]),
         _ => {
             return Err(TexeError::Toolchain(format!(

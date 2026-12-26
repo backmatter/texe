@@ -88,7 +88,7 @@ pub(crate) enum Command {
         /// verified before anything is imported.
         #[arg(long)]
         bundle: PathBuf,
-        /// Native engine runtime archive, required by a Shipout descriptor
+        /// Native engine runtime archive, required by a descriptor
         /// whose runtime is not installed yet.
         #[arg(long)]
         runtime: Option<PathBuf>,
@@ -208,7 +208,7 @@ pub(crate) enum Command {
         #[arg(long)]
         strict: bool,
         /// Also write the pages as slides for a presenter, with the notes,
-        /// motion and media of the document. Only Shipout can do this.
+        /// motion and media of the document. Not every engine can do this.
         #[arg(long)]
         presentation: bool,
         /// Rehash every installed managed runtime and component file now,

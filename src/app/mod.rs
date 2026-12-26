@@ -460,7 +460,7 @@ mod tests {
             cached: false,
             duration_millis: 120,
             warning_count: 0,
-            warnings: Vec::new(),
+            diagnostics: Vec::new(),
         };
         let events = [
             watch_started_event(

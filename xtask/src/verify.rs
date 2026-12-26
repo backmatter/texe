@@ -391,7 +391,7 @@ fn faithful_output(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
         let report = json(&output)?;
         require(
             report["cached"] == cached
-                && report["warnings"][0]["kind"] == "missing-font-definition",
+                && report["diagnostics"][0]["code"] == "missing-font-definition",
             format!("a substituted font was not reported first (cached: {cached}): {report}"),
         )?;
     }
@@ -1397,9 +1397,9 @@ fn json(output: &Output) -> Result<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-/// The warning kinds of a build whose PDF is not what the document asks for:
+/// The warning codes of a build whose PDF is not what the document asks for:
 /// a language hyphenated with the wrong patterns or a substituted font.
-const WRONG_OUTPUT_KINDS: [&str; 2] = ["missing-hyphenation-patterns", "missing-font-definition"];
+const WRONG_OUTPUT_CODES: [&str; 2] = ["missing-hyphenation-patterns", "missing-font-definition"];
 
 /// A verification run counts a successful build with a substituted language
 /// or font as a failure: its exit code says nothing about the PDF.
@@ -1407,14 +1407,14 @@ fn require_faithful_build(report: &Value) -> Result<()> {
     if report["schema"] != "texe.build-report/v1" {
         return Ok(());
     }
-    let wrong = report["warnings"]
+    let wrong = report["diagnostics"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|warning| {
-            warning["kind"]
+            warning["code"]
                 .as_str()
-                .is_some_and(|kind| WRONG_OUTPUT_KINDS.contains(&kind))
+                .is_some_and(|code| WRONG_OUTPUT_CODES.contains(&code))
         })
         .filter_map(|warning| warning["message"].as_str())
         .collect::<Vec<_>>();
@@ -1541,16 +1541,16 @@ mod tests {
 
     #[test]
     fn a_build_with_a_substituted_language_or_font_fails_verification() {
-        let report = |kind: &str| {
+        let report = |code: &str| {
             json!({
                 "schema": "texe.build-report/v1",
-                "warnings": [
-                    {"kind": "layout", "message": "Overfull \\hbox"},
-                    {"kind": kind, "message": "substituted"}
+                "diagnostics": [
+                    {"code": "line-too-wide", "message": "a line sticks out"},
+                    {"code": code, "message": "substituted"}
                 ]
             })
         };
-        assert!(require_faithful_build(&report("latex")).is_ok());
+        assert!(require_faithful_build(&report("latex-warning")).is_ok());
         assert!(require_faithful_build(&report("missing-hyphenation-patterns")).is_err());
         assert!(require_faithful_build(&report("missing-font-definition")).is_err());
         // Other reports have no warnings to judge.

@@ -22,7 +22,7 @@ Version 0.1.10 was tagged but never published. Its changes are listed here.
 
 ### Added
 - Use packages from the pqty registry ([#61](https://github.com/backmatter/texe/pull/61))
-- Build with released Shipout and do less work on rebuilds ([#60](https://github.com/backmatter/texe/pull/60))
+- Do less work on rebuilds ([#60](https://github.com/backmatter/texe/pull/60))
 
 ### Fixed
 - Keep XeLaTeX builds alive when xdvipdfmx exits under the output monitor ([#59](https://github.com/backmatter/texe/pull/59))
@@ -52,9 +52,6 @@ Version 0.1.10 was tagged but never published. Its changes are listed here.
 - [**breaking**] Remove the Tectonic engine ([#40](https://github.com/backmatter/texe/pull/40))
 
 ## [0.1.8](https://github.com/backmatter/texe/compare/v0.1.7...v0.1.8) - 2026-11-04
-
-### Added
-- Build with a system Shipout ([#32](https://github.com/backmatter/texe/pull/32))
 
 ### Fixed
 - Pin pqty v0.1.4 ([#39](https://github.com/backmatter/texe/pull/39))

@@ -163,6 +163,7 @@ impl BuildContext<'_> {
             stderr: output.stderr,
             log_path,
             fls_path,
+            diagnostics: Vec::new(),
         })
     }
 

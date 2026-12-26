@@ -28,10 +28,10 @@ use crate::TexeError;
 const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const MEMORY_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
-// Shipout guards its 64 MiB live arena with a 32 GiB PROT_NONE reservation.
+// The native engine guards its 64 MiB live arena with a 32 GiB PROT_NONE reservation.
 // Keep room for retained/rerun arenas without granting more committed memory.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const SHIPOUT_ADDRESS_SPACE_LIMIT: u64 = 128 * 1024 * 1024 * 1024;
+const SPARSE_ARENA_ADDRESS_SPACE_LIMIT: u64 = 128 * 1024 * 1024 * 1024;
 const POLICY_VERSION: u32 = 1;
 const PRIVATE_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const PRIVATE_ENTRY_LIMIT: usize = 100_000;
@@ -55,7 +55,7 @@ pub(crate) struct Policy {
     read_roots: Vec<PathBuf>,
     execute_roots: Vec<PathBuf>,
     #[serde(default)]
-    shipout_sparse_arena: bool,
+    sparse_arena: bool,
     #[serde(default = "private_output_limit")]
     private_output_bytes: u64,
     #[serde(default = "private_entry_limit")]
@@ -248,7 +248,7 @@ impl Policy {
                 .iter()
                 .map(|p| canonical(p))
                 .collect::<Result<_, _>>()?,
-            shipout_sparse_arena: false,
+            sparse_arena: false,
             private_output_bytes: PRIVATE_OUTPUT_LIMIT,
             private_output_entries: PRIVATE_ENTRY_LIMIT,
         };
@@ -256,8 +256,8 @@ impl Policy {
         Ok(value)
     }
 
-    pub(crate) fn with_shipout_arena(mut self, enabled: bool) -> Self {
-        self.shipout_sparse_arena = enabled;
+    pub(crate) fn with_native_engine_arena(mut self, enabled: bool) -> Self {
+        self.sparse_arena = enabled;
         self
     }
 
@@ -1038,8 +1038,8 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
         (Resource::Core, 0),
         (
             Resource::As,
-            if policy.shipout_sparse_arena {
-                SHIPOUT_ADDRESS_SPACE_LIMIT
+            if policy.sparse_arena {
+                SPARSE_ARENA_ADDRESS_SPACE_LIMIT
             } else {
                 MEMORY_LIMIT
             },

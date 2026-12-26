@@ -2,6 +2,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "support/schemas.rs"]
+mod schemas;
+
 fn texe(current_dir: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_texe"))
         .args(arguments)
@@ -237,9 +240,8 @@ fn json_errors_keep_stdout_machine_readable_and_share_the_human_category() {
     assert_eq!(envelope["error"]["category"], "project");
     assert_eq!(envelope["error"]["code"], 3);
     assert!(envelope["error"].get("retry").is_none());
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../schemas/texe.error.schema.json")).unwrap();
-    jsonschema::draft202012::validate(&schema, &envelope).expect("declared CLI error protocol");
+    let schema = include_str!("../schemas/texe.error.schema.json");
+    schemas::check(schema, &envelope).expect("declared CLI error protocol");
 
     let human = texe(directory.path(), &["doctor"]);
     assert_eq!(human.status.code(), Some(3));
@@ -329,7 +331,7 @@ fn slides_are_refused_for_other_engines_before_anything_is_downloaded() {
     assert!(
         envelope["error"]["message"]
             .as_str()
-            .is_some_and(|message| message.contains("needs the engine `shipout`"))
+            .is_some_and(|message| message.contains("does not work with the engine"))
     );
 }
 

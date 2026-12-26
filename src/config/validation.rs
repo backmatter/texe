@@ -77,6 +77,20 @@ impl ProjectManifest {
                 "toolchain.max_passes must be between 2 and 20".to_string(),
             ));
         }
+        if let Some(engine) = &self.toolchain.engine_mode {
+            if self.toolchain.engine != "shipout" {
+                return Err(TexeError::Manifest(format!(
+                    "toolchain.engine_mode does not work with the engine `{}`",
+                    self.toolchain.engine
+                )));
+            }
+            if !matches!(engine.as_str(), "auto" | "pdftex" | "unicode") {
+                return Err(TexeError::Manifest(format!(
+                    "toolchain.engine_mode must be `auto`, `pdftex` or `unicode`; got \
+                     `{engine}`"
+                )));
+            }
+        }
         if !LINK_MODES.contains(&self.packages.link.as_str()) {
             return Err(TexeError::Manifest(format!(
                 "packages.link must be one of {}; got `{}`",

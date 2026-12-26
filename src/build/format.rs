@@ -94,7 +94,7 @@ pub(super) fn ensure(
     packages_remote: bool,
     progress: &Progress,
 ) -> Result<Option<ManagedFormat>, TexeError> {
-    // Shipout carries a sealed format and implements its own auxiliary stages.
+    // The native engine carries a sealed format and implements its own auxiliary stages.
     if toolchain.engine == "shipout" {
         return Ok(None);
     }

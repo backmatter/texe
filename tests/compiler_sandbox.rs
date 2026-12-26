@@ -98,7 +98,7 @@ raise AssertionError('the output watchdog did not stop the writer')
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn shipout_can_reserve_its_guard_arena_without_raising_committed_memory_limits() {
+fn native_engine_can_reserve_its_guard_arena_without_raising_committed_memory_limits() {
     use std::fs;
     use std::os::unix::process::CommandExt;
     use std::process::Command;
@@ -142,7 +142,7 @@ print('sparse arena and committed memory limits verified')
             "write_roots": [fs::canonicalize(&build).unwrap()],
             "read_roots": [],
             "execute_roots": [],
-            "shipout_sparse_arena": sparse
+            "sparse_arena": sparse
         });
         let result = Command::new(env!("CARGO_BIN_EXE_texe"))
             .args([
@@ -363,11 +363,11 @@ else:
 }
 
 /// A compiler is untrusted input's interpreter, so `--protected` has to hold for
-/// a Shipout found on `PATH` too. This one attempts what a hostile document could
+/// a native engine found on `PATH` too. This one attempts what a hostile document could
 /// and leaves a mark where it may, so the test cannot pass by never running it.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn protected_system_shipout_cannot_write_project_sources_or_see_home() {
+fn protected_system_native_engine_cannot_write_project_sources_or_see_home() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;

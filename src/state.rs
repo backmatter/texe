@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
-use crate::build::{BuildWarning, generated};
+use crate::build::generated;
 use crate::config::ProjectManifest;
+use crate::diagnostics::Diagnostic;
 use crate::lockfile::LOCK_NAME;
 use crate::toolchain::ToolchainIdentity;
 
@@ -39,7 +40,7 @@ pub struct BuildState {
     /// hyphenation patterns or font definitions). Kept so a build with
     /// nothing to do repeats it instead of reporting a clean result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub wrong_output: Vec<BuildWarning>,
+    pub wrong_output: Vec<Diagnostic>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +63,7 @@ pub fn write(
     environment_fingerprint: &str,
     project_root: &Path,
     outputs: &[PathBuf],
-    wrong_output: &[BuildWarning],
+    wrong_output: &[Diagnostic],
 ) -> Result<(), TexeError> {
     let mut recorded_outputs = outputs
         .iter()

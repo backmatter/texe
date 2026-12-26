@@ -10,10 +10,56 @@
   "cached": false,
   "duration_millis": 1250,
   "warning_count": 1,
-  "warnings": [
+  "diagnostics": [
     {
-      "kind": "overfull-hbox",
-      "message": "Overfull box in paragraph"
+      "severity": "warning",
+      "code": "undefined-reference",
+      "message": "there is no label `fig:reslt`",
+      "file": "chapters/results.tex",
+      "line": 12,
+      "column": 9,
+      "end_column": 18,
+      "label": null,
+      "related": [],
+      "notes": [],
+      "help": "did you mean `fig:result`?",
+      "fixes": [
+        {
+          "title": "use `fig:result`",
+          "file": "chapters/results.tex",
+          "line": 12,
+          "column": 9,
+          "end_column": 18,
+          "replacement": "fig:result"
+        }
+      ],
+      "also_at": [
+        {
+          "file": "main.tex",
+          "line": 30
+        }
+      ],
+      "similar": 0,
+      "consequences": 0,
+      "tex": "Reference `fig:reslt' on page 2 undefined on input line 12."
+    },
+    {
+      "severity": "note",
+      "code": "line-too-wide",
+      "message": "a line sticks out 12.0 pt into the margin",
+      "file": "main.tex",
+      "line": 8,
+      "column": 1,
+      "end_column": 64,
+      "label": null,
+      "related": [],
+      "notes": [],
+      "help": null,
+      "fixes": [],
+      "also_at": [],
+      "similar": 2,
+      "consequences": 0,
+      "tex": "Overfull \\hbox (12.0pt too wide) in paragraph at lines 8--9"
     }
   ]
 }
