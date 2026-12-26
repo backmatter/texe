@@ -309,19 +309,26 @@ pub(super) fn engine_path(path: &Path) -> OsString {
 /// Keep Windows search variables free of non-ASCII ancestor names. Kpathsea's
 /// Windows environment parser is not Unicode-safe, while relative paths are
 /// resolved from the Unicode-aware process working directory.
+///
+/// Elsewhere, only paths with characters that Kpathsea gives a meaning become
+/// relative, and only when that leaves these characters out.
 pub(super) fn engine_path_from(path: &Path, working_directory: &Path) -> OsString {
-    #[cfg(windows)]
+    if (cfg!(windows) || has_search_syntax(path))
+        && let Some(relative) = relative_path(path, working_directory)
+        && (cfg!(windows) || !has_search_syntax(&relative))
     {
-        if let Some(relative) = relative_path(path, working_directory) {
-            return engine_path(&relative);
-        }
+        return engine_path(&relative);
     }
-    #[cfg(not(windows))]
-    let _ = working_directory;
     engine_path(path)
 }
 
-#[cfg(windows)]
+/// Kpathsea has no way to quote these: separators of a search path, brace
+/// expansion, variables, home folders and comments.
+fn has_search_syntax(path: &Path) -> bool {
+    path.to_string_lossy()
+        .contains([',', ';', ':', '{', '}', '$', '~', '%'])
+}
+
 fn relative_path(path: &Path, working_directory: &Path) -> Option<PathBuf> {
     if path.is_relative() {
         return Some(path.to_path_buf());
@@ -425,10 +432,10 @@ mod tests {
     use std::ffi::{OsStr, OsString};
     use std::path::Path;
 
-    #[cfg(windows)]
-    use crate::build::process::engine_path_from;
+    #[cfg(not(windows))]
+    use crate::build::process::search_path_from;
     use crate::build::process::{
-        engine_input_environment, engine_path, is_engine_search_variable,
+        engine_input_environment, engine_path, engine_path_from, is_engine_search_variable,
         is_standalone_perl_variable, managed_path, shell_escape_path,
     };
 
@@ -447,6 +454,32 @@ mod tests {
             std::env::split_paths(&value).next().as_deref(),
             Some(Path::new("/managed/bin"))
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn folders_with_search_syntax_are_named_from_the_working_directory() {
+        for name in ["Cats, dogs", "a;b", "a:b", "{a}", "~a", "100%", "$HOME"] {
+            let project = Path::new("/home/ada").join(name);
+            let output = project.join(".texe/build/output");
+            let texmf = project.join(".texe/texmf");
+            assert_eq!(engine_path_from(&texmf, &project), "./.texe/texmf");
+            assert_eq!(engine_path_from(&texmf, &output), "../../texmf");
+            assert_eq!(
+                search_path_from(
+                    &[Path::new("."), &texmf, Path::new("/data/texmf-dist")],
+                    &project
+                ),
+                ".:./.texe/texmf//:/data/texmf-dist//"
+            );
+        }
+        // Others keep their absolute paths, and so do those that this does not help.
+        for path in ["/home/ada/Über #1 & co/.texe", "/other, data/texmf"] {
+            assert_eq!(
+                engine_path_from(Path::new(path), Path::new("/home/ada/Über #1 & co")),
+                path
+            );
+        }
     }
 
     #[cfg(windows)]
