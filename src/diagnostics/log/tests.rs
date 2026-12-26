@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{errors, unresolved, warnings};
+use super::{errors, says_no_pages, unresolved, warnings};
 use crate::diagnostics::{Diagnostic, Names, Paper, Severity};
 
 /// A paper with some files, of which the first is the main one.
@@ -548,4 +548,13 @@ fn a_missing_file_of_include_is_not_silent() {
     let found = project.error(log);
     assert_eq!(found.code, "file-not-found");
     assert_eq!(place(&found), "main.tex:2:10");
+}
+
+#[test]
+fn every_engine_says_in_its_own_words_that_there_is_no_page() {
+    assert!(says_no_pages("(./main.aux) )\nNo pages of output.\n"));
+    assert!(says_no_pages(
+        "\nwarning  (pdf backend): no pages of output.\nTranscript"
+    ));
+    assert!(!says_no_pages("Output written on main.pdf (1 page).\n"));
 }
