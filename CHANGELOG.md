@@ -6,6 +6,11 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.12](https://github.com/backmatter/texe/compare/v0.1.11...v0.1.12) - 2026-12-26
+
+### Fixed
+- Build in folders whose names have a comma, semicolon, colon, tilde, percent sign, dollar sign or brace
+
 ## [0.1.11](https://github.com/backmatter/texe/compare/v0.1.9...v0.1.11) - 2026-12-25
 
 Version 0.1.10 was tagged but never published. Its changes are listed here.
