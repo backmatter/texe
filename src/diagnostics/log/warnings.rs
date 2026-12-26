@@ -57,6 +57,11 @@ pub(crate) fn warnings(paper: &Paper<'_>, log: &str) -> Vec<Diagnostic> {
             if let Some(found) = known.then(|| warning(&files, package, &text)).flatten() {
                 super::add(&mut list, found);
             }
+        } else if let Some(name) = missing_include(line) {
+            let mut found = super::errors::missing_include(paper, &name);
+            found.severity = Severity::Warning;
+            found.tex = Some(line.to_string());
+            super::add(&mut list, found);
         } else {
             files.read(line);
         }
@@ -179,6 +184,19 @@ fn here(files: &Files<'_>, line: Option<u32>, name: &str) -> Option<Span> {
     on_line
         .find_map(|file| paper.on_line(file, line, name, None))
         .or_else(|| paper.before(current, line, name))
+}
+
+/// `No file part.tex.`, all that LaTeX says about a missing file of `\include`.
+/// TeX can write the bytes of other letters than ASCII as `^^c3^^bc`.
+fn missing_include(line: &str) -> Option<String> {
+    let name = line.strip_prefix("No file ")?.strip_suffix(".tex.")?;
+    let mut parts = name.split("^^");
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        bytes.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+        bytes.extend(&part.as_bytes()[2..]);
+    }
+    Some(String::from_utf8(bytes).ok()? + ".tex")
 }
 
 /// `Missing character: There is no X in font Y!`.

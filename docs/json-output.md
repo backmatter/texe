@@ -26,6 +26,7 @@ validated against these schemas in CI.
 | Editor paths (read-only) | `texe.editor-context/v1` | [`texe.editor-context.schema.json`](../schemas/texe.editor-context.schema.json) |
 | Editor settings preview | `texe.editor-preview/v1` | [`texe.editor-preview.schema.json`](../schemas/texe.editor-preview.schema.json) |
 | Existing paper preflight | `texe.adoption-report/v1` | [`texe.adoption-report.schema.json`](../schemas/texe.adoption-report.schema.json) |
+| Diagnostics of the last build, in a file | `texe.diagnostics/v1` | [`texe.diagnostics.schema.json`](../schemas/texe.diagnostics.schema.json) |
 | Error | `texe.error/v1` | [`texe.error.schema.json`](../schemas/texe.error.schema.json) |
 | Watch event | `texe.watch-event/v1` | [`texe.watch-event.schema.json`](../schemas/texe.watch-event.schema.json) |
 | Local viewer status | `texe.viewer-status/v1` | [`texe.viewer-status.schema.json`](../schemas/texe.viewer-status.schema.json) |
@@ -83,6 +84,15 @@ Shipout reports diagnostics of this kind itself, and its documentation lists the
 codes. texe adds what only it can know, such as the lock. pdfLaTeX, XeLaTeX and
 LuaLaTeX leave a log, from which texe makes diagnostics with the same codes and
 words. A log says less than the source, so `column` is more often `null` there.
+
+An editor that did not start the build has no need to read the log. Every build
+leaves its diagnostics beside it, also if it fails: by default in
+`.texe/build/output/main.diagnostics.json` for `main.tex`. `root` in this file is
+the way from its directory to the project's root, where the paths begin:
+
+```json
+{"schema": "texe.diagnostics/v1", "root": "../../..", "status": "failure", "diagnostics": []}
+```
 
 `warning_count` counts only the warnings, not the notes. Two warnings mean that
 the PDF is not what the document asks for:

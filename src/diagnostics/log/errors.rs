@@ -480,6 +480,13 @@ impl Words<'_> {
             .help("add `\\end{document}` as the last line, and look for an open `{` before it")
         } else if let Some(name) = between(text, "find file `", "'") {
             self.missing_file(name)
+        } else if let Some(name) = between(text, "write on file `", ".aux'")
+            && let found = missing_include(self.paper, &format!("{name}.tex"))
+            && found.file.is_some()
+        {
+            // `\include` opens the auxiliary file first. It cannot if the
+            // directory is missing too.
+            found
         } else if text.starts_with("Font ") && text.contains("not loadable") {
             let name = between(text, "=", " at ").or(between(text, "=", " not "))?;
             self.missing_font(name)
@@ -1020,6 +1027,11 @@ pub(crate) fn missing_bibliography(paper: &Paper<'_>, name: &str) -> Diagnostic 
              in texe.toml",
         ),
     }
+}
+
+/// A file of `\include`. TeX goes on without it, and the PDF lacks its text.
+pub(super) fn missing_include(paper: &Paper<'_>, name: &str) -> Diagnostic {
+    missing_file(paper, name, argument(paper, &["\\include"], name))
 }
 
 pub(crate) fn missing_style(paper: &Paper<'_>, name: &str) -> Diagnostic {

@@ -59,6 +59,10 @@ fn machine_protocol_schemas_are_closed_and_validate_v1_golden_artifacts() {
             include_str!("golden/v1/editor-report.json"),
         ),
         (
+            include_str!("../schemas/texe.diagnostics.schema.json"),
+            include_str!("golden/v1/diagnostics.json"),
+        ),
+        (
             include_str!("../schemas/texe.viewer-status.schema.json"),
             include_str!("golden/v1/viewer-status.json"),
         ),
@@ -106,6 +110,10 @@ fn every_public_schema_has_a_canonical_raw_github_id() {
         (
             "texe.diagnostic.schema.json",
             include_str!("../schemas/texe.diagnostic.schema.json"),
+        ),
+        (
+            "texe.diagnostics.schema.json",
+            include_str!("../schemas/texe.diagnostics.schema.json"),
         ),
         (
             "texe.doctor-report.schema.json",

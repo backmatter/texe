@@ -511,3 +511,41 @@ fn a_warning_broken_at_the_log_width_is_rejoined() {
     let key = "a-rather-long-citation-key-that-fills-the-line";
     assert!(list[0].message.contains(key));
 }
+
+#[test]
+fn a_missing_file_of_include_is_not_silent() {
+    let project = Project::new(&[
+        ("main.tex", "\\include{one}\n\\include{teil/\u{fc}ber}\n"),
+        ("chapters/one.tex", ""),
+    ]);
+    let log = "(./main.aux)\nNo file one.tex.\nNo file teil/^^c3^^bcber.tex.\nNo file main.toc.\n";
+    let list = project.read(|paper| warnings(paper, log));
+    let short = list
+        .iter()
+        .map(|one| (&*one.code, place(one), &*one.message));
+    assert_eq!(
+        short.collect::<Vec<_>>(),
+        [
+            (
+                "file-not-found",
+                "main.tex:1:10".to_string(),
+                "there is no file `one.tex`"
+            ),
+            (
+                "file-not-found",
+                "main.tex:2:10".to_string(),
+                "there is no file `teil/\u{fc}ber.tex`"
+            ),
+        ]
+    );
+    assert!(list.iter().all(|one| one.severity == Severity::Warning));
+    assert_eq!(
+        list[0].help.as_deref(),
+        Some("did you mean `chapters/one.tex`?")
+    );
+    // Without its directory, LaTeX stops at the auxiliary file.
+    let log = "./main.tex:2: I can't write on file `teil/\u{fc}ber.aux'.\nl.2 \\include{teil/\u{fc}ber}\n";
+    let found = project.error(log);
+    assert_eq!(found.code, "file-not-found");
+    assert_eq!(place(&found), "main.tex:2:10");
+}

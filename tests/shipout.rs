@@ -47,7 +47,8 @@ elif "converge" in arguments:
 "#;
 
 /// It finds a mistake where the paper says `\mistake`, and asks for Biber with
-/// `\biber`. Each compile adds a line to the file `compiles`.
+/// `\biber`. Each compile adds a line to the file `compiles` beside the project, where
+/// `texe watch` does not see it.
 const SHIPOUT: &str = r#"#!/usr/bin/env python3
 import json, pathlib, sys
 
@@ -69,7 +70,7 @@ def write_pdf(path):
 def compile(arguments, how):
     after = lambda name: pathlib.Path(arguments[arguments.index(name) + 1])
     output, work = after("--output"), after("--out-dir")
-    with open("compiles", "a") as log:
+    with open("../compiles", "a") as log:
         log.write(how + " " + " ".join(arguments) + "\n")
     found = []
     lines = pathlib.Path(arguments[0]).read_text().splitlines()
@@ -210,6 +211,7 @@ impl Paper {
 
 const REPORT: &str = include_str!("../schemas/texe.build-report.schema.json");
 const ERROR: &str = include_str!("../schemas/texe.error.schema.json");
+const SAVED: &str = include_str!("../schemas/texe.diagnostics.schema.json");
 const EVENT: &str = include_str!("../schemas/texe.watch-event.schema.json");
 
 #[test]
@@ -223,14 +225,34 @@ fn a_build_passes_the_options_on_and_needs_no_provider_for_bundled_files() {
     assert_eq!(found[0]["code"], "undefined-reference");
     assert_eq!(found[0]["file"], "part/one.tex");
     assert_eq!(found[1]["severity"], "note");
-    let compiles = paper.read("project/compiles");
+    let compiles = paper.read("compiles");
     assert_eq!(compiles.len(), 1, "{compiles:?}");
     assert!(compiles[0].contains(" --shell-escape --engine unicode "));
 
     let paper = Paper::new("Text", "");
     paper.build(REPORT);
-    let compiles = paper.read("project/compiles").concat();
+    let compiles = paper.read("compiles").concat();
     assert!(!compiles.contains("--shell-escape") && !compiles.contains("--engine"));
+}
+
+#[test]
+fn every_build_leaves_its_diagnostics_beside_the_log() {
+    let paper = Paper::new("A \\mistake here", "");
+    let saved = || {
+        let path = ".texe/build/output/main.diagnostics.json";
+        let text = fs::read_to_string(paper.project().join(path)).unwrap();
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        schemas::check(SAVED, &saved).unwrap_or_else(|error| panic!("{error}: {saved:#}"));
+        assert_eq!(saved["root"], "../../..");
+        saved
+    };
+    let answer = paper.build(ERROR);
+    assert_eq!(saved()["status"], "failure");
+    assert_eq!(saved()["diagnostics"], answer["error"]["diagnostics"]);
+    paper.write("Text");
+    let report = paper.build(REPORT);
+    assert_eq!(saved()["status"], "success");
+    assert_eq!(saved()["diagnostics"], report["diagnostics"]);
 }
 
 #[test]
@@ -249,7 +271,7 @@ fn an_error_of_shipout_reaches_people_and_programs_whole() {
     assert_eq!(first["fixes"][0]["replacement"], "\\emph");
     assert_eq!(error["diagnostics"][1]["severity"], "warning");
     assert_eq!(error["previous_artifact"]["retained"], false);
-    assert_eq!(paper.read("project/compiles").len(), 1);
+    assert_eq!(paper.read("compiles").len(), 1);
 
     let output = paper.texe(&["build", "--offline"]).output().unwrap();
     let shown = String::from_utf8(output.stderr).unwrap();
@@ -286,7 +308,7 @@ fn texe_runs_biber_for_a_paper_that_asks_for_it() {
     assert_eq!(report["bibliography_runs"], 1);
     assert_eq!(paper.read("biber-runs").len(), 1);
     // The second compile reads the bibliography.
-    assert_eq!(paper.read("project/compiles").len(), 2);
+    assert_eq!(paper.read("compiles").len(), 2);
     let bibliography = paper.project().join(".texe/build/output/main.bbl");
     assert_eq!(
         fs::read_to_string(bibliography).unwrap(),
@@ -323,7 +345,7 @@ fn a_watched_paper_fails_with_the_answer_of_the_warm_engine() {
     };
     let event = finished();
     assert_eq!(event["event"], "build-succeeded", "{event:#}");
-    let before = paper.read("project/compiles").len();
+    let before = paper.read("compiles").len();
 
     paper.write("A \\mistake here");
     let event = finished();
@@ -331,7 +353,7 @@ fn a_watched_paper_fails_with_the_answer_of_the_warm_engine() {
     let error = &event["error"]["error"];
     assert_eq!(error["diagnostics"][0]["fixes"][0]["column"], 3);
     assert_eq!(error["previous_artifact"]["retained"], true);
-    let compiles = paper.read("project/compiles");
+    let compiles = paper.read("compiles");
     assert_eq!(compiles.len(), before + 1, "{compiles:?}");
     assert!(compiles[before].starts_with("serve "));
 

@@ -312,6 +312,30 @@ pub fn build_project(
     // Held for the whole build, including the fast path: the check reads the
     // published outputs another build could be replacing.
     let _guard = BuildGuard::acquire(&context.build_root)?;
+    let built = run_build(
+        &mut context,
+        options,
+        portable.as_ref(),
+        frozen_packages,
+        original_project_lock.as_deref(),
+        started,
+    );
+    context.save_diagnostics(&built);
+    built
+}
+
+/// The build itself, with the lock held.
+#[allow(clippy::too_many_lines)]
+fn run_build(
+    context: &mut BuildContext<'_>,
+    options: BuildOptions,
+    portable: Option<&serde_json::Value>,
+    frozen_packages: bool,
+    original_project_lock: Option<&[u8]>,
+    started: Instant,
+) -> Result<BuildReport, TexeError> {
+    let (project_root, manifest) = (context.project_root, context.manifest);
+    let toolchain = context.toolchain;
     announce_configuration_warnings(manifest, &context.progress);
     let unmanaged_commands = manifest.uses_unmanaged_commands();
     let cacheable = manifest.toolchain.provider == "managed"
@@ -325,7 +349,7 @@ pub fn build_project(
         // a build that cannot repair it; any other build locks what it lacks.
         && (report.diagnostics.is_empty() || frozen_packages || options.offline)
     {
-        if let Some(environment) = &portable {
+        if let Some(environment) = portable {
             report.environment_fingerprint = environment["id"].as_str().unwrap().into();
         }
         return Ok(report);
@@ -399,7 +423,9 @@ pub fn build_project(
                 project_root,
                 &project_root.join(crate::lockfile::LOCK_NAME),
                 generated::MAX_METADATA,
-            )? != original_project_lock
+            )?
+            .as_deref()
+                != original_project_lock
         {
             return Err(TexeError::SourcesChanged);
         }
@@ -458,11 +484,9 @@ pub fn build_project(
         presentation: context.written_presentation()?,
         engine_passes: state.engine_passes,
         convergence_rounds: state.convergence_rounds,
-        environment_fingerprint: portable
-            .as_ref()
-            .map_or(state.environment.fingerprint, |v| {
-                v["id"].as_str().unwrap().into()
-            }),
+        environment_fingerprint: portable.map_or(state.environment.fingerprint, |v| {
+            v["id"].as_str().unwrap().into()
+        }),
         bibliography_runs,
         index_runs: state.index.runs(),
         cached: false,
@@ -506,6 +530,7 @@ mod environment;
 mod errors;
 mod filesystem;
 mod processor_errors;
+mod saved;
 mod warnings;
 
 use artifact::{BuildTimestamp, PublishedBuild, publish_artifact, resolve_build_timestamp};
@@ -569,6 +594,30 @@ impl<'a> BuildContext<'a> {
             presentation: false,
             progress,
         })
+    }
+
+    /// Leave what a build said beside the engine's log, for editors and others
+    /// that did not start it.
+    fn save_diagnostics(&self, built: &Result<BuildReport, TexeError>) {
+        let Ok(stem) = job_stem(&self.manifest.project.entry) else {
+            return;
+        };
+        let path = self.output_dir.join(format!("{stem}.diagnostics.json"));
+        let (status, list) = match built {
+            // A cached build does not say again what the PDF's own one said.
+            Ok(report) if report.cached && saved::is_of_success(self.project_root, &path) => return,
+            Ok(report) => ("success", report.diagnostics.as_slice()),
+            Err(error) => {
+                let failure = error.failure();
+                (
+                    "failure",
+                    failure.map_or(&[][..], |one| one.diagnostics.as_slice()),
+                )
+            }
+        };
+        if let Err(error) = saved::write(self.project_root, &path, status, list) {
+            eprintln!("texe: warning: could not save the diagnostics: {error}");
+        }
     }
 
     /// Report the previous build when nothing a rebuild would read has moved
@@ -1224,17 +1273,13 @@ impl<'a> BuildContext<'a> {
             .filter(|provider| !state.required_runtime_providers.contains(provider))
             .collect::<Vec<_>>();
         if !providers.is_empty() && frozen {
-            return Err(TexeError::Packages {
+            return Err(TexeError::LockIncomplete {
                 message: format!(
                     "the document needs the font package(s) {}, which texe.lock does not \
                      contain, and `--frozen` forbids changing the lock",
                     providers.join(", ")
                 ),
-                action: "build once without `--frozen` to add them to texe.lock, then commit \
-                         the lock"
-                    .to_string(),
-                network: false,
-                forbidden: true,
+                paper: None,
             });
         }
         let languages_changed =

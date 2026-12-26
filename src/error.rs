@@ -104,8 +104,8 @@ pub enum TexeError {
         /// from the missing file, is what the user must act on.
         forbidden: bool,
     },
-    /// The document loaded files that the lock does not have, and `--frozen`
-    /// forbids adding them.
+    /// The document needs files or fonts that the lock does not have, and
+    /// `--frozen` forbids adding them.
     #[error("{message}")]
     LockIncomplete {
         /// The files, and why texe does not add them.
