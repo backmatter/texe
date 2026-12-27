@@ -362,8 +362,7 @@ fn run_makeindex(
     if output.status.success() {
         return Ok(());
     }
-    let processor_log = super::generated::text_local(&control.log, super::generated::MAX_METADATA)
-        .unwrap_or_default();
+    let processor_log = super::generated::log_local(&control.log).unwrap_or_default();
     let detail = if processor_log.trim().is_empty() {
         format!(
             "{}\n{}",

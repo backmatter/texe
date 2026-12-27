@@ -862,11 +862,9 @@ fn validate_generated_format(
     {
         return Ok(());
     }
-    let log = super::generated::text_local(
-        &build.formats.join(format!("{}.log", build.recipe.name)),
-        super::generated::MAX_METADATA,
-    )
-    .unwrap_or_default();
+    let log =
+        super::generated::log_local(&build.formats.join(format!("{}.log", build.recipe.name)))
+            .unwrap_or_default();
     let detail = if log.is_empty() {
         format!(
             "{}\n{}",

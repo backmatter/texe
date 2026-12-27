@@ -693,9 +693,7 @@ fn run_bibliography_processor(
         || control.path.with_extension("blg"),
         BibtexControlProxy::blg,
     );
-    let processor_log =
-        super::generated::text_local(&processor_log_path, super::generated::MAX_METADATA)
-            .unwrap_or_default();
+    let processor_log = super::generated::log_local(&processor_log_path).unwrap_or_default();
     if output.status.success() {
         if let Some(proxy) = &bibtex_proxy {
             proxy.publish(control)?;

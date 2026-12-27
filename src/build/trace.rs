@@ -550,8 +550,7 @@ fn canonical_root(root: &Path) -> Result<PathBuf, TexeError> {
 }
 
 pub(super) fn runtime_provider_requirements(log_path: &Path) -> Vec<String> {
-    let log =
-        super::generated::text_local(log_path, super::generated::MAX_METADATA).unwrap_or_default();
+    let log = super::generated::log_local(log_path).unwrap_or_default();
     let mut providers = BTreeSet::new();
     for line in logical_log_lines(&log) {
         if let Some(provider) = missing_pdftex_type1_provider(line.as_ref()) {
@@ -559,7 +558,7 @@ pub(super) fn runtime_provider_requirements(log_path: &Path) -> Vec<String> {
         }
     }
     let missfont = log_path.with_file_name("missfont.log");
-    for line in super::generated::text_local(&missfont, super::generated::MAX_METADATA)
+    for line in super::generated::log_local(&missfont)
         .unwrap_or_default()
         .lines()
     {
@@ -1473,6 +1472,26 @@ No file LGRcmr.fd.
             runtime_provider_requirements(&log),
             vec!["cm-super".to_string(), "ec".to_string()]
         );
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_does_not_hide_missing_fonts() {
+        let directory = tempfile::tempdir().expect("temporary engine output");
+        let log = directory.path().join("document.log");
+        let missfont = directory.path().join("missfont.log");
+        let expected = ["cm-super", "ec"];
+        fs::write(
+            &log,
+            b"[]\\T1/cmr/m/n/10 f\xfcr\n\
+              pdftex (file ecrm3583): Font ecrm3583 at 600 not found\n",
+        )
+        .expect("engine log");
+        assert_eq!(runtime_provider_requirements(&log), expected);
+
+        fs::write(&log, b"ordinary TeX log\n").expect("engine log");
+        fs::write(&missfont, b"mktextfm f\xfcr\nmktexpk --dpi 600 ecrm3583\n")
+            .expect("missfont log");
+        assert_eq!(runtime_provider_requirements(&log), expected);
     }
 
     #[test]

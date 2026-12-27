@@ -666,7 +666,7 @@ impl<'a> BuildContext<'a> {
         if !self.manages_languages() {
             return Vec::new();
         }
-        let log = generated::text_local(log_path, generated::MAX_METADATA).unwrap_or_default();
+        let log = generated::log_local(log_path).unwrap_or_default();
         let requests = state.languages.requests.iter().cloned().collect::<Vec<_>>();
         fidelity::warnings(
             &log,

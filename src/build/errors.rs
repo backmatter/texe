@@ -40,8 +40,7 @@ impl BuildContext<'_> {
 
     /// Why an engine has failed.
     pub(super) fn engine_failure(&self, run: &EngineRun) -> TexeError {
-        let limit = super::generated::MAX_METADATA;
-        let log = super::generated::text_local(&run.log_path, limit).unwrap_or_default();
+        let log = super::generated::log_local(&run.log_path).unwrap_or_default();
         let stdout = String::from_utf8_lossy(&run.stdout);
         let stderr = String::from_utf8_lossy(&run.stderr);
         // The native engine says itself what is wrong.
@@ -136,8 +135,7 @@ impl BuildContext<'_> {
         if self.toolchain.engine == "shipout" {
             return run.diagnostics.clone();
         }
-        let limit = super::generated::MAX_METADATA;
-        let Ok(log) = super::generated::text_local(&run.log_path, limit) else {
+        let Ok(log) = super::generated::log_local(&run.log_path) else {
             return Vec::new();
         };
         let names = self.names();

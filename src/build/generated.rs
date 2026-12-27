@@ -247,6 +247,13 @@ pub(crate) fn text_local(path: &Path, limit: u64) -> Result<String, TexeError> {
     String::from_utf8(read_local(path, limit)?).map_err(|_| invalid(path))
 }
 
+/// The log of an engine or a processor. They write raw bytes, such as a word in
+/// the encoding of its font, so one of these must not hide the rest.
+pub(crate) fn log_local(path: &Path) -> Result<String, TexeError> {
+    let bytes = read_local(path, MAX_METADATA)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub(crate) fn optional(
     project: &Path,
     expected_root: &Path,

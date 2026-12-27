@@ -288,8 +288,7 @@ impl BuildContext<'_> {
             Warm::Failed(result) => {
                 let stem = job_stem(&self.manifest.project.entry)?;
                 let log = self.output_dir.join(format!("{stem}.log"));
-                let details = generated::text_local(&log, generated::MAX_METADATA);
-                let details = details.unwrap_or_default();
+                let details = generated::log_local(&log).unwrap_or_default();
                 return Err(self.failure(result.diagnostics, Some(&log), details));
             }
         };

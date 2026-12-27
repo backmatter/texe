@@ -104,7 +104,7 @@ fn languages_without_patterns(log: &str) -> BTreeSet<String> {
         .join(" ");
     let mut languages = BTreeSet::new();
     for (start, _) in text.match_indices("No hyphenation patterns were ") {
-        let tail = &text[start..(start + 240).min(text.len())];
+        let tail = &text[start..text.floor_char_boundary(start + 240)];
         let Some(open) = tail.find(['\'', '`']) else {
             continue;
         };
@@ -246,6 +246,13 @@ mat.
             languages_without_patterns("Overfull \\hbox in paragraph"),
             BTreeSet::new()
         );
+    }
+
+    #[test]
+    fn a_language_is_found_in_a_log_with_a_character_across_the_searched_part() {
+        let log = "No hyphenation patterns were loaded for `french' ";
+        let log = format!("{log}{}für", "x".repeat(240 - log.len() - "f".len() - 1));
+        assert_eq!(languages_without_patterns(&log), names(&["french"]));
     }
 
     #[test]

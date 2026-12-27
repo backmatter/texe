@@ -322,6 +322,54 @@ fn texe_runs_biber_for_a_paper_that_asks_for_it() {
     );
 }
 
+/// pdfTeX writes the text of a wide line in the encoding of its font.
+const PDFLATEX: &str = r#"#!/usr/bin/env python3
+import pathlib, sys
+if sys.argv[1] == "--version":
+    sys.exit(print("pdfTeX 0.0.0"))
+output = [one for one in sys.argv if one.startswith("-output-directory=")][0]
+output = pathlib.Path(output.removeprefix("-output-directory="))
+broken = "\\mistake" in pathlib.Path("main.tex").read_text()
+(output / "main.aux").write_text("\\relax\n")
+(output / "main.log").write_bytes(
+    b"This is pdfTeX\n"
+    b"Overfull \\hbox (9.0pt too wide) in paragraph at lines 3--3\n[]\\T1/cmr/m/n/10 f\xfcr\n\n"
+    + (b"! Undefined control sequence.\nl.3 \\mistake\n" if broken else
+       b"LaTeX Warning: Reference `a' on page 1 undefined on input line 3.\n\n"))
+if broken:
+    sys.exit(1)
+(output / "main.pdf").write_bytes(pathlib.Path("figure.pdf").read_bytes())
+"#;
+
+#[test]
+fn a_byte_that_is_not_utf8_does_not_hide_what_a_log_says() {
+    let paper = Paper::new("Text", "");
+    paper.build(REPORT);
+    let project = paper.project();
+    fs::rename(project.join("main.pdf"), project.join("figure.pdf")).unwrap();
+    fs::remove_file(project.join("texe.lock")).unwrap();
+    let kpsewhich = "#!/bin/sh\nfor one in 1 2 3 4 5; do echo /usr; done\n";
+    for (name, body) in [("pdflatex", PDFLATEX), ("kpsewhich", kpsewhich)] {
+        fs::write(paper.tools().join(name), body).unwrap();
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(paper.tools().join(name), mode).unwrap();
+    }
+    let manifest = fs::read_to_string(project.join("texe.toml")).unwrap();
+    let manifest = manifest.replace("shipout", "pdflatex");
+    fs::write(project.join("texe.toml"), manifest).unwrap();
+
+    let report = paper.build(REPORT);
+    assert_eq!(report["warning_count"], 1, "{report:#}");
+    assert_eq!(report["diagnostics"][0]["code"], "undefined-reference");
+
+    paper.write("\\mistake");
+    let error = &paper.build(ERROR)["error"];
+    assert_eq!(
+        error["diagnostics"][0]["code"], "undefined-command",
+        "{error:#}"
+    );
+}
+
 /// It is stopped with the test.
 struct Watch(Child);
 
