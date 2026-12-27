@@ -6,14 +6,14 @@ use crate::config::{
     InitRequest, ProjectManifest, StarterDocument, StarterTemplate, configure_init,
     init_project_with_starter,
 };
-use crate::integrations;
+use crate::integrations::{self, IntegrationReport};
 use crate::{TexeError, ux};
 
 pub(crate) fn run_init(
     args: &InitArgs,
     open_vscode: bool,
     presentation: ux::Presentation,
-) -> Result<Vec<String>, TexeError> {
+) -> Result<IntegrationReport, TexeError> {
     let path = args.path.as_path();
     let terminals = ux::TerminalCapabilities::detect();
     let request = InitRequest {
@@ -35,7 +35,7 @@ pub(crate) fn run_init(
     };
     let outcome = init_project_with_starter(path, &settings.entry, &settings.engine, &starter)?;
     let manifest = ProjectManifest::load(&outcome.manifest)?;
-    let integration_messages = configure_integrations(
+    let report = configure_integrations(
         args,
         &manifest,
         open_vscode,
@@ -49,19 +49,19 @@ pub(crate) fn run_init(
             "engine": settings.engine,
             "git": args.git,
             "vscode": args.vscode,
-            "integration_messages": &integration_messages,
+            "integration_messages": report.messages,
         }))?;
-        return Ok(integration_messages);
+        return Ok(report);
     }
     if presentation.quiet {
-        return Ok(integration_messages);
+        return Ok(report);
     }
     println!("initialized {}", outcome.manifest.display());
     for created in &outcome.created_files {
         println!("created {}", path.join(created).display());
     }
     println!("engine: {}", settings.engine);
-    for message in &integration_messages {
+    for message in &report.messages {
         println!("{message}");
     }
     println!();
@@ -70,7 +70,7 @@ pub(crate) fn run_init(
     } else {
         println!("next: run `texe build --project {}`", quoted_path(path));
     }
-    Ok(integration_messages)
+    Ok(report)
 }
 
 fn configure_integrations(
@@ -78,25 +78,25 @@ fn configure_integrations(
     manifest: &ProjectManifest,
     open_vscode: bool,
     allow_prompts: bool,
-) -> Vec<String> {
-    let mut messages = Vec::new();
+) -> IntegrationReport {
+    let mut combined = IntegrationReport::default();
     if args.git {
         match integrations::setup_git(&args.path, manifest) {
-            Ok(report) => messages.extend(report.messages),
-            Err(error) => messages.push(format!(
+            Ok(report) => combined.append(report),
+            Err(error) => combined.warn(format!(
                 "Git setup could not be completed ({error}); the paper is still ready"
             )),
         }
     }
     if args.vscode {
         match integrations::setup_vscode(&args.path, open_vscode, allow_prompts) {
-            Ok(report) => messages.extend(report.messages),
-            Err(error) => messages.push(format!(
+            Ok(report) => combined.append(report),
+            Err(error) => combined.warn(format!(
                 "VS Code setup could not be completed ({error}); the paper is still ready and can be opened manually"
             )),
         }
     }
-    messages
+    combined
 }
 
 fn default_paper_title(path: &Path) -> String {

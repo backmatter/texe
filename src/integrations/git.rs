@@ -29,9 +29,8 @@ pub(crate) fn setup_git(
     };
     let repository = match git(&["rev-parse", "--show-toplevel"]) {
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            report.messages.push(
-                "Git is not installed; skipped version-control setup without changing the paper"
-                    .to_string(),
+            report.warn(
+                "Git is not installed; skipped version-control setup without changing the paper",
             );
             return Ok(report);
         }
@@ -49,7 +48,7 @@ pub(crate) fn setup_git(
                 .lines()
                 .next()
                 .map_or_else(|| init.status.to_string(), str::to_string);
-            report.messages.push(format!(
+            report.warn(format!(
                 "Git could not be initialized ({reason}); the paper is still ready"
             ));
             return Ok(report);

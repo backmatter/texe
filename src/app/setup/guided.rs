@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use crate::app::build_command::run_build_in_flow;
 use crate::app::setup::init::{quoted_path, run_init};
@@ -93,7 +92,7 @@ fn prompt_guided_setup(current: &Path) -> Result<GuidedSetup, TexeError> {
             .initial_value(false)
             .interact(),
     )?;
-    let vscode_default = command_available("code");
+    let vscode_default = integrations::vscode_available();
     let vscode_prompt = if vscode_default {
         "Set up VS Code and install missing LaTeX extensions? (Recommended)"
     } else {
@@ -161,8 +160,8 @@ fn create_guided_project(
             ..presentation
         },
     );
-    let integration_messages = match result {
-        Ok(messages) => messages,
+    let created = match result {
+        Ok(report) => report,
         Err(error) => {
             create.clear();
             ux::prompt(cliclack::log::error("Could not create the paper"))?;
@@ -171,18 +170,8 @@ fn create_guided_project(
     };
     create.clear();
     ux::prompt(cliclack::log::step("Created project files"))?;
-    for message in integration_messages.iter().filter(|message| {
-        [
-            "could not",
-            "unavailable",
-            "not installed",
-            "returned",
-            "skipped",
-        ]
-        .iter()
-        .any(|needle| message.to_ascii_lowercase().contains(needle))
-    }) {
-        ux::prompt(cliclack::log::warning(message))?;
+    for warning in &created.warnings {
+        ux::prompt(cliclack::log::warning(warning))?;
     }
     if matches!(action, SetupReview::CreateAndBuild) {
         run_build_in_flow(
@@ -194,22 +183,25 @@ fn create_guided_project(
             true,
         )?;
     }
+    let mut opened = false;
     if setup.vscode {
-        for message in integrations::open_vscode(&path)?.messages {
-            if message.contains("unavailable") {
-                ux::prompt(cliclack::log::warning(message))?;
-            } else {
+        let report = integrations::open_vscode(&path)?;
+        opened = report.opened;
+        for message in &report.messages {
+            if opened {
                 ux::prompt(cliclack::log::step(message))?;
+            } else {
+                ux::prompt(cliclack::log::warning(message))?;
             }
         }
     }
-    finish_guided_setup(&path, action, setup.vscode)
+    finish_guided_setup(&path, action, opened)
 }
 
-fn finish_guided_setup(path: &Path, action: SetupReview, vscode: bool) -> Result<(), TexeError> {
+fn finish_guided_setup(path: &Path, action: SetupReview, opened: bool) -> Result<(), TexeError> {
     let source = path.join("main.tex");
     let built = matches!(action, SetupReview::CreateAndBuild);
-    let message = if built && vscode {
+    let message = if built && opened {
         let pdf = path.join("main.pdf");
         format!(
             "Source  {}\nPDF     {}\n\nVS Code is opening the source left and PDF right.\nChoose Trust if prompted; saving main.tex rebuilds\nand refreshes the PDF.",
@@ -283,16 +275,6 @@ fn title_from_project_name(name: &str) -> String {
     } else {
         words.join(" ")
     }
-}
-
-fn command_available(command: &str) -> bool {
-    crate::process::command(command)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 fn show_setup_review(current: &Path, setup: &GuidedSetup) -> Result<(), TexeError> {

@@ -19,6 +19,19 @@ fn code_command() -> Command {
     crate::process::command(if cfg!(windows) { "code.cmd" } else { "code" })
 }
 
+fn code_version() -> std::io::Result<std::process::ExitStatus> {
+    code_command()
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+}
+
+pub(crate) fn vscode_available() -> bool {
+    code_version().is_ok_and(|status| status.success())
+}
+
 pub(crate) fn setup_vscode(
     root: &Path,
     open: bool,
@@ -63,24 +76,17 @@ pub(crate) fn setup_vscode(
             .to_string(),
     );
 
-    let code_available = match code_command()
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
+    let code_available = match code_version() {
         Ok(status) if status.success() => true,
         Ok(status) => {
-            report.messages.push(format!(
+            report.warn(format!(
                 "the VS Code command returned {status}; setup finished, but VS Code was not opened"
             ));
             false
         }
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            report.messages.push(
-                "the VS Code command is unavailable; setup finished, but VS Code was not opened"
-                    .to_string(),
+            report.warn(
+                "the VS Code command is unavailable; setup finished, but VS Code was not opened",
             );
             false
         }
@@ -95,7 +101,7 @@ pub(crate) fn setup_vscode(
         ensure_citet(&mut report);
     }
     if open && code_available {
-        report.messages.extend(open_vscode(root)?.messages);
+        report.append(open_vscode(root)?);
     }
     Ok(report)
 }
@@ -108,15 +114,15 @@ const TEX_LS_EXTENSION: &str = "backmatter.tex-ls";
 const MAX_CITET_VSIX_BYTES: u64 = 64 * 1024 * 1024;
 
 fn ensure_citet(report: &mut IntegrationReport) {
-    report.messages.push(match install_citet(CITET_VSIX_URL) {
-        Ok(()) => {
+    match install_citet(CITET_VSIX_URL) {
+        Ok(()) => report.messages.push(
             "installed the latest Citet extension from citet.eu and tex-ls from the VS Code Marketplace"
-                .into()
-        }
-        Err(failure) => format!(
-            "{failure}; install {CITET_VSIX_URL} with \"Extensions: Install from VSIX...\" or use `texe build` in a terminal"
+                .into(),
         ),
-    });
+        Err(failure) => report.warn(format!(
+            "{failure}; install {CITET_VSIX_URL} with \"Extensions: Install from VSIX...\" or use `texe build` in a terminal"
+        )),
+    }
 }
 
 /// Download Citet, hand it to VS Code with tex-ls, and remove the download.
@@ -198,12 +204,16 @@ fn download_citet(url: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn open_vscode(root: &Path) -> Result<IntegrationReport, TexeError> {
+    open_with(code_command(), root)
+}
+
+fn open_with(mut code: Command, root: &Path) -> Result<IntegrationReport, TexeError> {
     let manifest = settings::project_manifest(root)?;
     let targets = open_targets(root, &manifest);
     let source = &targets[0];
     let pdf = targets.get(1);
     let mut report = IntegrationReport::default();
-    match code_command()
+    match code
         .arg(root)
         .args(&targets)
         .stdin(Stdio::null())
@@ -223,10 +233,11 @@ pub(crate) fn open_vscode(root: &Path) -> Result<IntegrationReport, TexeError> {
                 },
             );
             report.messages.push(message);
+            report.opened = true;
         }
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => report
-            .messages
-            .push("the VS Code command is unavailable; open the paper folder manually".to_string()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            report.warn("the VS Code command is unavailable; open the paper folder manually");
+        }
         Err(source) => {
             return Err(TexeError::Spawn {
                 tool: PathBuf::from("code"),
@@ -257,6 +268,7 @@ pub(crate) fn configure_vscode(root: &Path, replace: bool) -> Result<Integration
     settings::configure(root, replace)?;
     Ok(IntegrationReport {
         messages: vec!["updated texe's VS Code settings".into()],
+        ..IntegrationReport::default()
     })
 }
 
@@ -264,6 +276,7 @@ pub(crate) fn configure_vscode_owned(root: &Path) -> Result<IntegrationReport, T
     settings::configure_owned(root)?;
     Ok(IntegrationReport {
         messages: vec!["updated texe-owned VS Code settings; preserved user overrides".into()],
+        ..IntegrationReport::default()
     })
 }
 
@@ -330,11 +343,9 @@ mod tests {
         assert!(failure.contains("404"), "{failure}");
     }
 
-    #[test]
-    fn launches_vscode_from_a_directory_with_spaces() {
-        let scratch = tempfile::tempdir().expect("temporary directory");
-        let bin = scratch.path().join("VS Code/bin");
-        fs::create_dir_all(&bin).expect("launcher directory");
+    /// Put a stand-in for the VS Code launcher into a new directory.
+    fn launcher(bin: &std::path::Path) -> std::path::PathBuf {
+        fs::create_dir_all(bin).expect("launcher directory");
         let launcher = bin.join(if cfg!(windows) { "code.cmd" } else { "code" });
         fs::write(
             &launcher,
@@ -351,6 +362,14 @@ mod tests {
             fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))
                 .expect("executable launcher");
         }
+        launcher
+    }
+
+    #[test]
+    fn launches_vscode_from_a_directory_with_spaces() {
+        let scratch = tempfile::tempdir().expect("temporary directory");
+        let bin = scratch.path().join("VS Code/bin");
+        launcher(&bin);
         let output = super::code_command()
             .env("PATH", &bin)
             .arg("--version")
@@ -361,6 +380,28 @@ mod tests {
             String::from_utf8_lossy(&output.stdout).trim(),
             "native-launcher"
         );
+    }
+
+    #[test]
+    fn opening_reports_whether_vscode_started() {
+        let scratch = tempfile::tempdir().expect("temporary directory");
+        let paper = scratch.path().join("unavailable paper");
+        fs::create_dir(&paper).expect("paper");
+        fs::write(
+            paper.join("texe.toml"),
+            toml::to_string(&manifest()).expect("manifest text"),
+        )
+        .expect("manifest");
+        let open = |code| super::open_with(super::Command::new(code), &paper).expect("open");
+        let missing = open(scratch.path().join("no-launcher"));
+        assert!(!missing.opened);
+        assert_eq!(missing.warnings, missing.messages);
+        assert_eq!(missing.warnings.len(), 1);
+
+        let started = open(launcher(&scratch.path().join("bin")));
+        assert!(started.opened);
+        assert_eq!(started.messages.len(), 1);
+        assert!(started.warnings.is_empty(), "{:?}", started.warnings);
     }
 
     fn manifest() -> ProjectManifest {

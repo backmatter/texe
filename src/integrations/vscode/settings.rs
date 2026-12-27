@@ -370,6 +370,7 @@ pub(crate) fn remove(root: &Path) -> Result<IntegrationReport, TexeError> {
         messages: vec![
             "removed texe-owned VS Code settings; later user edits were preserved".into(),
         ],
+        ..IntegrationReport::default()
     })
 }
 
