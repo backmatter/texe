@@ -357,7 +357,12 @@ fn run_build(
     if toolchain.engine == "shipout"
         && let Some((prepared, artifact, result)) = context.warm_edit(original_project_lock)?
     {
-        let published = publish_artifact(project_root, &artifact, prepared.project_lock())?;
+        let published = publish_artifact(
+            project_root,
+            &manifest.project.entry,
+            &artifact,
+            prepared.project_lock(),
+        )?;
         let environment_fingerprint = prepared.environment_fingerprint().to_string();
         return Ok(BuildReport {
             schema: "texe.build-report/v1".to_string(),
@@ -432,12 +437,18 @@ fn run_build(
         if portable.is_some() {
             artifact::publish_artifact_at(
                 project_root,
+                &manifest.project.entry,
                 &internal_artifact,
                 &project_lock,
                 &context.build_root.join("texe.lock"),
             )
         } else {
-            publish_artifact(project_root, &internal_artifact, &project_lock)
+            publish_artifact(
+                project_root,
+                &manifest.project.entry,
+                &internal_artifact,
+                &project_lock,
+            )
         }
     };
     let published = if protected_publication {
