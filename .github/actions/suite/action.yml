@@ -15,7 +15,10 @@ runs:
       run: |
         revision="$(grep -Eo '[0-9a-f]{40}' suite.lock.toml)"
         echo "revision=$revision" >> "$GITHUB_OUTPUT"
-        echo "image=$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+        # A Linux binary needs the glibc of its image or newer. A macOS binary runs on
+        # any image, so the release can use what CI built.
+        if [[ "$RUNNER_OS" == "macOS" ]]; then image=macos; else image="$ImageOS"; fi
+        echo "image=$image-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
 
     - name: Restore Rust dependencies
       uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
