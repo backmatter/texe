@@ -1,12 +1,30 @@
 //! Exercise the real single-process sandbox entry point, rather than applying
 //! restrictions to the Cargo test runner or relying on mocked file operations.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::fs;
+use std::io::BufRead as _;
+use std::os::unix::process::CommandExt as _;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+#[path = "support/tools.rs"]
+mod tools;
+
+/// A Python program in the sandbox, to which arguments can be added.
+fn sandboxed_python(policy: &Value, code: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_texe"));
+    command
+        .args(["__sandbox-run", "--policy", &policy.to_string()])
+        .args(["--executable", "/usr/bin/python3", "--", "-c", code])
+        .process_group(0);
+    command
+}
+
 #[test]
 fn private_disk_watchdog_stops_regular_unlinked_and_many_file_writers_but_keeps_warm_jobs() {
-    use std::fs;
-    use std::os::unix::process::CommandExt;
-    use std::process::Command;
     let code = r"
 import os, pathlib, sys, time
 build, kind = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -46,20 +64,9 @@ raise AssertionError('the output watchdog did not stop the writer')
             "private_output_bytes": if kind == "files" {1024 * 1024} else {64 * 1024},
             "private_output_entries": if kind == "files" {8} else {100_000}
         });
-        let result = Command::new(env!("CARGO_BIN_EXE_texe"))
-            .args([
-                "__sandbox-run",
-                "--policy",
-                &policy.to_string(),
-                "--executable",
-                "/usr/bin/python3",
-                "--",
-                "-c",
-                code,
-            ])
+        let result = sandboxed_python(&policy, code)
             .arg(&build)
             .arg(kind)
-            .process_group(0)
             .output()
             .unwrap();
         if kind == "warm" {
@@ -96,13 +103,8 @@ raise AssertionError('the output watchdog did not stop the writer')
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_engine_can_reserve_its_guard_arena_without_raising_committed_memory_limits() {
-    use std::fs;
-    use std::os::unix::process::CommandExt;
-    use std::process::Command;
-
     let fixture = tempfile::tempdir().unwrap();
     let project = fixture.path().join("project");
     let build = project.join(".texe/build");
@@ -144,19 +146,8 @@ print('sparse arena and committed memory limits verified')
             "execute_roots": [],
             "sparse_arena": sparse
         });
-        let result = Command::new(env!("CARGO_BIN_EXE_texe"))
-            .args([
-                "__sandbox-run",
-                "--policy",
-                &policy.to_string(),
-                "--executable",
-                "/usr/bin/python3",
-                "--",
-                "-c",
-                code,
-                if sparse { "true" } else { "false" },
-            ])
-            .process_group(0)
+        let result = sandboxed_python(&policy, code)
+            .arg(sparse.to_string())
             .output()
             .unwrap();
         assert!(
@@ -167,14 +158,9 @@ print('sparse arena and committed memory limits verified')
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 #[allow(clippy::too_many_lines)]
 fn protected_compiler_preserves_sources_and_denies_network_and_metadata_mutation() {
-    use std::fs;
-    use std::os::unix::process::CommandExt;
-    use std::process::Command;
-
     let fixture = tempfile::tempdir().unwrap();
     let project = fixture.path().join("project");
     let build = project.join(".texe/build");
@@ -242,21 +228,10 @@ assert libc.syscall(999) == -1
 assert ctypes.get_errno() == errno.EPERM
 print('protected compiler verified')
 ";
-    let result = Command::new(env!("CARGO_BIN_EXE_texe"))
-        .args([
-            "__sandbox-run",
-            "--policy",
-            &policy.to_string(),
-            "--executable",
-            "/usr/bin/python3",
-            "--",
-            "-c",
-            code,
-        ])
+    let result = sandboxed_python(&policy, code)
         .args([&project, &build, &resources, &outside])
         .env("CITET_ACCESS_TOKEN", "must-not-reach-compiler")
         .env("AWS_SECRET_ACCESS_KEY", "must-not-reach-compiler")
-        .process_group(0)
         .output()
         .unwrap();
     assert!(
@@ -280,14 +255,8 @@ print('protected compiler verified')
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn killing_the_parent_stops_the_compiler_and_its_background_helper() {
-    use std::fs;
-    use std::io::BufRead;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
     let fixture = tempfile::tempdir().unwrap();
     let project = fixture.path().join("project");
     let build = project.join(".texe/environments/test-environment/build");
@@ -365,17 +334,12 @@ else:
 /// A compiler is untrusted input's interpreter, so `--protected` has to hold for
 /// a native engine found on `PATH` too. This one attempts what a hostile document could
 /// and leaves a mark where it may, so the test cannot pass by never running it.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn protected_system_native_engine_cannot_write_project_sources_or_see_home() {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
     let fixture = tempfile::tempdir().unwrap();
     let project = fixture.path().join("project");
     let tools = fixture.path().join("tools");
     fs::create_dir_all(&project).unwrap();
-    fs::create_dir_all(&tools).unwrap();
     let source = b"research source\n";
     fs::write(project.join("main.tex"), source).unwrap();
     fs::write(
@@ -399,22 +363,6 @@ trace_adapter = {}
     .unwrap();
     let escaped = fixture.path().join("escaped");
     let ran = project.join(".texe/build/ran");
-    let package_manager = r#"#!/usr/bin/python3
-import json, pathlib, sys
-arguments = sys.argv[1:]
-if "capabilities" in arguments:
-    print(json.dumps({
-        "schema": "pqty.capabilities/v1", "version": "0.0.0", "lock_schema": "pqty.lock/v1",
-        "environment_schema": "pqty.env/v1", "trace_schema": "pqty.trace/v1",
-        "trace_report_schema": "pqty.trace-report/v1",
-        "convergence_report_schema": "pqty.convergence-report/v1",
-        "progress_schema": "pqty.progress/v1", "bundle_schema": "pqty.bundle/v1",
-    }))
-elif "lock" in arguments:
-    pathlib.Path(arguments[arguments.index("--output") + 1]).write_text('{"schema":"pqty.lock/v1"}')
-elif "env" in arguments:
-    print(json.dumps({"schema": "pqty.env/v1", "fingerprint": "sha256:" + "a" * 64}))
-"#;
     // Plain sh: the sandbox's system-call filter also refuses interpreters it
     // does not know, which would stop this before it tried anything.
     let shipout = format!(
@@ -428,15 +376,15 @@ elif "env" in arguments:
         source = project.join("main.tex").display(),
         escaped = escaped.display(),
     );
-    for (name, body) in [
-        ("pqty", package_manager),
-        ("pqty-fls", "#!/bin/sh\nexit 0\n"),
-        ("kpsewhich", "#!/bin/sh\nexit 0\n"),
-        ("shipout", shipout.as_str()),
-    ] {
-        fs::write(tools.join(name), body).unwrap();
-        fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    tools::install(
+        &tools,
+        &[
+            ("pqty", tools::PQTY),
+            ("pqty-fls", "#!/bin/sh\nexit 0\n"),
+            ("kpsewhich", "#!/bin/sh\nexit 0\n"),
+            ("shipout", &shipout),
+        ],
+    );
 
     let mut build = Command::new(env!("CARGO_BIN_EXE_texe"));
     build

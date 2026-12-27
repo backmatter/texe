@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Lines};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 
@@ -12,42 +11,8 @@ use serde_json::Value;
 
 #[path = "support/schemas.rs"]
 mod schemas;
-
-/// It accepts a trace only if the lock has to provide nothing for it. Each environment
-/// adds a line to the file `environments` beside the project.
-const PQTY: &str = r#"#!/usr/bin/env python3
-import json, pathlib, sys
-arguments = sys.argv[1:]
-after = lambda name: pathlib.Path(arguments[arguments.index(name) + 1])
-if "capabilities" in arguments:
-    print(json.dumps({
-        "schema": "pqty.capabilities/v1", "version": "0.0.0", "lock_schema": "pqty.lock/v1",
-        "environment_schema": "pqty.env/v1", "trace_schema": "pqty.trace/v1",
-        "trace_report_schema": "pqty.trace-report/v1",
-        "convergence_report_schema": "pqty.convergence-report/v1",
-        "progress_schema": "pqty.progress/v1", "bundle_schema": "pqty.bundle/v1",
-    }))
-elif "lock" in arguments:
-    after("--output").write_text('{"schema":"pqty.lock/v1","stage":"exact"}')
-elif "env" in arguments:
-    with open(pathlib.Path(__file__).parent.parent / "environments", "a") as log:
-        log.write("env\n")
-    print(json.dumps({"schema": "pqty.env/v1", "fingerprint": "sha256:" + "a" * 64}))
-elif "check-trace" in arguments:
-    if "absent.sty" in after("--trace").read_text():
-        sys.exit("pqty: lock is missing absent.sty")
-elif "converge" in arguments:
-    inputs = json.loads(after("--trace").read_text())["inputs"]
-    wanted = [
-        {"requested": one["requested"], "kind": "tex", "reason": "no-provider"}
-        for one in inputs if one["scope"] == "package"
-    ]
-    print(json.dumps({
-        "schema": "pqty.convergence-report/v1",
-        "status": "unresolved" if wanted else "stable", "unresolved": wanted,
-    }))
-    sys.exit(1 if wanted else 0)
-"#;
+#[path = "support/tools.rs"]
+mod tools;
 
 /// It finds a mistake where the paper says `\mistake`, asks for Biber with `\biber`, and
 /// does not finish its report with `\cut`. Each compile adds a line to the file `compiles` beside the project, where
@@ -140,17 +105,16 @@ impl Paper {
         let paper = Self { directory };
         let (project, tools) = (paper.project(), paper.tools());
         fs::create_dir_all(project.join("part")).unwrap();
-        fs::create_dir_all(&tools).unwrap();
-        for (name, body) in [
-            ("pqty", PQTY),
-            ("pqty-fls", "#!/bin/sh\nexit 0\n"),
-            ("kpsewhich", "#!/bin/sh\nexit 0\n"),
-            ("shipout", FAKE_ENGINE),
-            ("own-biber", BIBER),
-        ] {
-            fs::write(tools.join(name), body).unwrap();
-            fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        tools::install(
+            &tools,
+            &[
+                ("pqty", tools::PQTY),
+                ("pqty-fls", "#!/bin/sh\nexit 0\n"),
+                ("kpsewhich", "#!/bin/sh\nexit 0\n"),
+                ("shipout", FAKE_ENGINE),
+                ("own-biber", BIBER),
+            ],
+        );
         fs::write(project.join("part/one.tex"), "\\ref{a}\n").unwrap();
         paper.write(source);
         let tool = |name: &str| toml::Value::from(tools.join(name).to_string_lossy().into_owned());
@@ -362,11 +326,8 @@ fn a_byte_that_is_not_utf8_does_not_hide_what_a_log_says() {
     fs::rename(project.join("main.pdf"), project.join("figure.pdf")).unwrap();
     fs::remove_file(project.join("texe.lock")).unwrap();
     let kpsewhich = "#!/bin/sh\nfor one in 1 2 3 4 5; do echo /usr; done\n";
-    for (name, body) in [("pdflatex", PDFLATEX), ("kpsewhich", kpsewhich)] {
-        fs::write(paper.tools().join(name), body).unwrap();
-        let mode = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(paper.tools().join(name), mode).unwrap();
-    }
+    let tools = [("pdflatex", PDFLATEX), ("kpsewhich", kpsewhich)];
+    tools::install(&paper.tools(), &tools);
     let manifest = fs::read_to_string(project.join("texe.toml")).unwrap();
     let manifest = manifest.replace("shipout", "pdflatex");
     fs::write(project.join("texe.toml"), manifest).unwrap();
