@@ -300,15 +300,12 @@ impl Progress {
         }
         // pqty announces a request before the host answers it.
         set_waiting_host(match &event {
-            PqtyProgressEvent::Start { url, .. } => Some(host_of(url)),
+            PqtyProgressEvent::Start(start) => Some(host_of(&start.url)),
             _ => None,
         });
         let refines_package_estimate = matches!(
             &event,
-            PqtyProgressEvent::Plan {
-                category: DownloadCategory::Packages,
-                ..
-            }
+            PqtyProgressEvent::Plan(plan) if plan.category == DownloadCategory::Packages
         );
         let mut inner = self.inner.lock().expect("progress mutex");
         let first_package_plan = refines_package_estimate
@@ -335,10 +332,9 @@ impl Progress {
                     plain.wrote_line(Instant::now());
                 }
             }
-            let total_status = live_total_status(&inner, Instant::now());
             if self.verbose
                 && first_package_plan
-                && total_status != "total estimate after first LaTeX pass"
+                && let Some(total_status) = live_total_status(&inner, Instant::now())
             {
                 eprintln!("texe: package cache state refines {total_status}");
             }
@@ -442,8 +438,7 @@ impl Progress {
             }
         } else if self.enabled && self.verbose && refine_package_estimate {
             let inner = self.inner.lock().expect("progress mutex");
-            let status = live_total_status(&inner, Instant::now());
-            if status != "total estimate after first LaTeX pass" {
+            if let Some(status) = live_total_status(&inner, Instant::now()) {
                 eprintln!("texe: package cache state refines {status}");
             }
         }
@@ -705,8 +700,8 @@ mod tests {
             })
         );
         assert_eq!(
-            live_total_status(&inner, now),
-            "estimated total 8m 20s–33m 20s"
+            live_total_status(&inner, now).as_deref(),
+            Some("estimated total 8m 20s–33m 20s")
         );
         assert_eq!(
             live_remaining_status(&inner, now),
@@ -747,7 +742,10 @@ mod tests {
                 upper_millis: 1_320_000,
             })
         );
-        assert_eq!(live_total_status(&inner, now), "rough total 4m 10s–24m 10s");
+        assert_eq!(
+            live_total_status(&inner, now).as_deref(),
+            Some("rough total 4m 10s–24m 10s")
+        );
     }
 
     #[test]
@@ -974,17 +972,9 @@ mod tests {
         let mut progress = PlainProgress::default();
         let mut transcript = progress.update(PhaseKind::Toolchain);
         transcript.extend(progress.update(PhaseKind::Package));
-        assert!(
-            progress.update(PhaseKind::Format).is_empty(),
-            "{:?}",
-            progress.update(PhaseKind::Format)
-        );
+        assert_eq!(progress.update(PhaseKind::Format), Vec::<String>::new());
         transcript.extend(progress.update(PhaseKind::EngineDiscovery));
-        assert!(
-            progress.update(PhaseKind::Package).is_empty(),
-            "{:?}",
-            progress.update(PhaseKind::Package)
-        );
+        assert_eq!(progress.update(PhaseKind::Package), Vec::<String>::new());
         transcript.extend(progress.update(PhaseKind::EngineFinal));
         transcript.extend(progress.complete());
         let expected = include_str!("../tests/fixtures/transcripts/build-redirected-stages.txt")

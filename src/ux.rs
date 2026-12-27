@@ -4,7 +4,6 @@
 //! as values. This keeps terminal detection out of decisions and gives tests a
 //! deterministic seam without pretending that redirected input is a terminal.
 
-use std::fmt;
 use std::io::IsTerminal as _;
 
 use serde::Serialize;
@@ -65,20 +64,6 @@ impl ErrorCategory {
             Self::System => 7,
             Self::Cancelled => 130,
         }
-    }
-}
-
-impl fmt::Display for ErrorCategory {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Usage => "usage",
-            Self::Project => "project",
-            Self::Tool => "tool",
-            Self::Network => "network",
-            Self::Build => "build",
-            Self::System => "system",
-            Self::Cancelled => "cancelled",
-        })
     }
 }
 
@@ -244,73 +229,13 @@ fn friendly_message(error: &TexeError) -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn normalize_transcript(transcript: &str, roots: &[&std::path::Path]) -> String {
-    let mut normalized = transcript.replace("\r\n", "\n").replace('\r', "\n");
-    for root in roots {
-        normalized = normalized.replace(&root.display().to_string(), "<PROJECT>");
-    }
-    normalized
-        .lines()
-        .map(|line| {
-            let line = strip_ansi(line);
-            normalize_duration(&line)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-#[cfg(test)]
-fn strip_ansi(line: &str) -> String {
-    let mut result = String::new();
-    let mut characters = line.chars().peekable();
-    while let Some(character) = characters.next() {
-        if character == '\u{1b}' && characters.peek() == Some(&'[') {
-            characters.next();
-            for code in characters.by_ref() {
-                if code.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            result.push(character);
-        }
-    }
-    result
-}
-
-#[cfg(test)]
-fn normalize_duration(line: &str) -> String {
-    line.split_whitespace()
-        .map(|word| {
-            let trimmed = word
-                .trim_matches(|character: char| matches!(character, ',' | ')' | '(' | '·' | ':'));
-            if trimmed.ends_with("ms")
-                && trimmed[..trimmed.len().saturating_sub(2)]
-                    .chars()
-                    .all(|character| character.is_ascii_digit())
-                || trimmed.ends_with('s')
-                    && trimmed[..trimmed.len().saturating_sub(1)]
-                        .chars()
-                        .all(|character| character.is_ascii_digit())
-            {
-                word.replace(trimmed, "<TIME>")
-            } else {
-                word.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[cfg(test)]
 #[path = "../tests/support/schemas.rs"]
 mod schemas;
 
 #[cfg(test)]
 mod tests {
     use crate::TexeError;
-    use crate::ux::{ErrorCategory, human_error, normalize_transcript, schemas};
-    use std::path::Path;
+    use crate::ux::{ErrorCategory, human_error, schemas};
 
     #[test]
     fn source_change_retry_is_a_schema_declared_build_error_only() {
@@ -371,15 +296,6 @@ mod tests {
         codes.sort_unstable();
         codes.dedup();
         assert_eq!(codes.len(), categories.len());
-    }
-
-    #[test]
-    fn transcript_normalizer_handles_paths_colors_endings_and_time() {
-        let transcript = "\u{1b}[31mfailed\u{1b}[0m C:\\paper\\main.tex in 12s\r\n";
-        assert_eq!(
-            normalize_transcript(transcript, &[Path::new("C:\\paper")]),
-            "failed <PROJECT>\\main.tex in <TIME>"
-        );
     }
 
     #[test]
