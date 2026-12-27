@@ -38,6 +38,15 @@ struct OwnedEdit {
     after: serde_json::Value,
 }
 
+impl OwnedEdit {
+    /// The user's value; an explicit null comes back from the record as `None`.
+    fn previous(&self) -> Option<serde_json::Value> {
+        self.before
+            .clone()
+            .or_else(|| self.before_exists.then_some(serde_json::Value::Null))
+    }
+}
+
 pub(super) fn read_optional(path: &Path) -> Result<Option<String>, TexeError> {
     validate_settings_target(path)?;
     if fs::metadata(path).is_ok_and(|metadata| metadata.len() > 4 * 1024 * 1024) {
@@ -192,7 +201,7 @@ fn plan(
             set(
                 &tree.object_value().expect("object"),
                 &edit.path,
-                edit.before.as_ref(),
+                edit.previous().as_ref(),
             );
         }
         false
@@ -360,13 +369,10 @@ pub(crate) fn remove(root: &Path) -> Result<IntegrationReport, TexeError> {
                     if !edit.path.is_empty()
                         && get(&value, &edit.path).as_ref() == Some(&edit.after)
                     {
-                        let before = edit
-                            .before
-                            .or_else(|| edit.before_exists.then_some(serde_json::Value::Null));
                         set(
                             &tree.object_value().expect("object"),
                             &edit.path,
-                            before.as_ref(),
+                            edit.previous().as_ref(),
                         );
                     }
                 }
@@ -960,21 +966,25 @@ mod tests {
         let object = tree.object_value().unwrap();
         object.append("latex-workshop.latex.autoBuild.run", "never".into());
         object.append("texe.allowDownloads", false.into());
+        object.append("texe.wasNull", true.into());
         fs::write(&path, tree.to_string()).unwrap();
         let record = directory.path().join(".vscode/texe-integration.json");
         let mut ownership: super::Ownership =
             serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
-        for (key, after) in [
+        for (key, before_exists, after) in [
             (
                 "latex-workshop.latex.autoBuild.run",
+                false,
                 serde_json::json!("never"),
             ),
-            ("texe.allowDownloads", serde_json::json!(true)),
+            ("texe.allowDownloads", false, serde_json::json!(true)),
+            // The user had this key as an explicit null.
+            ("texe.wasNull", true, serde_json::json!(true)),
         ] {
             ownership.edits.push(super::OwnedEdit {
                 path: vec![key.into()],
                 before: None,
-                before_exists: false,
+                before_exists,
                 after,
             });
         }
@@ -986,6 +996,7 @@ mod tests {
             .unwrap();
         assert!(value.get("latex-workshop.latex.autoBuild.run").is_none());
         assert_eq!(value["texe.allowDownloads"], false);
+        assert_eq!(value.get("texe.wasNull"), Some(&serde_json::Value::Null));
         assert_eq!(value["citet.openPaper"], true);
     }
 }
