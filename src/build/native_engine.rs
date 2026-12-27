@@ -29,7 +29,7 @@ use crate::build::process::{
 };
 use crate::build::trace::accept_bundled_files;
 use crate::build::warnings::remove_if_file;
-use crate::build::{BuildContext, BuildState, EngineRun, MAX_CONVERGENCE_ROUNDS};
+use crate::build::{BuildContext, BuildState, EngineRun, MAX_CONVERGENCE_ROUNDS, not_converged};
 use crate::config::ProjectManifest;
 use crate::diagnostics::{self, Diagnostic, Severity};
 use crate::package::Convergence;
@@ -191,7 +191,7 @@ impl BuildContext<'_> {
             accept_bundled_files(self.project_root, &trace_path, &self.texmf())?;
             match self.reconcile_run(state, &run, &trace_path, frozen)? {
                 Convergence::Changed => {
-                    state.convergence_rounds += 1;
+                    state.next_convergence_round()?;
                     self.refresh_environment(state)?;
                 }
                 Convergence::Stable if run.status.success() => {
@@ -206,9 +206,7 @@ impl BuildContext<'_> {
                 Convergence::Stable => return Err(self.engine_failure(&run)),
             }
         }
-        Err(TexeError::Build(format!(
-            "package environment did not converge after {MAX_CONVERGENCE_ROUNDS} rounds"
-        )))
+        Err(not_converged())
     }
 
     /// Run the Biber of texe if the document asks for one. The native engine makes the
@@ -311,8 +309,8 @@ impl BuildContext<'_> {
     /// Whether TeX has written a control file for Biber.
     fn asks_for_biber(&self, stem: &str) -> bool {
         let log = self.output_dir.join(format!("{stem}.log"));
-        let log = generated::read_local(&log, generated::MAX_METADATA).unwrap_or_default();
-        String::from_utf8_lossy(&log).contains(&format!("{stem}.bcf"))
+        let log = generated::log_local(&log).unwrap_or_default();
+        log.contains(&format!("{stem}.bcf"))
     }
 
     /// Whether the server has built a paper without the bibliography that only
@@ -338,8 +336,7 @@ impl BuildContext<'_> {
         {
             return Ok(Warm::Unavailable);
         }
-        let mut arguments = self.native_engine_arguments()?;
-        arguments.retain(|argument| argument != "--json");
+        let arguments = self.native_engine_arguments()?;
         let environment = self.native_engine_environment();
         let mut server = SERVER
             .lock()
@@ -365,10 +362,8 @@ impl BuildContext<'_> {
         }
         // Another package could have a missing file, and only a trace leads to
         // it. Errors that are not about the paper need another look too.
-        let mut errors = result.diagnostics.iter();
-        let mut errors = errors
-            .by_ref()
-            .filter(|one| one.severity == Severity::Error);
+        let errors = result.diagnostics.iter();
+        let mut errors = errors.filter(|one| one.severity == Severity::Error);
         let unclear = |one: &Diagnostic| {
             one.is_missing_file()
                 || matches!(
@@ -423,8 +418,7 @@ impl BuildContext<'_> {
                 .into_iter()
                 .map(OsString::from),
         );
-        arguments.push("--trace".into());
-        arguments.push(trace_path.as_os_str().to_owned());
+        arguments.extend(["--json".into(), "--trace".into(), trace_path.into()]);
         let environment = self.native_engine_environment();
         let tool = &self.toolchain.engine_executable;
         let output = if self.confined() {
@@ -469,7 +463,7 @@ impl BuildContext<'_> {
         Ok((run, result.passes))
     }
 
-    fn confined(&self) -> bool {
+    pub(super) fn confined(&self) -> bool {
         is_portable_build(self.project_root, &self.build_root)
     }
 
@@ -519,7 +513,6 @@ impl BuildContext<'_> {
             "--texmf".to_string(),
             text(&self.texmf()),
             "--synctex".to_string(),
-            "--json".to_string(),
         ];
         if self.presentation {
             arguments.push("--presentation".to_string());

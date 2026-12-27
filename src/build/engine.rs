@@ -7,9 +7,7 @@ use crate::atomic::write as atomic_write;
 use crate::build::environment::{EngineEnvironmentContext, engine_environment};
 use crate::build::filesystem::job_stem;
 use crate::build::format::{self, ManagedFormat};
-use crate::build::process::{
-    engine_path_from, is_portable_build, portable_output, raw_engine_output, raw_output,
-};
+use crate::build::process::{engine_path_from, portable_output, raw_engine_output, raw_output};
 use crate::build::warnings::remove_if_file;
 use crate::build::{BuildContext, EngineRun};
 use crate::config::GeneratedInput;
@@ -23,7 +21,8 @@ impl BuildContext<'_> {
         discovery: bool,
         halt_on_error: bool,
     ) -> Result<EngineRun, TexeError> {
-        if is_portable_build(self.project_root, &self.build_root) {
+        let confined = self.confined();
+        if confined {
             crate::portable::private_directory(
                 self.project_root,
                 output_dir.strip_prefix(self.project_root).map_err(|_| {
@@ -48,10 +47,7 @@ impl BuildContext<'_> {
             output_dir,
             cached.as_ref(),
         )?;
-        if self.toolchain.managed.is_none()
-            && managed_format.is_some()
-            && !is_portable_build(self.project_root, &self.build_root)
-        {
+        if self.toolchain.managed.is_none() && managed_format.is_some() && !confined {
             write_system_fontconfig(output_dir, &self.texmf())?;
         }
 
@@ -90,7 +86,7 @@ impl BuildContext<'_> {
                 shell_escape: self.manifest.toolchain.shell_escape,
             },
         );
-        if is_portable_build(self.project_root, &self.build_root) {
+        if confined {
             let mut fonts = vec![self.texmf().join("fonts")];
             if let Some(runtime) = &self.toolchain.managed {
                 fonts.push(runtime.root.join("texmf-dist/fonts"));
@@ -116,7 +112,7 @@ impl BuildContext<'_> {
                 &fonts,
             )?);
         }
-        let output = if is_portable_build(self.project_root, &self.build_root) {
+        let output = if confined {
             portable_output(
                 self.project_root,
                 self.toolchain,

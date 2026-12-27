@@ -161,14 +161,18 @@ pub(super) fn publish_artifact_at(
         lock_path,
         super::generated::MAX_METADATA,
     )?;
-    for path in [&published, &published_synctex] {
+    let previous = |path| {
         super::generated::optional(
             project_root,
             project_root,
             path,
             super::generated::MAX_ARTIFACT,
-        )?;
-    }
+        )
+    };
+    let previous = [
+        (&published, previous(&published)?),
+        (&published_synctex, previous(&published_synctex)?),
+    ];
     // Preserve manually supplied or replaced artifacts before the first write.
     // Keep one previous owned generation as well, so a bad compiler result can
     // always be recovered without accumulating every successful build.
@@ -183,14 +187,9 @@ pub(super) fn publish_artifact_at(
     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
     .unwrap_or_default();
     let mut owned_previous = [None, None];
-    for (position, path) in [&published, &published_synctex].into_iter().enumerate() {
+    for (position, (path, previous)) in previous.into_iter().enumerate() {
         let key = path.file_name().unwrap().to_string_lossy().into_owned();
-        if let Some(previous) = super::generated::optional(
-            project_root,
-            project_root,
-            path,
-            super::generated::MAX_ARTIFACT,
-        )? {
+        if let Some(previous) = previous {
             let checksum = hex::encode(Sha256::digest(&previous));
             if ownership.get(&key) == Some(&checksum) {
                 owned_previous[position] = Some(previous);

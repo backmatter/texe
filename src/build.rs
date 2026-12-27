@@ -37,33 +37,6 @@ use index::IndexState;
 
 const MAX_CONVERGENCE_ROUNDS: usize = 16;
 
-#[derive(Debug, Clone, Copy)]
-struct AuxiliaryPassBudget {
-    completed: usize,
-    maximum: usize,
-}
-
-impl AuxiliaryPassBudget {
-    const fn new(maximum: usize) -> Self {
-        Self {
-            completed: 0,
-            maximum,
-        }
-    }
-
-    const fn next(self) -> Option<usize> {
-        if self.completed < self.maximum {
-            Some(self.completed + 1)
-        } else {
-            None
-        }
-    }
-
-    fn record_stable_environment_pass(&mut self) {
-        self.completed += 1;
-    }
-}
-
 #[allow(clippy::struct_excessive_bools)] // These are independent public CLI flags.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BuildOptions {
@@ -140,6 +113,23 @@ struct BuildState {
     /// Font definition questions in the trace of the last engine run.
     probes: Vec<trace::Probe>,
     languages: LanguageState,
+}
+
+impl BuildState {
+    /// Count a change of the package environment, up to the limit.
+    fn next_convergence_round(&mut self) -> Result<(), TexeError> {
+        self.convergence_rounds += 1;
+        if self.convergence_rounds > MAX_CONVERGENCE_ROUNDS {
+            return Err(not_converged());
+        }
+        Ok(())
+    }
+}
+
+fn not_converged() -> TexeError {
+    TexeError::Build(format!(
+        "package environment did not converge after {MAX_CONVERGENCE_ROUNDS} rounds"
+    ))
 }
 
 #[derive(Debug, Default)]
@@ -265,7 +255,6 @@ pub(crate) fn protected_manifest(
     Ok(effective)
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn build_project(
     project_root: &Path,
     manifest: &ProjectManifest,
@@ -584,7 +573,7 @@ impl<'a> BuildContext<'a> {
                 path: directory.clone(),
                 source,
             })?;
-            mirror_project_directories(project_root, directory, &[&build_root, &texmf])?;
+            mirror_project_directories(project_root, directory)?;
         }
         Ok(Self {
             project_root,
@@ -755,35 +744,28 @@ impl<'a> BuildContext<'a> {
                 frozen,
             )?;
         }
-        if frozen_packages {
+        let ensure_lock = || {
             self.tools.ensure_lock(&EnsureLockRequest {
                 project_root: self.project_root,
                 manifest: self.manifest,
                 toolchain: self.toolchain,
                 entry: &self.entry,
                 lock: &self.lock,
-                frozen: true,
+                frozen: frozen_packages,
                 registry_packages: &[],
                 progress: &self.progress,
-            })?;
+            })
+        };
+        if frozen_packages {
+            ensure_lock()?;
         } else {
             let label = if self.lock.is_file() {
                 "refreshing package lock"
             } else {
                 "resolving package lock"
             };
-            self.progress.phase(PhaseKind::Package, label, || {
-                self.tools.ensure_lock(&EnsureLockRequest {
-                    project_root: self.project_root,
-                    manifest: self.manifest,
-                    toolchain: self.toolchain,
-                    entry: &self.entry,
-                    lock: &self.lock,
-                    frozen: false,
-                    registry_packages: &[],
-                    progress: &self.progress,
-                })
-            })?;
+            self.progress
+                .phase(PhaseKind::Package, label, ensure_lock)?;
         }
         let mut environment = self.progress.phase(
             PhaseKind::Package,
@@ -1024,9 +1006,7 @@ impl<'a> BuildContext<'a> {
                 }
             }
         }
-        Err(TexeError::Build(format!(
-            "package environment did not converge after {MAX_CONVERGENCE_ROUNDS} rounds"
-        )))
+        Err(not_converged())
     }
 
     /// Run engine passes until the auxiliary state stops moving.
@@ -1046,24 +1026,15 @@ impl<'a> BuildContext<'a> {
     ) -> Result<(PathBuf, Vec<Diagnostic>), TexeError> {
         let mut previous_auxiliary = Some(auxiliary_snapshot(&self.output_dir)?);
         let mut artifact: Option<PathBuf> = None;
-        let mut pass_budget = AuxiliaryPassBudget::new(self.manifest.toolchain.max_passes);
-        loop {
-            let Some(pass) = pass_budget.next() else {
-                return Err(TexeError::Build(format!(
-                    "{} auxiliary state did not stabilize after {} frozen passes{}",
-                    self.toolchain.engine,
-                    self.manifest.toolchain.max_passes,
-                    artifact.as_ref().map_or_else(String::new, |path| format!(
-                        " (latest artifact: {})",
-                        path.display()
-                    ))
-                )));
-            };
+        let max_passes = self.manifest.toolchain.max_passes;
+        let mut stable_passes = 0;
+        while stable_passes < max_passes {
             let run = self.progress.phase(
                 PhaseKind::EngineFinal,
                 format!(
-                    "frozen {} pass {pass}/{}",
-                    self.toolchain.engine, self.manifest.toolchain.max_passes
+                    "frozen {} pass {}/{max_passes}",
+                    self.toolchain.engine,
+                    stable_passes + 1
                 ),
                 || self.run_engine(&self.output_dir, state.managed_format.as_ref(), false, true),
             )?;
@@ -1078,13 +1049,7 @@ impl<'a> BuildContext<'a> {
                     }
                 }
                 Convergence::Changed => {
-                    state.convergence_rounds += 1;
-                    if state.convergence_rounds > MAX_CONVERGENCE_ROUNDS {
-                        return Err(TexeError::Build(format!(
-                            "package environment did not converge after \
-                             {MAX_CONVERGENCE_ROUNDS} rounds"
-                        )));
-                    }
+                    state.next_convergence_round()?;
                     self.refresh_environment(state)?;
                     // The environment the last pass ran against is gone, so
                     // nothing it wrote is evidence of stability.
@@ -1095,7 +1060,7 @@ impl<'a> BuildContext<'a> {
             if !run.status.success() {
                 return Err(self.engine_failure(&run));
             }
-            pass_budget.record_stable_environment_pass();
+            stable_passes += 1;
             artifact = find_artifact(&self.output_dir, &self.manifest.project.entry);
             if self.process_auxiliary_tools(state, &run)? {
                 // A processor just rewrote derived state. Compare the next pass
@@ -1113,13 +1078,21 @@ impl<'a> BuildContext<'a> {
             }
             previous_auxiliary = Some(auxiliary);
         }
+        Err(TexeError::Build(format!(
+            "{} auxiliary state did not stabilize after {max_passes} frozen passes{}",
+            self.toolchain.engine,
+            artifact.map_or_else(String::new, |path| format!(
+                " (latest artifact: {})",
+                path.display()
+            ))
+        )))
     }
 
     /// Why a successful engine run left no PDF or DVI. An empty document is the
     /// usual cause.
     fn missing_artifact(&self, run: &EngineRun) -> TexeError {
-        let log = fs::read(&run.log_path).unwrap_or_default();
-        let empty = crate::diagnostics::log::says_no_pages(&String::from_utf8_lossy(&log));
+        let log = generated::log_local(&run.log_path).unwrap_or_default();
+        let empty = crate::diagnostics::log::says_no_pages(&log);
         if empty || has_no_pages(&run.diagnostics) {
             return self.no_pages(&run.log_path, &run.diagnostics);
         }
@@ -1298,12 +1271,7 @@ impl<'a> BuildContext<'a> {
         if providers.is_empty() && !languages_changed {
             return Ok(false);
         }
-        state.convergence_rounds += 1;
-        if state.convergence_rounds > MAX_CONVERGENCE_ROUNDS {
-            return Err(TexeError::Build(format!(
-                "package environment did not converge after {MAX_CONVERGENCE_ROUNDS} rounds"
-            )));
-        }
+        state.next_convergence_round()?;
         if !providers.is_empty() {
             self.progress.phase(
                 PhaseKind::Package,

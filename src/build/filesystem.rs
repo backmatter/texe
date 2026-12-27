@@ -13,7 +13,6 @@ use crate::build::process::search_path_from;
 pub(super) fn mirror_project_directories(
     project_root: &Path,
     output_dir: &Path,
-    excluded: &[&Path],
 ) -> Result<(), TexeError> {
     let mut pending = vec![project_root.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -31,12 +30,6 @@ pub(super) fn mirror_project_directories(
                 entry.file_name().to_str(),
                 Some(".texe" | ".citet" | ".git")
             ) {
-                continue;
-            }
-            if excluded
-                .iter()
-                .any(|excluded| path == *excluded || path.starts_with(excluded))
-            {
                 continue;
             }
             let file_type = entry.file_type().map_err(|source| TexeError::Io {
@@ -251,16 +244,13 @@ pub(super) fn package_search_path_value(
     input_roots: &[PathBuf],
     discovery: bool,
 ) -> OsString {
-    let separator = if cfg!(windows) { ';' } else { ':' };
     let generated_root = output_dir.join(".texe-generated");
     let mut roots = vec![generated_root.as_path(), output_dir, Path::new(".")];
     roots.extend(input_roots.iter().map(PathBuf::as_path));
     roots.push(texmf);
-    let mut value = search_path_from(&roots, working_directory)
-        .to_string_lossy()
-        .into_owned();
+    let mut value = search_path_from(&roots, working_directory);
     if discovery {
-        value.push(separator);
+        value.push(if cfg!(windows) { ";" } else { ":" });
     }
-    OsString::from(value)
+    value
 }
