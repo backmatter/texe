@@ -101,8 +101,17 @@ pub(super) fn download_artifact(
 ) -> Result<PathBuf, TexeError> {
     let path = downloads.join(format!("{}.tar.xz", artifact.sha512));
     if path.is_file() {
-        verify_archive(&path, artifact)?;
-        return Ok(path);
+        match verify_archive(&path, artifact) {
+            Err(TexeError::Toolchain(reason)) if offline => {
+                return Err(TexeError::Toolchain(format!(
+                    "{reason}: {}; run once without `--offline` to download it again",
+                    path.display()
+                )));
+            }
+            // The download replaces the damaged file.
+            Err(TexeError::Toolchain(_)) => {}
+            result => return result.map(|()| path),
+        }
     }
     if offline {
         return Err(TexeError::Toolchain(format!(
@@ -546,6 +555,14 @@ mod tests {
         (format!("http://{address}"), task)
     }
 
+    fn ok_response(bytes: &[u8]) -> Vec<u8> {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        [head.as_bytes(), bytes].concat()
+    }
+
     fn artifact_for(bytes: &[u8]) -> ManagedArtifact {
         use sha2::Digest as _;
         ManagedArtifact {
@@ -589,20 +606,33 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_cached_archive_is_downloaded_again() {
+        let bytes = b"runtime component";
+        let artifact = artifact_for(bytes);
+        let downloads = tempfile::tempdir().expect("temporary directory");
+        let cached = downloads.path().join(format!("{}.tar.xz", artifact.sha512));
+        fs::write(&cached, b"runtime cOmponent").expect("damaged archive");
+
+        let error = super::download_artifact(downloads.path(), &artifact, &[], true).unwrap_err();
+        assert!(
+            error.to_string().contains(cached.to_str().expect("path")),
+            "{error}"
+        );
+
+        let (source, _) = serve(vec![ok_response(bytes)]);
+        let path = super::download_artifact(downloads.path(), &artifact, &[source], false)
+            .expect("downloaded again");
+        assert_eq!(path, cached);
+        assert_eq!(fs::read(path).expect("archive"), bytes);
+    }
+
+    #[test]
     fn a_transient_host_failure_is_retried() {
         let bytes = b"runtime component";
         let (source, task) = serve(vec![
             b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 .to_vec(),
-            [
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    bytes.len()
-                )
-                .as_bytes(),
-                bytes,
-            ]
-            .concat(),
+            ok_response(bytes),
         ]);
         let fetched = super::fetch_artifact(&artifact_for(bytes), &[source]).expect("retried");
         assert_eq!(fetched, bytes);
