@@ -184,11 +184,12 @@ jobs:
 
   # GitHub has few macOS runners, and every job waits for one: do all checks in one job.
   macos:
-    name: macOS Apple Silicon
+    name: ${{ matrix.name }}
     strategy:
       matrix:
         include:
-          - os: macos-26
+          - name: macOS Apple Silicon
+            os: macos-26
             suite: release
             rust: true
             journey: true
