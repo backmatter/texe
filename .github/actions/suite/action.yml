@@ -1,0 +1,66 @@
+name: Build the command suite
+description: Puts texe and the pinned pqty and pqty-fls in the directory `suite`, and builds the xtask that checks and packages them.
+
+inputs:
+  profile:
+    description: Cargo profile of texe, dev or release. pqty is always a release build.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Read pinned pqty revision
+      id: pqty
+      shell: bash
+      run: |
+        revision="$(grep -Eo '[0-9a-f]{40}' suite.lock.toml)"
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
+        echo "image=$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Rust dependencies
+      uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      with:
+        shared-key: suite-${{ inputs.profile }}-${{ steps.pqty.outputs.image }}
+        cache-bin: false
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+
+    # The same source, toolchain and system always give the same binaries.
+    - name: Restore pinned pqty
+      id: binaries
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: suite/pqty*
+        key: pqty-${{ steps.pqty.outputs.revision }}-${{ steps.pqty.outputs.image }}-${{ hashFiles('rust-toolchain.toml') }}
+
+    - name: Check out pinned pqty
+      if: steps.binaries.outputs.cache-hit != 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ github.repository_owner }}/pqty
+        ref: ${{ steps.pqty.outputs.revision }}
+        path: pqty
+        persist-credentials: false
+
+    - name: Build pinned pqty
+      if: steps.binaries.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: pqty
+      run: |
+        cargo build --release --workspace --locked
+        mkdir -p ../suite
+        suffix=""
+        if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
+        cp "target/release/pqty$suffix" "target/release/pqty-fls$suffix" ../suite/
+
+    - name: Build texe
+      shell: bash
+      run: |
+        cargo build --profile "${{ inputs.profile }}" --package texe --locked
+        suffix=""
+        if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
+        cp "target/${{ inputs.profile == 'dev' && 'debug' || inputs.profile }}/texe$suffix" suite/
+
+    # On its own, so that its dependencies cannot turn on features in texe.
+    - name: Build xtask
+      shell: bash
+      run: cargo build --package xtask --locked

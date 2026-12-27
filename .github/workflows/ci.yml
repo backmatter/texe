@@ -4,6 +4,17 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
+  # Pull requests restore the caches that main saves. They change with these files.
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - rust-toolchain.toml
+      - suite.lock.toml
+      - .github/actions/**
+      - .github/workflows/ci.yml
+
   workflow_dispatch:
 
 permissions:
@@ -11,7 +22,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -129,43 +140,19 @@ jobs:
         shell: bash
     env:
       TEXE_TEST_MANAGED: "1"
-      TEXE_TEST_SUITE: ${{ github.workspace }}/target/release
+      TEXE_TEST_SUITE: ${{ github.workspace }}/suite
     steps:
       - name: Check out texe
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Read pinned pqty revision
-        id: suite
-        run: |
-          revision="$(cargo xtask pqty revision)"
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-      - name: Check out pinned pqty
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the command suite
+        uses: ./.github/actions/suite
         with:
-          repository: ${{ github.repository_owner }}/pqty
-          ref: ${{ steps.suite.outputs.revision }}
-          path: pqty
-          persist-credentials: false
-      - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          key: ${{ matrix.os }}
-          workspaces: |
-            . -> target
-            pqty -> target
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          profile: release
       - name: Install virtual display
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb
-      - name: Build the command suite
-        run: |
-          cargo build --release --locked
-          cargo build --release --manifest-path pqty/Cargo.toml --workspace --locked
-          suffix=""
-          if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
-          cp "pqty/target/release/pqty${suffix}" "pqty/target/release/pqty-fls${suffix}" target/release/
       - name: Install test harness
         run: npm ci --prefix tests/vscode --ignore-scripts
       - name: Exercise real editor, PDF viewer and SyncTeX
@@ -211,30 +198,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Read pinned pqty revision
-        id: suite
-        shell: bash
-        run: |
-          revision="$(cargo xtask pqty revision)"
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-
-      - name: Check out pinned pqty
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the command suite
+        uses: ./.github/actions/suite
         with:
-          repository: ${{ github.repository_owner }}/pqty
-          ref: ${{ steps.suite.outputs.revision }}
-          path: pqty
-          persist-credentials: false
-
-      - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          key: ${{ matrix.os }}
-          workspaces: |
-            . -> target
-            pqty -> target
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          profile: dev
 
       - name: Verify release architecture
         shell: bash
@@ -245,23 +212,15 @@ jobs:
             "macOS Apple Silicon") [[ "$(uname -s):$(uname -m)" == "Darwin:arm64" ]] ;;
           esac
 
-      - name: Run local command-suite contracts
+      # The hosted case runs under the Citet latex-worker's outer Landlock policy;
+      # it fails if the runner cannot enforce Landlock V3.
+      - name: Run contracts and the clean managed journey
+        shell: bash
         env:
-          PQTY_REPO: ${{ github.workspace }}/pqty
-        run: cargo xtask verify contracts
-
-      - name: Run the clean managed journey
-        env:
-          PQTY_REPO: ${{ github.workspace }}/pqty
-        run: cargo xtask verify platform
-
-      # Hosted-only paths under the Citet latex-worker's outer Landlock policy;
-      # fails if the runner cannot enforce Landlock V3.
-      - name: Run hosted builds under the latex-worker sandbox
-        if: matrix.platform == 'Linux x86-64'
-        env:
-          PQTY_REPO: ${{ github.workspace }}/pqty
-        run: cargo xtask verify hosted
+          KEEP_WORK: "1" # The runner is thrown away; do not delete the trees first.
+        run: >-
+          cargo xtask verify contracts platform ${{ runner.os == 'Linux' && 'hosted' || '' }}
+          --suite-bin suite
 
   dependency-policy:
     name: Dependency security, licenses, and sources
