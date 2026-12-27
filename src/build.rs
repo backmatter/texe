@@ -942,67 +942,41 @@ impl<'a> BuildContext<'a> {
 
     fn discover_packages(&self, state: &mut BuildState) -> Result<(), TexeError> {
         for round in 1..=MAX_CONVERGENCE_ROUNDS {
-            let run = self.progress.phase(
-                PhaseKind::EngineDiscovery,
-                format!("discovering runtime packages ({round}/{MAX_CONVERGENCE_ROUNDS})"),
-                || {
+            // Nonstop discovery can leave LuaTeX in an invalid recovery state
+            // after collecting several independent missing inputs. Once the
+            // package environment is stable, verify it from a fresh fail-fast
+            // invocation before treating that recovery-only crash as a
+            // document error.
+            for verify in [false, true] {
+                let label = if verify {
+                    "verifying converged package discovery".to_string()
+                } else {
+                    format!("discovering runtime packages ({round}/{MAX_CONVERGENCE_ROUNDS})")
+                };
+                let run = self.progress.phase(PhaseKind::EngineDiscovery, label, || {
                     self.run_engine(
                         &self.discovery_dir,
                         state.managed_format.as_ref(),
                         true,
-                        false,
+                        verify,
                     )
-                },
-            )?;
-            state.engine_passes += 1;
-            let trace_path = self.build_root.join("discovery.trace.json");
-            self.create_run_trace(state, &run, &trace_path, true, false)?;
-            match self.reconcile_run(state, &run, &trace_path, false)? {
-                Convergence::Stable => {
-                    if self.require_runtime_providers(state, &run, false)? {
-                        continue;
-                    }
-                    if run.status.success() {
-                        return Ok(());
-                    }
-                    // Nonstop discovery can leave LuaTeX in an invalid
-                    // recovery state after collecting several independent
-                    // missing inputs. Once the package environment is stable,
-                    // verify it from a fresh fail-fast invocation before
-                    // treating that recovery-only crash as a document error.
-                    let verified = self.progress.phase(
-                        PhaseKind::EngineDiscovery,
-                        "verifying converged package discovery",
-                        || {
-                            self.run_engine(
-                                &self.discovery_dir,
-                                state.managed_format.as_ref(),
-                                true,
-                                true,
-                            )
-                        },
-                    )?;
-                    state.engine_passes += 1;
-                    self.create_run_trace(state, &verified, &trace_path, true, false)?;
-                    match self.reconcile_run(state, &verified, &trace_path, false)? {
-                        Convergence::Changed => {
-                            state.convergence_rounds += 1;
-                            self.refresh_environment(state)?;
-                        }
-                        Convergence::Stable => {
-                            if self.require_runtime_providers(state, &verified, false)? {
-                                continue;
-                            }
-                            if verified.status.success() {
-                                return Ok(());
-                            }
-                            return Err(self.engine_failure(&verified));
-                        }
-                    }
-                }
-                Convergence::Changed => {
-                    state.convergence_rounds += 1;
+                })?;
+                state.engine_passes += 1;
+                let trace_path = self.build_root.join("discovery.trace.json");
+                self.create_run_trace(state, &run, &trace_path, true, false)?;
+                if self.reconcile_run(state, &run, &trace_path, false)? == Convergence::Changed {
+                    state.next_convergence_round()?;
                     self.refresh_environment(state)?;
+                    break;
+                }
+                if self.require_runtime_providers(state, &run, false)? {
+                    break;
+                }
+                if run.status.success() {
+                    return Ok(());
+                }
+                if verify {
+                    return Err(self.engine_failure(&run));
                 }
             }
         }
