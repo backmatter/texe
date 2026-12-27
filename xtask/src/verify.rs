@@ -4,6 +4,7 @@ mod hosted;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Instant;
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -40,7 +41,7 @@ pub(crate) fn all() -> Result<()> {
         .env("RUSTDOCFLAGS", "-D warnings -D missing-docs")
         .args(["doc", "--workspace", "--no-deps", "--locked"]);
     run(&mut docs)?;
-    let suite = SuiteBinaries::build()?;
+    let suite = SuiteBinaries::build("dev")?;
     contracts::run(&suite)?;
     for selected in CASES {
         println!("== {selected}");
@@ -53,24 +54,41 @@ pub(crate) fn all() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn case(selected: &str, suite_bin: Option<&Path>) -> Result<()> {
-    match selected {
-        "platform" => platform(suite_bin),
-        "contracts" | "managed" | "luatex" | "common" | "bibliography" | "index" | "local"
-        | "hosted" => {
-            let suite = match suite_bin {
-                Some(directory) => SuiteBinaries::from_directory(directory)?,
-                None => SuiteBinaries::build()?,
-            };
-            case_with_suite(selected, &suite)
-        }
-        _ => Err(message(format!("unknown verification case `{selected}`"))),
-    }
+pub(crate) fn cases(selected: &[&str], suite_bin: Option<&Path>) -> Result<()> {
+    let suite = match suite_bin {
+        Some(directory) => SuiteBinaries::from_directory(directory)?,
+        None => SuiteBinaries::build("dev")?,
+    };
+    together(selected, |case| case_with_suite(case, &suite))
+}
+
+/// Runs independent parts at the same time and reports every one that failed.
+fn together(parts: &[&str], run: impl Fn(&str) -> Result<()> + Sync) -> Result<()> {
+    let failures = std::thread::scope(|scope| {
+        let running = parts
+            .iter()
+            .map(|part| {
+                let run = &run;
+                scope.spawn(move || {
+                    let started = Instant::now();
+                    let result = run(part).map_err(|error| format!("{part}: {error}"));
+                    println!("== {part}: {:.1} s", started.elapsed().as_secs_f32());
+                    result
+                })
+            })
+            .collect::<Vec<_>>();
+        running
+            .into_iter()
+            .filter_map(|part| part.join().expect("verification thread").err())
+            .collect::<Vec<_>>()
+    });
+    require(failures.is_empty(), failures.join("\n\n"))
 }
 
 fn case_with_suite(selected: &str, suite: &SuiteBinaries) -> Result<()> {
     match selected {
         "contracts" => contracts::run(suite),
+        "platform" => platform(suite),
         "managed" => managed(suite),
         "luatex" => luatex(suite),
         "common" => common(suite),
@@ -84,235 +102,34 @@ fn case_with_suite(selected: &str, suite: &SuiteBinaries) -> Result<()> {
     }
 }
 
-fn platform(selected_bin: Option<&Path>) -> Result<()> {
-    let repo = repo_root()?;
-    let scratch = ScratchDir::new("platform")?;
-    let root = scratch.path();
-    for directory in ["bin", "home", "cache", "data/texe", "tmp"] {
-        fs::create_dir_all(root.join(directory))?;
-    }
-    let bin = root.join("bin");
-    let sources = if let Some(selected) = selected_bin {
-        SuiteBinaries::from_directory(selected)?
-    } else {
-        SuiteBinaries::build()?
-    };
-    sources.install(&bin)?;
-
-    let empty = root.join("Research Δ Results");
-    let basic = root.join("Basic Paper");
-    let biber = root.join("Biber References");
-    successful(&texe(
-        root,
-        &bin,
+/// Every part starts from an empty home and cache of its own.
+fn platform(suite: &SuiteBinaries) -> Result<()> {
+    together(
         &[
-            "init",
-            path(&empty)?,
-            "--yes",
-            "--template",
-            "empty",
-            "--engine",
-            "pdflatex",
-            "--title",
-            "Particle Results",
-            "--author",
-            "Ada Ångström",
+            "adoption",
+            "empty template",
+            "basic template",
+            "Biber",
+            "languages",
+            "missing font",
+            "LuaLaTeX math",
+            "registry package",
         ],
-    )?)?;
-    let pilot = root.join("Existing multi-file paper");
-    copy_tree(&repo.join("examples/pilot"), &pilot)?;
-    let original_session = fs::read(pilot.join("main.txss"))?;
-    let preflight = texe(root, &bin, &["adopt", path(&pilot)?, "--check", "--json"])?;
-    successful(&preflight)?;
-    require(
-        json(&preflight)?["blockers"]
-            .as_array()
-            .is_some_and(Vec::is_empty),
-        "pilot adoption was blocked",
+        |part| {
+            let journey = Journey::new("platform", suite)?;
+            match part {
+                "adoption" => adoption(&journey),
+                "empty template" => empty_template(&journey),
+                "basic template" => basic_template(&journey),
+                "Biber" => biber(&journey),
+                "languages" => languages(&journey),
+                "missing font" => missing_font(&journey),
+                "LuaLaTeX math" => lualatex_math(&journey),
+                "registry package" => registry_package(&journey),
+                _ => Err(message("unknown part of the platform journey")),
+            }
+        },
     )?;
-    successful(&texe(
-        root,
-        &bin,
-        &["adopt", path(&pilot)?, "--yes", "--no-editor", "--no-build"],
-    )?)?;
-    let pilot_build = texe(
-        root,
-        &bin,
-        &["build", "--project", path(&pilot)?, "--yes", "--json"],
-    )?;
-    successful(&pilot_build)?;
-    require(
-        json(&pilot_build)?["bibliography_runs"]
-            .as_u64()
-            .is_some_and(|runs| runs > 0),
-        "pilot bibliography was not built",
-    )?;
-    require(
-        fs::read(pilot.join("main.txss"))? == original_session,
-        "adoption changed TeXstudio session",
-    )?;
-    nonempty(&pilot.join("main.pdf"))?;
-    successful(&texe(
-        root,
-        &bin,
-        &[
-            "build",
-            "--project",
-            path(&pilot)?,
-            "--frozen",
-            "--offline",
-            "--force",
-            "--json",
-        ],
-    )?)?;
-
-    let empty_first = texe(
-        root,
-        &bin,
-        &["build", "--project", path(&empty)?, "--yes", "--json"],
-    )?;
-    successful(&empty_first)?;
-    require_schema(&empty_first, "texe.build-report/v1")?;
-    nonempty(&empty.join("main.pdf"))?;
-    copy_file(&empty.join("main.pdf"), &root.join("empty-first.pdf"))?;
-
-    successful(&texe(
-        root,
-        &bin,
-        &[
-            "init",
-            path(&basic)?,
-            "--yes",
-            "--template",
-            "basic",
-            "--engine",
-            "lualatex",
-            "--title",
-            "A Reproducible Study",
-            "--author",
-            "Grace Researcher",
-        ],
-    )?)?;
-    let basic_first = texe(
-        root,
-        &bin,
-        &["build", "--project", path(&basic)?, "--yes", "--json"],
-    )?;
-    successful(&basic_first)?;
-    require_schema(&basic_first, "texe.build-report/v1")?;
-    nonempty(&basic.join("main.pdf"))?;
-    nonempty(&basic.join("references.bib"))?;
-    copy_file(&basic.join("main.pdf"), &root.join("basic-first.pdf"))?;
-
-    fs::create_dir_all(&biber)?;
-    copy_tree(&repo.join("examples/biber"), &biber)?;
-    let biber_report = texe(
-        root,
-        &bin,
-        &["build", "--project", path(&biber)?, "--yes", "--json"],
-    )?;
-    successful(&biber_report)?;
-    require(
-        json(&biber_report)?["bibliography_runs"] == 1,
-        "Biber journey did not run bibliography exactly once",
-    )?;
-    nonempty(&biber.join("main.pdf"))?;
-
-    successful(&texe(
-        root,
-        &bin,
-        &[
-            "build",
-            "--project",
-            path(&empty)?,
-            "--offline",
-            "--force",
-            "--yes",
-            "--json",
-        ],
-    )?)?;
-    nonempty(&empty.join("main.pdf"))?;
-
-    fs::rename(root.join("data/texe"), root.join("data/texe.first"))?;
-    fs::rename(root.join("cache"), root.join("cache.first"))?;
-    fs::rename(empty.join(".texe"), empty.join(".texe.first"))?;
-    fs::rename(basic.join(".texe"), basic.join(".texe.first"))?;
-    fs::create_dir_all(root.join("data/texe"))?;
-    fs::create_dir_all(root.join("cache"))?;
-    successful(&texe(
-        root,
-        &bin,
-        &[
-            "build",
-            "--project",
-            path(&empty)?,
-            "--frozen",
-            "--yes",
-            "--json",
-        ],
-    )?)?;
-    successful(&texe(
-        root,
-        &bin,
-        &[
-            "build",
-            "--project",
-            path(&basic)?,
-            "--frozen",
-            "--yes",
-            "--json",
-        ],
-    )?)?;
-    require(
-        fs::read(root.join("empty-first.pdf"))? == fs::read(empty.join("main.pdf"))?,
-        "empty-cache frozen pdfLaTeX build was not byte-identical",
-    )?;
-    require(
-        fs::read(root.join("basic-first.pdf"))? == fs::read(basic.join("main.pdf"))?,
-        "empty-cache frozen LuaLaTeX build was not byte-identical",
-    )?;
-
-    let offline_root = root.join("offline-empty");
-    for directory in ["home", "cache", "data/texe", "tmp"] {
-        fs::create_dir_all(offline_root.join(directory))?;
-    }
-    let miss = texe_with_home(
-        &offline_root,
-        &bin,
-        &[
-            "build",
-            "--project",
-            path(&empty)?,
-            "--offline",
-            "--force",
-            "--yes",
-        ],
-    )?;
-    require(
-        !miss.status.success(),
-        "empty-cache offline build unexpectedly succeeded",
-    )?;
-    require(
-        !contains_extension(&offline_root, "part")?,
-        "offline build created a partial download",
-    )?;
-
-    let doctor = texe(
-        root,
-        &bin,
-        &[
-            "doctor",
-            "--project",
-            path(&basic)?,
-            "--verify-toolchain",
-            "--json",
-        ],
-    )?;
-    successful(&doctor)?;
-    require_schema(&doctor, "texe.doctor-report/v1")?;
-    faithful_output(&repo, root, &bin)?;
-    lualatex_math(root, &bin)?;
-    registry_package(&repo, root, &bin)?;
     println!(
         "platform journey passed: both templates and engines, Biber, Unicode paths, offline \
          behavior, suite compatibility, byte-identical empty-cache frozen reproduction, \
@@ -322,16 +139,177 @@ fn platform(selected_bin: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+fn adoption(journey: &Journey) -> Result<()> {
+    let pilot = journey.root.join("Existing multi-file paper");
+    copy_tree(&journey.repo.join("examples/pilot"), &pilot)?;
+    let original_session = fs::read(pilot.join("main.txss"))?;
+    let preflight = journey.json(&["adopt", path(&pilot)?, "--check", "--json"])?;
+    require(
+        preflight["blockers"].as_array().is_some_and(Vec::is_empty),
+        "pilot adoption was blocked",
+    )?;
+    journey.success(&["adopt", path(&pilot)?, "--yes", "--no-editor", "--no-build"])?;
+    let build = journey.json(&["build", "--project", path(&pilot)?, "--yes", "--json"])?;
+    require(
+        build["bibliography_runs"]
+            .as_u64()
+            .is_some_and(|runs| runs > 0),
+        "pilot bibliography was not built",
+    )?;
+    require(
+        fs::read(pilot.join("main.txss"))? == original_session,
+        "adoption changed TeXstudio session",
+    )?;
+    nonempty(&pilot.join("main.pdf"))?;
+    journey.success(&[
+        "build",
+        "--project",
+        path(&pilot)?,
+        "--frozen",
+        "--offline",
+        "--force",
+        "--json",
+    ])
+}
+
+fn empty_template(journey: &Journey) -> Result<()> {
+    let empty = journey.root.join("Research Δ Results");
+    journey.success(&[
+        "init",
+        path(&empty)?,
+        "--yes",
+        "--template",
+        "empty",
+        "--engine",
+        "pdflatex",
+        "--title",
+        "Particle Results",
+        "--author",
+        "Ada Ångström",
+    ])?;
+    let first = journey.output(&["build", "--project", path(&empty)?, "--yes", "--json"])?;
+    successful(&first)?;
+    require_schema(&first, "texe.build-report/v1")?;
+    nonempty(&empty.join("main.pdf"))?;
+    let first_pdf = journey.root.join("empty-first.pdf");
+    copy_file(&empty.join("main.pdf"), &first_pdf)?;
+    journey.success(&[
+        "build",
+        "--project",
+        path(&empty)?,
+        "--offline",
+        "--force",
+        "--yes",
+        "--json",
+    ])?;
+    nonempty(&empty.join("main.pdf"))?;
+
+    journey.reset_caches(&[&empty])?;
+    journey.success(&[
+        "build",
+        "--project",
+        path(&empty)?,
+        "--frozen",
+        "--yes",
+        "--json",
+    ])?;
+    require_equal_files(
+        &first_pdf,
+        &empty.join("main.pdf"),
+        "empty-cache frozen pdfLaTeX build",
+    )?;
+
+    let offline_root = journey.root.join("offline-empty");
+    for directory in ["home", "cache", "data/texe", "tmp"] {
+        fs::create_dir_all(offline_root.join(directory))?;
+    }
+    let mut offline = Command::new(journey.bin.join(executable_name("texe")));
+    clean_environment(&mut offline, &offline_root, &journey.bin);
+    let miss = offline
+        .args([
+            "build",
+            "--project",
+            path(&empty)?,
+            "--offline",
+            "--force",
+            "--yes",
+        ])
+        .output()?;
+    require(
+        !miss.status.success(),
+        "empty-cache offline build unexpectedly succeeded",
+    )?;
+    require(
+        !contains_extension(&offline_root, "part")?,
+        "offline build created a partial download",
+    )
+}
+
+fn basic_template(journey: &Journey) -> Result<()> {
+    let basic = journey.root.join("Basic Paper");
+    journey.success(&[
+        "init",
+        path(&basic)?,
+        "--yes",
+        "--template",
+        "basic",
+        "--engine",
+        "lualatex",
+        "--title",
+        "A Reproducible Study",
+        "--author",
+        "Grace Researcher",
+    ])?;
+    let first = journey.output(&["build", "--project", path(&basic)?, "--yes", "--json"])?;
+    successful(&first)?;
+    require_schema(&first, "texe.build-report/v1")?;
+    nonempty(&basic.join("main.pdf"))?;
+    nonempty(&basic.join("references.bib"))?;
+    let first_pdf = journey.root.join("basic-first.pdf");
+    copy_file(&basic.join("main.pdf"), &first_pdf)?;
+
+    journey.reset_caches(&[&basic])?;
+    journey.success(&[
+        "build",
+        "--project",
+        path(&basic)?,
+        "--frozen",
+        "--yes",
+        "--json",
+    ])?;
+    require_equal_files(
+        &first_pdf,
+        &basic.join("main.pdf"),
+        "empty-cache frozen LuaLaTeX build",
+    )?;
+    let doctor = journey.output(&[
+        "doctor",
+        "--project",
+        path(&basic)?,
+        "--verify-toolchain",
+        "--json",
+    ])?;
+    successful(&doctor)?;
+    require_schema(&doctor, "texe.doctor-report/v1")
+}
+
+fn biber(journey: &Journey) -> Result<()> {
+    let biber = journey.root.join("Biber References");
+    copy_tree(&journey.repo.join("examples/biber"), &biber)?;
+    let report = journey.json(&["build", "--project", path(&biber)?, "--yes", "--json"])?;
+    require(
+        report["bibliography_runs"] == 1,
+        "Biber journey did not run bibliography exactly once",
+    )?;
+    nonempty(&biber.join("main.pdf"))
+}
+
 /// A language and a font family no `\usepackage` names are locked by a
 /// normal build, and reported by a build that may not change its lock.
-fn faithful_output(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
-    let german = root.join("German paper");
-    copy_tree(&repo.join("examples/languages"), &german)?;
-    successful(&texe(
-        root,
-        bin,
-        &["build", "--project", path(&german)?, "--yes", "--json"],
-    )?)?;
+fn languages(journey: &Journey) -> Result<()> {
+    let german = journey.root.join("German paper");
+    copy_tree(&journey.repo.join("examples/languages"), &german)?;
+    journey.success(&["build", "--project", path(&german)?, "--yes", "--json"])?;
     let log = german.join(".texe/build/output/main.log");
     require_absent(&log, "No hyphenation patterns were")?;
     require_contains(&log, "Rechts-schutz-ver-si-che-rungs-ge-sell-schaf-ten")?;
@@ -345,45 +323,42 @@ fn faithful_output(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
     }
     // The locked paper needs neither the network nor a changed lock.
     let locked = fs::read(&lock)?;
-    successful(&texe(
-        root,
-        bin,
-        &[
-            "build",
-            "--project",
-            path(&german)?,
-            "--frozen",
-            "--offline",
-            "--force",
-            "--strict",
-            "--json",
-        ],
-    )?)?;
-    require(fs::read(&lock)? == locked, "frozen build changed texe.lock")?;
+    journey.success(&[
+        "build",
+        "--project",
+        path(&german)?,
+        "--frozen",
+        "--offline",
+        "--force",
+        "--strict",
+        "--json",
+    ])?;
+    require(fs::read(&lock)? == locked, "frozen build changed texe.lock")
+}
 
-    // A lock from before the font family was selected cannot gain its
-    // package under --frozen: the build says so instead of passing quietly.
-    let plain = root.join("Plain paper");
+/// A lock from before the font family was selected cannot gain its package
+/// under `--frozen`: the build says so instead of passing quietly.
+fn missing_font(journey: &Journey) -> Result<()> {
+    let plain = journey.root.join("Plain paper");
     fs::create_dir_all(&plain)?;
-    copy_file(&german.join("texe.toml"), &plain.join("texe.toml"))?;
+    copy_file(
+        &journey.repo.join("examples/languages/texe.toml"),
+        &plain.join("texe.toml"),
+    )?;
     let source = |preamble: &str| {
         format!(
             "\\documentclass{{article}}\n{preamble}\\begin{{document}}\nText.\n\\end{{document}}\n"
         )
     };
     fs::write(plain.join("main.tex"), source(""))?;
-    successful(&texe(
-        root,
-        bin,
-        &["build", "--project", path(&plain)?, "--yes", "--json"],
-    )?)?;
+    journey.success(&["build", "--project", path(&plain)?, "--yes", "--json"])?;
     fs::write(
         plain.join("main.tex"),
         source("\\renewcommand{\\rmdefault}{ptm}\n"),
     )?;
     let frozen = ["build", "--project", path(&plain)?, "--frozen", "--json"];
     for cached in [false, true] {
-        let output = texe(root, bin, &frozen)?;
+        let output = journey.output(&frozen)?;
         require(
             output.status.success(),
             "frozen build of a substituted font failed",
@@ -397,7 +372,7 @@ fn faithful_output(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
     }
     let mut strict = frozen.to_vec();
     strict.push("--strict");
-    let output = texe(root, bin, &strict)?;
+    let output = journey.output(&strict)?;
     let error = json(&output)?;
     require(
         output.status.code() == Some(6)
@@ -408,49 +383,37 @@ fn faithful_output(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
         format!("--strict accepted a substituted font: {error}"),
     )?;
     // Without --frozen the same paper gains the package and the real font.
-    successful(&texe(
-        root,
-        bin,
-        &[
-            "build",
-            "--project",
-            path(&plain)?,
-            "--yes",
-            "--strict",
-            "--json",
-        ],
-    )?)?;
+    journey.success(&[
+        "build",
+        "--project",
+        path(&plain)?,
+        "--yes",
+        "--strict",
+        "--json",
+    ])?;
     require_contains(&plain.join("texe.lock"), "\"provider\": \"psnfss\"")?;
     Ok(())
 }
 
 /// A paper with a style that TeX Live does not have builds without any setup,
 /// and stays with the locked release.
-fn registry_package(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
-    let paper = root.join("Registry paper");
-    copy_tree(&repo.join("examples/registry"), &paper)?;
-    successful(&texe(
-        root,
-        bin,
-        &["build", "--project", path(&paper)?, "--yes", "--json"],
-    )?)?;
+fn registry_package(journey: &Journey) -> Result<()> {
+    let paper = journey.root.join("Registry paper");
+    copy_tree(&journey.repo.join("examples/registry"), &paper)?;
+    journey.success(&["build", "--project", path(&paper)?, "--yes", "--json"])?;
     let lock = paper.join("texe.lock");
     require_contains(&lock, "\"pqty.lock/v2\"")?;
     require_contains(&lock, "\"provider\": \"tmlr\"")?;
     let locked = fs::read(&lock)?;
     fs::remove_dir_all(paper.join(".texe"))?;
-    successful(&texe(
-        root,
-        bin,
-        &[
-            "build",
-            "--project",
-            path(&paper)?,
-            "--frozen",
-            "--offline",
-            "--json",
-        ],
-    )?)?;
+    journey.success(&[
+        "build",
+        "--project",
+        path(&paper)?,
+        "--frozen",
+        "--offline",
+        "--json",
+    ])?;
     require(fs::read(&lock)? == locked, "frozen build changed texe.lock")?;
 
     // An ordinary build after an edit asks for the same release again.
@@ -459,19 +422,15 @@ fn registry_package(repo: &Path, root: &Path, bin: &Path) -> Result<()> {
         &source,
         read_text(&source)?.replace("The end.", "The very end."),
     )?;
-    successful(&texe(
-        root,
-        bin,
-        &["build", "--project", path(&paper)?, "--offline", "--json"],
-    )?)?;
+    journey.success(&["build", "--project", path(&paper)?, "--offline", "--json"])?;
     require_contains(&lock, "\"provider\": \"tmlr\"")
 }
 
 /// LuaLaTeX math needs the Computer Modern math metrics and outlines its
 /// bootstrap does not carry. A normal build locks them, and the locked paper
 /// rebuilds without the network.
-fn lualatex_math(root: &Path, bin: &Path) -> Result<()> {
-    let project = root.join("LuaLaTeX math");
+fn lualatex_math(journey: &Journey) -> Result<()> {
+    let project = journey.root.join("LuaLaTeX math");
     fs::create_dir_all(&project)?;
     fs::write(
         project.join("texe.toml"),
@@ -485,30 +444,22 @@ fn lualatex_math(root: &Path, bin: &Path) -> Result<()> {
          \\left( \\sum_{k} \\binom{n}{k} \\right) \\]\n\
          {\\footnotesize small $\\left(\\int x\\right)$}\n\\end{document}\n",
     )?;
-    successful(&texe(
-        root,
-        bin,
-        &["build", "--project", path(&project)?, "--yes", "--json"],
-    )?)?;
+    journey.success(&["build", "--project", path(&project)?, "--yes", "--json"])?;
     nonempty(&project.join("main.pdf"))?;
     let log = project.join(".texe/build/output/main.log");
     require_absent(&log, "not loadable")?;
     require_absent(&log, "(type 3)")?;
     require_contains(&project.join("texe.lock"), "\"provider\": \"amsfonts\"")?;
-    successful(&texe(
-        root,
-        bin,
-        &[
-            "build",
-            "--project",
-            path(&project)?,
-            "--frozen",
-            "--offline",
-            "--force",
-            "--strict",
-            "--json",
-        ],
-    )?)?;
+    journey.success(&[
+        "build",
+        "--project",
+        path(&project)?,
+        "--frozen",
+        "--offline",
+        "--force",
+        "--strict",
+        "--json",
+    ])?;
     require_absent(&log, "(type 3)")?;
     Ok(())
 }
@@ -1233,7 +1184,14 @@ impl Journey {
     }
 
     fn output(&self, arguments: &[&str]) -> Result<Output> {
-        Ok(self.command(arguments).output()?)
+        let started = Instant::now();
+        let output = self.command(arguments).output()?;
+        println!(
+            "{:7.1} s  texe {}",
+            started.elapsed().as_secs_f32(),
+            arguments.join(" ")
+        );
+        Ok(output)
     }
 
     fn success(&self, arguments: &[&str]) -> Result<()> {
@@ -1367,16 +1325,6 @@ fn tree_text_contains(root: &Path, needles: &[&str]) -> Result<bool> {
     Ok(false)
 }
 
-fn texe(root: &Path, bin: &Path, arguments: &[&str]) -> Result<Output> {
-    texe_with_home(root, bin, arguments)
-}
-
-fn texe_with_home(home: &Path, bin: &Path, arguments: &[&str]) -> Result<Output> {
-    let mut command = Command::new(bin.join(executable_name("texe")));
-    clean_environment(&mut command, home, bin);
-    Ok(command.args(arguments).output()?)
-}
-
 fn successful(output: &Output) -> Result<()> {
     require(
         output.status.success(),
@@ -1455,14 +1403,14 @@ fn contains_extension(root: &Path, extension: &str) -> Result<bool> {
     Ok(false)
 }
 
-struct SuiteBinaries {
+pub(crate) struct SuiteBinaries {
     texe: PathBuf,
     pqty: PathBuf,
     pqty_fls: PathBuf,
 }
 
 impl SuiteBinaries {
-    fn from_directory(directory: &Path) -> Result<Self> {
+    pub(crate) fn from_directory(directory: &Path) -> Result<Self> {
         let binary = |name: &str| directory.join(executable_name(name));
         let suite = Self {
             texe: binary("texe"),
@@ -1473,22 +1421,23 @@ impl SuiteBinaries {
         Ok(suite)
     }
 
-    fn build() -> Result<Self> {
+    pub(crate) fn build(profile: &str) -> Result<Self> {
         let repo = repo_root()?;
         let pqty_repo = pqty::checkout()?;
         pqty::verify(Some(&pqty_repo))?;
-        run(cargo().current_dir(&repo).args([
-            "build",
-            "--quiet",
-            "--locked",
-            "--package",
-            "texe",
-        ]))?;
-        run(cargo()
-            .current_dir(&pqty_repo)
-            .args(["build", "--quiet", "--locked", "--workspace"]))?;
-        let texe_target = target_directory(&repo)?.join("debug");
-        let pqty_target = target_directory(&pqty_repo)?.join("debug");
+        for (checkout, package) in [(&repo, "--package=texe"), (&pqty_repo, "--workspace")] {
+            run(cargo().current_dir(checkout).args([
+                "build",
+                "--quiet",
+                "--locked",
+                "--profile",
+                profile,
+                package,
+            ]))?;
+        }
+        let directory = if profile == "dev" { "debug" } else { profile };
+        let texe_target = target_directory(&repo)?.join(directory);
+        let pqty_target = target_directory(&pqty_repo)?.join(directory);
         let suite = Self {
             texe: texe_target.join(executable_name("texe")),
             pqty: pqty_target.join(executable_name("pqty")),
@@ -1508,7 +1457,7 @@ impl SuiteBinaries {
         Ok(())
     }
 
-    fn install(&self, destination: &Path) -> Result<()> {
+    pub(crate) fn install(&self, destination: &Path) -> Result<()> {
         copy_file(&self.texe, &destination.join(executable_name("texe")))?;
         copy_file(&self.pqty, &destination.join(executable_name("pqty")))?;
         copy_file(

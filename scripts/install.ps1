@@ -4,6 +4,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Windows PowerShell downloads many times slower while it draws a progress bar.
+$ProgressPreference = "SilentlyContinue"
 if ([string]::IsNullOrWhiteSpace($Prefix)) {
     throw "Refusing unsafe install prefix: $Prefix"
 }
