@@ -796,6 +796,18 @@ fn resident_bytes_in_group(stat: &str, group: u32) -> Result<u64, TexeError> {
     Ok(resident_pages.saturating_mul(4096))
 }
 
+/// How many seconds the operator gives one compiler run.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn compiler_timeout() -> Result<u64, TexeError> {
+    let Some(value) = std::env::var_os("TEXE_COMPILER_TIMEOUT_SECONDS") else {
+        return Ok(120);
+    };
+    let seconds = value.to_str().and_then(|value| value.parse::<u64>().ok());
+    seconds
+        .map(|seconds| seconds.clamp(1, 1800))
+        .ok_or_else(|| error("TEXE_COMPILER_TIMEOUT_SECONDS must be a number of seconds"))
+}
+
 #[allow(clippy::too_many_lines)]
 pub(crate) fn run(
     tool: &Path,
@@ -815,6 +827,7 @@ pub(crate) fn run(
     {
         use std::os::unix::process::CommandExt;
         policy.validate()?;
+        let timeout = compiler_timeout()?;
         let mut bounded = policy.clone();
         bounded.private_output_bytes = initial_output_budget(policy)?;
         let policy = &bounded;
@@ -864,11 +877,6 @@ pub(crate) fn run(
         let out = std::thread::spawn(move || collect(stdout, &out_total, &out_overflow));
         let err_overflow = Arc::clone(&overflow);
         let err = std::thread::spawn(move || collect(stderr, &total, &err_overflow));
-        let timeout = std::env::var("TEXE_COMPILER_TIMEOUT_SECONDS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(120)
-            .clamp(1, 1800);
         let start = Instant::now();
         let mut next_memory_check = Instant::now();
         let mut failure = None;

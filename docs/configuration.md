@@ -183,6 +183,8 @@ opt-in native runtime), reject shell escape and external source roots, and
 set `TEXE_HOST_SECCOMP_PATH` to an operator-owned Linux BPF filter. The filter
 is intersected with texe's compiler policy for every source interpreter.
 Fetch can use an explicit proxy; protected offline builds never need it.
+`TEXE_COMPILER_TIMEOUT_SECONDS` sets how long one protected compiler run may
+take: 120 seconds without it, and 1800 at most.
 
 Hosted protected builds do not copy their packages into each Paper. Each
 locked environment is materialized once into

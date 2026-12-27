@@ -438,13 +438,13 @@ elif "env" in arguments:
         fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    let output = Command::new(env!("CARGO_BIN_EXE_texe"))
+    let mut build = Command::new(env!("CARGO_BIN_EXE_texe"));
+    build
         .args(["build", "--protected", "--offline"])
         .current_dir(&project)
         .env("PATH", format!("{}:/usr/bin:/bin", tools.display()))
-        .env("TEXE_HOME", fixture.path().join("home"))
-        .output()
-        .unwrap();
+        .env("TEXE_HOME", fixture.path().join("home"));
+    let output = build.output().unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(ran.exists(), "the compiler never started: {stderr}");
@@ -455,4 +455,12 @@ elif "env" in arguments:
         !home.contains(&std::env::var("HOME").unwrap_or_else(|_| "\0".into())),
         "the compiler saw {home}"
     );
+
+    fs::remove_file(&ran).unwrap();
+    build.env("TEXE_COMPILER_TIMEOUT_SECONDS", "10m");
+    let output = build.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = "TEXE_COMPILER_TIMEOUT_SECONDS must be a number of seconds";
+    assert!(stderr.contains(reason), "{stderr}");
+    assert!(!ran.exists(), "the compiler ran with another time limit");
 }
