@@ -9,6 +9,11 @@ use crate::ux;
 mod language_server;
 mod settings;
 
+pub(crate) use settings::{
+    preview as preview_vscode, preview_manifest as preview_vscode_manifest, record_editor_error,
+    remove as remove_vscode,
+};
+
 // Rust only infers .exe on Windows; VS Code ships a code.cmd launcher.
 fn code_command() -> Command {
     crate::process::command(if cfg!(windows) { "code.cmd" } else { "code" })
@@ -232,10 +237,6 @@ pub(crate) fn open_vscode(root: &Path) -> Result<IntegrationReport, TexeError> {
     Ok(report)
 }
 
-pub(crate) fn remove_vscode(root: &Path) -> Result<IntegrationReport, TexeError> {
-    settings::remove(root)
-}
-
 fn open_targets(root: &Path, manifest: &ProjectManifest) -> Vec<PathBuf> {
     let source = root.join(&manifest.project.entry);
     let stem = manifest
@@ -252,9 +253,6 @@ fn open_targets(root: &Path, manifest: &ProjectManifest) -> Vec<PathBuf> {
     targets
 }
 
-pub(crate) fn preview_vscode(root: &Path) -> Result<serde_json::Value, TexeError> {
-    settings::preview(root)
-}
 pub(crate) fn configure_vscode(root: &Path, replace: bool) -> Result<IntegrationReport, TexeError> {
     settings::configure(root, replace)?;
     Ok(IntegrationReport {
@@ -267,17 +265,6 @@ pub(crate) fn configure_vscode_owned(root: &Path) -> Result<IntegrationReport, T
     Ok(IntegrationReport {
         messages: vec!["updated texe-owned VS Code settings; preserved user overrides".into()],
     })
-}
-
-pub(crate) fn preview_vscode_manifest(
-    root: &Path,
-    manifest: &ProjectManifest,
-) -> Result<serde_json::Value, TexeError> {
-    settings::preview_manifest(root, manifest)
-}
-
-pub(crate) fn record_editor_error(root: &Path, error: Option<&TexeError>) -> Result<(), TexeError> {
-    settings::record_editor_error(root, error)
 }
 
 #[cfg(test)]

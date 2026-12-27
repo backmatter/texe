@@ -32,7 +32,7 @@ pub(super) fn plan(
     manifest: &ProjectManifest,
     ownership: Option<Ownership>,
     preserve_conflicts: bool,
-) -> Result<(Ownership, String, Vec<String>), TexeError> {
+) -> Result<(Ownership, Vec<String>), TexeError> {
     let original = super::settings::read_optional(&root.join("tex-ls.toml"))?;
     let mut document = parse(original.as_deref().unwrap_or(""))?;
     let preserved_user_edits = ownership
@@ -58,9 +58,8 @@ pub(super) fn plan(
             return Err(TexeError::Build("tex-ls.toml build must be a table".into()));
         }
         conflicts.push("tex-ls.toml / build".into());
-        let proposed = document.to_string();
-        ownership.installed.clone_from(&proposed);
-        return Ok((ownership, proposed, conflicts));
+        ownership.installed = document.to_string();
+        return Ok((ownership, conflicts));
     };
     let desired = [
         ("root", super::settings::slash_path(&manifest.project.entry)),
@@ -122,9 +121,8 @@ pub(super) fn plan(
             });
         }
     }
-    let proposed = document.to_string();
-    ownership.installed.clone_from(&proposed);
-    Ok((ownership, proposed, conflicts))
+    ownership.installed = document.to_string();
+    Ok((ownership, conflicts))
 }
 
 pub(super) fn restore(root: &Path, ownership: &Ownership) -> Result<Option<String>, TexeError> {
