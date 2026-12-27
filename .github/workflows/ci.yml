@@ -99,7 +99,7 @@ jobs:
         with:
           key: ${{ matrix.os }}
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster' || github.ref == 'refs/heads/ci/faster' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Lint all targets
         if: matrix.rust

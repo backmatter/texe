@@ -25,7 +25,7 @@ runs:
       with:
         shared-key: suite-${{ inputs.profile }}-${{ steps.pqty.outputs.image }}
         cache-bin: false
-        save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster' || github.ref == 'refs/heads/ci/faster' }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
 
     # The same source, toolchain and system always give the same binaries.
     - name: Restore pinned pqty
