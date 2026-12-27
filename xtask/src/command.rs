@@ -1,8 +1,9 @@
+use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{Read as _, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{Command, ExitStatus};
 
 use crate::{Result, message};
 
@@ -60,23 +61,24 @@ pub(crate) fn cargo() -> Command {
 
 pub(crate) fn run(command: &mut Command) -> Result<()> {
     let rendered = format!("{command:?}");
-    let status = command.status()?;
+    let status = command
+        .status()
+        .map_err(|error| not_started(&rendered, &error))?;
     require_success(status, &rendered)
 }
 
-pub(crate) fn output(command: &mut Command) -> Result<Output> {
-    let rendered = format!("{command:?}");
-    let output = command.output()?;
-    require_success(output.status, &rendered)?;
-    Ok(output)
-}
-
 pub(crate) fn capture(command: &mut Command) -> Result<String> {
-    String::from_utf8(output(command)?.stdout).map_err(Into::into)
+    let rendered = format!("{command:?}");
+    let output = command
+        .output()
+        .map_err(|error| not_started(&rendered, &error))?;
+    require_success(output.status, &rendered)?;
+    Ok(String::from_utf8(output.stdout)?)
 }
 
 pub(crate) fn read_text(path: &Path) -> Result<String> {
-    Ok(fs::read_to_string(path)?)
+    fs::read_to_string(path)
+        .map_err(|error| message(format!("cannot read {}: {error}", path.display())))
 }
 
 pub(crate) fn append(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
@@ -127,7 +129,8 @@ pub(crate) fn copy_file(source: &Path, destination: &Path) -> Result<()> {
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::copy(source, destination)?;
+    fs::copy(source, destination)
+        .map_err(|error| message(format!("cannot copy {}: {error}", source.display())))?;
     Ok(())
 }
 
@@ -145,21 +148,22 @@ pub(crate) fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn directory_bytes(path: &Path) -> Result<u64> {
-    let mut total = 0_u64;
-    let mut pending = vec![path.to_path_buf()];
-    while let Some(next) = pending.pop() {
-        for entry in fs::read_dir(next)? {
+/// Everything below `root`, directories and links included. Links are not followed.
+pub(crate) fn walk(root: &Path) -> Result<Vec<fs::DirEntry>> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let entries = fs::read_dir(&directory)
+            .map_err(|error| message(format!("cannot read {}: {error}", directory.display())))?;
+        for entry in entries {
             let entry = entry?;
-            let metadata = entry.metadata()?;
-            if metadata.is_dir() {
+            if entry.file_type()?.is_dir() {
                 pending.push(entry.path());
-            } else if metadata.is_file() {
-                total = total.saturating_add(metadata.len());
             }
+            found.push(entry);
         }
     }
-    Ok(total)
+    Ok(found)
 }
 
 pub(crate) fn hash_file(path: &Path) -> Result<String> {
@@ -183,23 +187,6 @@ pub(crate) fn executable_name(name: &str) -> OsString {
     binary
 }
 
-pub(crate) fn on_path(tool: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    executable_extensions().iter().any(|extension| {
-        std::env::split_paths(&path)
-            .any(|directory| directory.join(format!("{tool}{extension}")).is_file())
-    })
-}
-
-pub(crate) fn require_tools(tools: &[&str]) -> Result<()> {
-    for tool in tools {
-        require(on_path(tool), format!("required tool is missing: {tool}"))?;
-    }
-    Ok(())
-}
-
 pub(crate) fn clean_environment(command: &mut Command, root: &Path, bin: &Path) {
     let inherited = ["SystemRoot", "WINDIR", "COMSPEC"]
         .into_iter()
@@ -220,27 +207,14 @@ pub(crate) fn clean_environment(command: &mut Command, root: &Path, bin: &Path) 
         .env("PATH", bin);
 }
 
+fn not_started(rendered: &str, error: &io::Error) -> Box<dyn Error> {
+    message(format!("cannot start {rendered}: {error}"))
+}
+
 fn require_success(status: ExitStatus, rendered: &str) -> Result<()> {
     if status.success() {
         Ok(())
     } else {
         Err(message(format!("{rendered} exited with {status}")))
-    }
-}
-
-fn executable_extensions() -> Vec<String> {
-    if cfg!(windows) {
-        std::env::var_os("PATHEXT").map_or_else(
-            || vec![".exe".to_string(), ".cmd".to_string(), ".bat".to_string()],
-            |value| {
-                value
-                    .to_string_lossy()
-                    .split(';')
-                    .map(str::to_ascii_lowercase)
-                    .collect()
-            },
-        )
-    } else {
-        vec![String::new()]
     }
 }

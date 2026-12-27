@@ -92,13 +92,13 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
         {
             fact.first = (*first).to_string();
         }
-        index = next.max(index + 1);
+        index = next;
         // Nobody answers a question about a missing file, and so TeX stops.
         let stopped = fact.text.starts_with("Emergency stop");
         if let Some(cause) = facts.last_mut().filter(|_| stopped) {
             cause.line = cause.line.or(fact.line);
             cause.file = cause.file.take().or(fact.file);
-        } else if !stopped || facts.is_empty() {
+        } else {
             facts.push(fact);
         }
     }
@@ -556,18 +556,7 @@ impl Words<'_> {
                  `\\PassOptionsToPackage{{...}}{{{name}}}` before `\\documentclass`"
                 ))
             } else if let Some(option) = between(text, "Unknown option `", "'") {
-                let package = text.split_once("package `").and_then(|(_, rest)| {
-                    let (package, _) = rest.split_once('\'')?;
-                    Some(package)
-                })?;
-                Diagnostic::error(
-                    "unknown-option",
-                    format!("the package `{package}` has no option `{option}`"),
-                )
-                .at(self.back(option), "this option")
-                .help(format!(
-                    "see the documentation of `{package}` for its options"
-                ))
+                self.unknown_option(Some(between(text, "package `", "'")?), option)
             } else if let Some(option) = between(text, "Unknown float option `", "'") {
                 let found = Diagnostic::error(
                     "unknown-option",
@@ -685,6 +674,10 @@ impl Words<'_> {
                 );
             }
         };
+        Some(self.unknown_option(package.as_deref(), option))
+    }
+
+    fn unknown_option(&self, package: Option<&str>, option: &str) -> Diagnostic {
         let (message, help) = match package {
             Some(package) => (
                 format!("the package `{package}` has no option `{option}`"),
@@ -695,11 +688,9 @@ impl Words<'_> {
                 "check the spelling of the option".to_string(),
             ),
         };
-        Some(
-            Diagnostic::error("unknown-option", message)
-                .at(self.back(option), "this option")
-                .help(help),
-        )
+        Diagnostic::error("unknown-option", message)
+            .at(self.back(option), "this option")
+            .help(help)
     }
 
     /// The package that the line loads with options.
@@ -737,8 +728,8 @@ impl Words<'_> {
             let inside = files.into_iter().find_map(|file| {
                 let mut places = self.paper.all(file, name).into_iter();
                 places.find(|span| {
-                    let line = self.paper.line(file, span.line).unwrap_or_default();
-                    line.contains(user) && line.contains('\\')
+                    let line = self.paper.line(file, span.line);
+                    line.is_some_and(|line| line.contains(user))
                 })
             });
             if let Some(inside) = inside {

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
-use crate::build::auxiliary::{self, CachedOutput, OutputCache};
+use crate::build::auxiliary::{self, ProcessorState, files_below};
 use crate::build::process::{
     is_portable_build, managed_path, portable_output, raw_engine_output, raw_output,
     search_path_from,
@@ -22,30 +22,6 @@ use crate::build::process::{
 use crate::config::ProjectManifest;
 use crate::progress::{PhaseKind, Progress};
 use crate::toolchain::{ResolvedToolchain, resolve_executable};
-
-#[derive(Debug, Default)]
-pub(super) struct IndexState {
-    processed: BTreeMap<PathBuf, String>,
-    cache: OutputCache,
-    runs: usize,
-}
-
-impl IndexState {
-    pub(super) fn from_cache(cache: BTreeMap<String, CachedOutput>) -> Self {
-        Self {
-            cache: OutputCache::from_entries(cache),
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn runs(&self) -> usize {
-        self.runs
-    }
-
-    pub(super) fn cache_entries(&self) -> BTreeMap<String, CachedOutput> {
-        self.cache.retained_entries()
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct IndexControl {
@@ -61,31 +37,24 @@ pub(super) fn process_pending(
     toolchain: &ResolvedToolchain,
     texmf: &Path,
     output_dir: &Path,
-    state: &mut IndexState,
+    state: &mut ProcessorState,
     progress: &Progress,
 ) -> Result<bool, TexeError> {
     let mut ran = false;
     for control in index_controls(output_dir)? {
         let digest = persistent_control_digest(project_root, manifest, toolchain, &control)?;
-        if state.processed.get(&control.input) == Some(&digest) {
-            continue;
-        }
         let persistent_cache = persistent_cache_supported(manifest);
         let cache_key = persistent_cache
             .then(|| auxiliary::relative_path(output_dir, &control.input))
             .flatten();
-        state.cache.retain(cache_key.as_deref());
+        let key = cache_key.as_deref();
+        if state.up_to_date(&control.input, &digest, key, output_dir, &control.output) {
+            continue;
+        }
         if !nonempty_file(&control.input) {
             let removed = remove_if_file(&control.output)? | remove_if_file(&control.log)?;
             state.processed.insert(control.input, digest);
             ran |= removed;
-            continue;
-        }
-        if state
-            .cache
-            .restore(cache_key.as_deref(), &digest, output_dir, &control.output)
-        {
-            state.processed.insert(control.input, digest);
             continue;
         }
         let label = control
@@ -107,19 +76,25 @@ pub(super) fn process_pending(
                 )
             },
         )?;
-        state
-            .cache
-            .record(cache_key, &digest, output_dir, &control.output);
-        state.processed.insert(control.input, digest);
-        state.runs += 1;
+        state.finished(
+            control.input,
+            digest,
+            cache_key,
+            output_dir,
+            &control.output,
+        );
         ran = true;
     }
     Ok(ran)
 }
 
 fn index_controls(output_dir: &Path) -> Result<Vec<IndexControl>, TexeError> {
-    let mut auxiliary = Vec::new();
-    collect_files_with_extension(output_dir, output_dir, "aux", &mut auxiliary)?;
+    let is_index = |path: &Path| path.extension() == Some(OsStr::new("idx"));
+    let (indexes, auxiliary): (Vec<_>, Vec<_>) = files_below(output_dir, |path, kind| {
+        kind.is_file() && (is_index(path) || path.extension() == Some(OsStr::new("aux")))
+    })?
+    .into_iter()
+    .partition(|path| is_index(path));
     let mut controls = BTreeMap::new();
     let mut glossary_inputs = BTreeSet::new();
 
@@ -147,8 +122,6 @@ fn index_controls(output_dir: &Path) -> Result<Vec<IndexControl>, TexeError> {
         }
     }
 
-    let mut indexes = Vec::new();
-    collect_files_with_extension(output_dir, output_dir, "idx", &mut indexes)?;
     for input in indexes {
         if glossary_inputs.contains(&input) {
             continue;
@@ -231,37 +204,6 @@ fn remove_if_file(path: &Path) -> Result<bool, TexeError> {
             source,
         }),
     }
-}
-
-fn collect_files_with_extension(
-    root: &Path,
-    directory: &Path,
-    extension: &str,
-    paths: &mut Vec<PathBuf>,
-) -> Result<(), TexeError> {
-    for entry in fs::read_dir(directory).map_err(|source| TexeError::Io {
-        path: directory.to_path_buf(),
-        source,
-    })? {
-        let entry = entry.map_err(|source| TexeError::Io {
-            path: directory.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|source| TexeError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        if file_type.is_dir() {
-            collect_files_with_extension(root, &path, extension, paths)?;
-        } else if file_type.is_file()
-            && path.starts_with(root)
-            && path.extension() == Some(OsStr::new(extension))
-        {
-            paths.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn control_digest(control: &IndexControl) -> Result<String, TexeError> {
@@ -362,22 +304,12 @@ fn run_makeindex(
     if output.status.success() {
         return Ok(());
     }
-    let processor_log = super::generated::text_local(&control.log, super::generated::MAX_METADATA)
-        .unwrap_or_default();
-    let detail = if processor_log.trim().is_empty() {
-        format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )
-    } else {
-        processor_log
-    };
     Err(super::processor_errors::failure(
         project_root,
         manifest,
         "MakeIndex",
-        &detail,
+        &super::generated::log_local(&control.log).unwrap_or_default(),
+        &output,
         &control.log,
     ))
 }

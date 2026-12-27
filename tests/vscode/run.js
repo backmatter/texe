@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const {
   runTests,
   downloadAndUnzipVSCode,
@@ -99,7 +99,7 @@ const {
   if (!extension || !fs.statSync(extension).isDirectory()) throw new Error("Citet installation was not found");
   const installed = JSON.parse(fs.readFileSync(path.join(extension, "package.json"), "utf8"));
   fs.writeFileSync(path.join(root, "citet-extension.json"), JSON.stringify({identifier: "backmatter.citet", source: citetUrl, version: installed.version, path: extension}, null, 2));
-  const options = {
+  await runTests({
     vscodeExecutablePath: executable,
     extensionDevelopmentPath: extension,
     extensionTestsPath: path.join(__dirname, "suite.js"),
@@ -108,37 +108,9 @@ const {
       paper,
       `--user-data-dir=${profile}`,
       `--extensions-dir=${extensions}`,
-      "--disable-workspace-trust",
-      "--skip-welcome",
-      "--skip-release-notes",
       "--disable-gpu",
     ],
-  };
-  if (process.platform === "win32") {
-    // test-electron 2.x uses a shell on Windows and splits workspace paths
-    // containing spaces. Code.exe accepts an ordinary argument array.
-    await new Promise((resolve, reject) => {
-      const child = spawn(
-        executable,
-        [
-          ...options.launchArgs,
-          "--no-sandbox",
-          "--disable-gpu-sandbox",
-          "--disable-updates",
-          `--extensionDevelopmentPath=${options.extensionDevelopmentPath}`,
-          `--extensionTestsPath=${options.extensionTestsPath}`,
-        ],
-        { env: options.extensionTestsEnv, stdio: "inherit" },
-      );
-      child.once("error", reject);
-      child.once("exit", (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`VS Code tests exited with code ${code}`));
-      });
-    });
-  } else {
-    await runTests(options);
-  }
+  });
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

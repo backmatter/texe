@@ -10,6 +10,7 @@ use crate::app::project::{ProjectContext, load_project};
 use crate::app::setup::guided::run_guided_setup;
 use crate::app::watch_command::run_watch;
 use crate::build::BuildOptions;
+use crate::cli::DoctorArgs;
 use crate::integrations;
 use crate::{TexeError, ux};
 
@@ -139,7 +140,13 @@ fn run_project_menu(
             }
             Ok(())
         }
-        ProjectMenu::Doctor => run_doctor(Some(&context.root), false, false, false, presentation),
+        ProjectMenu::Doctor => run_doctor(
+            &DoctorArgs {
+                project: Some(context.root.clone()),
+                ..DoctorArgs::default()
+            },
+            presentation,
+        ),
         ProjectMenu::Storage => run_storage(Some(&context.root), presentation),
         ProjectMenu::Exit => Ok(()),
     }

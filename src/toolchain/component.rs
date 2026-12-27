@@ -7,15 +7,22 @@ use std::path::Path;
 use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
-use crate::toolchain::artifact::{
-    download_artifact, extract_archive, remove_component_staging, write_new_file,
-};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use crate::toolchain::artifact::write_new_file;
+use crate::toolchain::artifact::{download_artifact, extract_archive};
 use crate::toolchain::catalog;
-use crate::toolchain::managed::{deep_verification_due, record_verification};
+use crate::toolchain::managed::{TreeKind, install_tree, verify_tree};
 use crate::toolchain::{
     COMPONENT_MARKER, ComponentMarker, ManagedBiber, ManagedRuntime, READY_MARKER,
     RuntimeFileIdentity, ToolchainArtifactIdentity, VERIFIED_MARKER, VerificationPolicy,
     biber_component_name, texe_data_home,
+};
+
+const COMPONENT: TreeKind = TreeKind {
+    name: "component",
+    full_name: "Biber component",
+    marker: COMPONENT_MARKER,
+    staging_prefix: ".biber-",
 };
 
 pub fn ensure_bundled_biber(
@@ -52,93 +59,41 @@ fn ensure_biber_component(
     offline: bool,
 ) -> Result<ManagedBiber, TexeError> {
     let artifact = &selection.platform.biber;
-    let short_digest = &artifact.sha512[..16];
-    let target = component_cache.join(biber_component_name(selection));
-    let executable = target
-        .join("bin")
-        .join(selection.target)
-        .join(format!("biber{}", selection.platform.executable_suffix));
-    let library_dir = target.join("lib");
-    let cache_dir = component_cache
-        .join(".par-cache")
-        .join(biber_component_name(selection));
-    let expected_artifacts = biber_artifact_identities(selection);
-    if target.join(COMPONENT_MARKER).is_file() {
-        verify_managed_component(&target, &expected_artifacts, verification)?;
-        return Ok(ManagedBiber {
-            executable,
-            library_dir,
-            cache_dir,
-        });
-    }
-    if target.exists() {
-        return Err(TexeError::Toolchain(format!(
-            "managed Biber component exists without a ready marker: {}; remove that exact \
-             directory and retry",
-            target.display()
-        )));
-    }
-
-    fs::create_dir_all(downloads).map_err(|source| TexeError::Io {
-        path: downloads.to_path_buf(),
-        source,
-    })?;
-    fs::create_dir_all(component_cache).map_err(|source| TexeError::Io {
-        path: component_cache.to_path_buf(),
-        source,
-    })?;
-    let staging = component_cache.join(format!(".biber-{short_digest}.{}.tmp", std::process::id()));
-    if staging.exists() {
-        remove_component_staging(&staging)?;
-    }
-    fs::create_dir(&staging).map_err(|source| TexeError::Io {
-        path: staging.clone(),
-        source,
-    })?;
-
-    let result = (|| {
-        let biber_archive =
-            download_artifact(downloads, artifact, &selection.snapshot.sources, offline)?;
-        extract_archive(&biber_archive, &staging)?;
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        if let Some(entry) = &selection.platform.biber_compatibility_library_entry {
-            extract_biber_compatibility_library(
-                &staging.join("bin").join(selection.target).join("biber"),
-                &staging.join("lib"),
-                entry,
-            )?;
-        }
-        let marker = ComponentMarker {
-            schema: "texe.component/v1".to_string(),
-            artifacts: expected_artifacts.clone(),
-            files: runtime_file_identities(&staging)?,
-        };
-        let bytes = serde_json::to_vec_pretty(&marker).map_err(|source| TexeError::Json {
-            path: staging.join(COMPONENT_MARKER),
-            source,
-        })?;
-        write_new_file(&staging.join(COMPONENT_MARKER), &bytes, None)?;
-        match fs::rename(&staging, &target) {
-            Ok(()) => Ok(()),
-            Err(_) if target.join(COMPONENT_MARKER).is_file() => {
-                remove_component_staging(&staging)?;
-                verify_managed_component(&target, &expected_artifacts, VerificationPolicy::Deep)
+    let name = biber_component_name(selection);
+    let target = component_cache.join(&name);
+    let artifacts = biber_artifact_identities(selection);
+    install_tree(
+        &COMPONENT,
+        &target,
+        &artifact.sha512,
+        verification,
+        |verification| verify_managed_component(&target, &artifacts, verification),
+        |staging| {
+            let archive =
+                download_artifact(downloads, artifact, &selection.snapshot.sources, offline)?;
+            extract_archive(&archive, staging)?;
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if let Some(entry) = &selection.platform.biber_compatibility_library_entry {
+                extract_biber_compatibility_library(
+                    &staging.join("bin").join(selection.target).join("biber"),
+                    &staging.join("lib"),
+                    entry,
+                )?;
             }
-            Err(source) => Err(TexeError::Io {
-                path: target.clone(),
-                source,
-            }),
-        }
-    })();
-    if result.is_err() && staging.exists() {
-        let _ = remove_component_staging(&staging);
-    }
-    result?;
-    record_verification(&target, &artifact.sha512);
+            Ok(ComponentMarker {
+                schema: "texe.component/v1".to_string(),
+                artifacts: artifacts.clone(),
+                files: runtime_file_identities(staging)?,
+            })
+        },
+    )?;
     Ok(ManagedBiber {
-        executable,
-        library_dir,
-        cache_dir,
+        executable: target
+            .join("bin")
+            .join(selection.target)
+            .join(format!("biber{}", selection.platform.executable_suffix)),
+        library_dir: target.join("lib"),
+        cache_dir: component_cache.join(".par-cache").join(name),
     })
 }
 
@@ -197,39 +152,22 @@ pub(super) fn verify_managed_component(
     expected_artifacts: &[ToolchainArtifactIdentity],
     verification: VerificationPolicy,
 ) -> Result<(), TexeError> {
-    let marker_path = root.join(COMPONENT_MARKER);
-    let bytes = fs::read(&marker_path).map_err(|source| TexeError::Io {
-        path: marker_path.clone(),
-        source,
-    })?;
-    let marker: ComponentMarker =
-        serde_json::from_slice(&bytes).map_err(|source| TexeError::Json {
-            path: marker_path,
-            source,
-        })?;
-    if marker.schema != "texe.component/v1" || marker.artifacts != expected_artifacts {
-        return Err(TexeError::Toolchain(format!(
-            "managed component identity does not match its pinned recipe: {}",
-            root.display()
-        )));
-    }
     let artifact_digest = expected_artifacts
         .first()
         .and_then(|artifact| artifact.sha512.strip_prefix("sha512:"))
         .ok_or_else(|| {
             TexeError::Toolchain("managed component recipe has no SHA-512 identity".to_string())
         })?;
-    if !deep_verification_due(root, artifact_digest, verification) {
-        return Ok(());
-    }
-    if runtime_file_identities(root)? != marker.files {
-        return Err(TexeError::Toolchain(format!(
-            "managed component failed installed-file verification: {}",
-            root.display()
-        )));
-    }
-    record_verification(root, artifact_digest);
-    Ok(())
+    verify_tree(
+        &COMPONENT,
+        root,
+        artifact_digest,
+        verification,
+        |marker: ComponentMarker| {
+            (marker.schema == "texe.component/v1" && marker.artifacts == expected_artifacts)
+                .then_some(marker.files)
+        },
+    )
 }
 
 pub(super) fn runtime_file_identities(root: &Path) -> Result<Vec<RuntimeFileIdentity>, TexeError> {

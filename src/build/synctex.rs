@@ -39,8 +39,9 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>, total: &mut usize) ->
 /// generated copy of it.
 struct Sources<'a> {
     root: &'a Path,
-    /// The entry of the project, once a record has asked for it.
-    entry: OnceCell<Option<PathBuf>>,
+    entry: &'a Path,
+    /// Whether the engine has read a copy of the entry, once a record asks.
+    copied: OnceCell<bool>,
 }
 
 impl Sources<'_> {
@@ -66,13 +67,11 @@ impl Sources<'_> {
         if !relative.components().any(generated) {
             return None;
         }
-        let entry = self.entry.get_or_init(|| {
-            let portable = crate::portable::active(root).ok().flatten()?;
-            portable.get("managedBibliography")?;
-            portable["entry"].as_str().map(PathBuf::from)
+        let copied = self.copied.get_or_init(|| {
+            let environment = crate::portable::cached(root).ok().flatten();
+            environment.is_some_and(|value| value.get("managedBibliography").is_some())
         });
-        let entry = entry.as_deref()?;
-        (filename.file_name() == entry.file_name()).then(|| root.join(entry))
+        (*copied && filename.file_name() == self.entry.file_name()).then(|| root.join(self.entry))
     }
 }
 
@@ -80,10 +79,13 @@ impl Sources<'_> {
 /// Editors need not have the project's working directory. Recompute byte-distance
 /// anchors as well, so native `SyncTeX` readers can still seek within the stream.
 /// A file that needs no change keeps its bytes.
-pub(super) fn for_publication(bytes: &[u8], root: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn for_publication(bytes: &[u8], root: &Path, entry: &Path) -> io::Result<Vec<u8>> {
     let mut input = BufReader::new(GzDecoder::new(bytes));
-    let entry = OnceCell::new();
-    let sources = Sources { root, entry };
+    let sources = Sources {
+        root,
+        entry,
+        copied: OnceCell::new(),
+    };
     let mut output = Vec::new();
     let mut line = Vec::new();
     let mut previous_anchor = 0;
@@ -140,6 +142,7 @@ pub(super) fn for_publication(bytes: &[u8], root: &Path) -> io::Result<Vec<u8>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest as _, Sha256};
     use std::io::Read;
 
     fn compress(text: &str) -> Vec<u8> {
@@ -154,7 +157,7 @@ mod tests {
         let data = compress(
             "SyncTeX Version:1\nInput:1:./chapter.tex\n!38\n{1\nInput:2:figures/data.tex\n!36\n}1\n",
         );
-        let result = for_publication(&data, root.path()).unwrap();
+        let result = for_publication(&data, root.path(), Path::new("main.tex")).unwrap();
         let mut text = String::new();
         GzDecoder::new(result.as_slice())
             .read_to_string(&mut text)
@@ -179,8 +182,11 @@ mod tests {
     #[test]
     fn a_generated_entry_leads_to_its_source() {
         let root = Path::new("/project");
-        let entry = OnceCell::from(Some("paper/main.tex".into()));
-        let sources = Sources { root, entry };
+        let sources = Sources {
+            root,
+            entry: Path::new("paper/main.tex"),
+            copied: OnceCell::from(true),
+        };
         let published = |name: &str| sources.published(Path::new(name)).unwrap();
         let source = Some(root.join("paper/main.tex"));
         assert_eq!(published("/project/out/.texe-generated/main.tex"), source);
@@ -193,6 +199,41 @@ mod tests {
     }
 
     #[test]
+    fn a_paper_with_managed_citations_leads_to_its_own_entry() {
+        let identified = |mut value: serde_json::Value| {
+            let digest = Sha256::digest(serde_json::to_vec(&value).unwrap());
+            value["id"] = format!("sha256:{}", hex::encode(digest)).into();
+            value
+        };
+        let environment = identified(serde_json::json!({
+            "schema": "texe.environment/v1", "projectId": "test-paper",
+            "engine": "pdflatex", "entry": "main.tex", "source_date_epoch": 1_700_000_000,
+            "profile": identified(serde_json::json!({
+                "schema": "texe.hosted-profile/v1", "runtimeRecipe": "texlive-2026-07-26",
+            })),
+            "packages": {"schema": "pqty.lock/v1", "stage": "exact", "closure": []},
+            "managedBibliography": {"content": "@book{first,}"},
+        }));
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir(root.join(".texe")).unwrap();
+        std::fs::write(root.join(crate::portable::ACTIVE), environment.to_string()).unwrap();
+        // Every build has a manifest, and its entry can be another one by now.
+        std::fs::write(root.join(crate::config::MANIFEST_NAME), "").unwrap();
+        let data = compress("SyncTeX Version:1\nInput:1:out/.texe-generated/paper.tex\n");
+        let result = for_publication(&data, root, Path::new("parts/paper.tex")).unwrap();
+        let mut text = String::new();
+        GzDecoder::new(result.as_slice())
+            .read_to_string(&mut text)
+            .unwrap();
+        let entry = super::super::process::engine_path(&root.join("parts/paper.tex"));
+        assert!(
+            text.ends_with(&format!("Input:1:{}\n", entry.to_string_lossy())),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn absolute_inputs_keep_the_original_compressed_bytes() {
         let root = tempfile::tempdir().unwrap();
         let text = format!(
@@ -200,8 +241,11 @@ mod tests {
             root.path().join("main.tex").display()
         );
         let data = compress(&text);
-        assert_eq!(for_publication(&data, root.path()).unwrap(), data);
-        assert!(for_publication(b"invalid gzip", root.path()).is_err());
+        assert_eq!(
+            for_publication(&data, root.path(), Path::new("main.tex")).unwrap(),
+            data
+        );
+        assert!(for_publication(b"invalid gzip", root.path(), Path::new("main.tex")).is_err());
     }
 
     #[test]
@@ -209,14 +253,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bomb = compress(&"a".repeat(MAX_LINE_BYTES + 1));
         assert!(bomb.len() < 4096);
-        assert!(for_publication(&bomb, root.path()).is_err());
+        assert!(for_publication(&bomb, root.path(), Path::new("main.tex")).is_err());
         let mut trailing = compress("SyncTeX Version:1\n");
         trailing.extend_from_slice(b"unverified tail");
-        assert!(for_publication(&trailing, root.path()).is_err());
+        assert!(for_publication(&trailing, root.path(), Path::new("main.tex")).is_err());
         let mut broken_footer = compress("SyncTeX Version:1\n");
         let footer = broken_footer.len() - 8;
         broken_footer[footer] ^= 1;
-        assert!(for_publication(&broken_footer, root.path()).is_err());
+        assert!(for_publication(&broken_footer, root.path(), Path::new("main.tex")).is_err());
     }
 
     #[test]

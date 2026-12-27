@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use crate::config::ToolchainConfig;
 /// bound the wait a stalled connection can impose on one read. texlive.info
 /// has taken up to 35 s to finish a TLS handshake.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_mins(1);
-pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 /// Retry a temporarily unavailable snapshot source before reporting an outage.
 const DOWNLOAD_ATTEMPTS: u32 = 3;
 const RETRY_BACKOFF: Duration = Duration::from_millis(500);
@@ -31,31 +32,16 @@ const VERIFICATION_INTERVAL_SECONDS: u64 = 7 * 24 * 60 * 60;
 pub(crate) fn locked_format_bootstrap_providers(
     engine: &str,
 ) -> Result<&'static [String], TexeError> {
-    let recipe_engine = match engine {
-        "pdflatex" | "xelatex" => "pdflatex",
-        "lualatex" => "lualatex",
+    match engine {
+        "pdflatex" | "lualatex" | "xelatex" => Ok(&catalog::select("stable", engine)?
+            .engine
+            .bootstrap_providers),
         // The native engine's kernel and format ship with the compiler.
-        "shipout" => return Ok(&[]),
-        _ => {
-            return Err(TexeError::Toolchain(format!(
-                "remote packages require a locked format, but engine `{engine}` has no format \
-                 recipe"
-            )));
-        }
-    };
-    Ok(&catalog::select("stable", recipe_engine)?
-        .engine
-        .bootstrap_providers)
-}
-
-pub trait ToolchainProvider {
-    fn resolve(
-        &self,
-        project_root: &Path,
-        request: &ToolchainConfig,
-        verification: VerificationPolicy,
-        offline: bool,
-    ) -> Result<ResolvedToolchain, TexeError>;
+        "shipout" => Ok(&[]),
+        _ => Err(TexeError::Toolchain(format!(
+            "remote packages require a locked format, but engine `{engine}` has no format recipe"
+        ))),
+    }
 }
 
 /// How much of an already-installed managed runtime or component to reverify
@@ -120,7 +106,7 @@ pub struct ManagedBiber {
     pub cache_dir: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedToolchain {
     pub provider: String,
     pub engine: String,
@@ -129,18 +115,27 @@ pub struct ResolvedToolchain {
     pub texmf_dist: PathBuf,
     pub engine_roots: Vec<PathBuf>,
     pub identity: ToolchainIdentity,
-    #[serde(skip)]
     pub managed: Option<ManagedRuntime>,
-    #[serde(skip)]
     pub(crate) verification: VerificationPolicy,
-    #[serde(skip)]
     pub(crate) offline: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+impl ResolvedToolchain {
+    /// The font folders of the system and the user, such as `~/.fonts`.
+    pub(crate) fn font_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.engine_roots.iter().filter(|root| {
+            root.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| {
+                    name.eq_ignore_ascii_case("fonts") || name.eq_ignore_ascii_case(".fonts")
+                })
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadPreflight {
     pub engine: String,
-    pub runtime_ready: bool,
     pub missing_components: usize,
     pub missing_bytes: u64,
 }
@@ -175,9 +170,6 @@ struct ComponentMarker {
     files: Vec<RuntimeFileIdentity>,
 }
 
-#[derive(Debug, Default)]
-pub struct ManagedToolchainProvider;
-
 /// Describe editor package roots without resolving or downloading the runtime.
 pub(crate) fn editor_texmf_roots(
     project_root: &Path,
@@ -190,13 +182,7 @@ pub(crate) fn editor_texmf_roots(
         roots.push(
             texe_data_home()?
                 .join("toolchains")
-                .join(format!(
-                    "{}-{}-{}-{}",
-                    selection.snapshot.snapshot,
-                    selection.engine.runtime_name,
-                    selection.target,
-                    &identity.fingerprint[..16],
-                ))
+                .join(runtime_name(selection, &identity))
                 .join("texmf-dist"),
         );
     }
@@ -206,97 +192,79 @@ pub(crate) fn editor_texmf_roots(
         .collect()
 }
 
-impl ToolchainProvider for ManagedToolchainProvider {
-    fn resolve(
-        &self,
-        _project_root: &Path,
-        request: &ToolchainConfig,
-        verification: VerificationPolicy,
-        offline: bool,
-    ) -> Result<ResolvedToolchain, TexeError> {
-        if request.provider != "managed" {
-            return Err(TexeError::Toolchain(format!(
-                "managed provider cannot resolve provider {}",
-                request.provider
-            )));
-        }
-        if request.adapter != "kpathsea" {
-            return Err(TexeError::Toolchain(format!(
-                "managed engine adapter {} is unavailable; use `kpathsea`",
-                request.adapter
-            )));
-        }
-        let selection = catalog::select(&request.channel, &request.engine)?;
-        let artifacts = selection
-            .platform
-            .artifacts
-            .get(selection.engine_name)
-            .expect("catalog validation guarantees an artifact table");
-        let identity = managed_identity(selection);
-        let home = texe_data_home()?;
-        let short_fingerprint = &identity.fingerprint[..16];
-        let root = home.join("toolchains").join(format!(
-            "{}-{}-{}-{short_fingerprint}",
-            selection.snapshot.snapshot, selection.engine.runtime_name, selection.target
-        ));
-        install_managed_runtime(
-            &home,
-            &root,
-            &identity,
-            artifacts,
-            &selection.snapshot.sources,
-            verification,
-            offline,
-        )?;
-
-        let binary_dir = root.join("bin").join(selection.target);
-        let executable = |name: &str| {
-            binary_dir.join(format!("{}{}", name, selection.platform.executable_suffix))
-        };
-        let engine_executable = executable(&selection.engine.executable);
-        let kpsewhich_executable = executable("kpsewhich");
-        let bibtex_executable = executable("bibtex");
-        let makeindex_executable = executable("makeindex");
-        let texmf_dist = root.join("texmf-dist");
-        for required in [
-            &engine_executable,
-            &kpsewhich_executable,
-            &bibtex_executable,
-            &makeindex_executable,
-        ] {
-            if !required.is_file() {
-                return Err(TexeError::Toolchain(format!(
-                    "managed runtime is incomplete: {} is missing",
-                    required.display()
-                )));
-            }
-        }
-
-        Ok(ResolvedToolchain {
-            provider: "managed".to_string(),
-            engine: request.engine.clone(),
-            engine_executable,
-            kpsewhich_executable,
-            texmf_dist,
-            engine_roots: vec![root.clone()],
-            identity,
-            managed: Some(ManagedRuntime {
-                snapshot: selection.snapshot.snapshot.clone(),
-                binary_dir,
-                root,
-                format_cache: home.join("formats"),
-                component_cache: home.join("components"),
-                downloads: home.join("downloads"),
-                registry_url: format!("{}/tlpkg/texlive.tlpdb.xz", selection.snapshot.tlnet_base),
-                registry_metadata_sha256: selection.snapshot.registry_sha256.clone(),
-                bootstrap_providers: selection.engine.bootstrap_providers.clone(),
-                verification,
-                offline,
-            }),
-            verification,
-            offline,
-        })
+pub(crate) fn resolve_managed(
+    request: &ToolchainConfig,
+    verification: VerificationPolicy,
+    offline: bool,
+) -> Result<ResolvedToolchain, TexeError> {
+    if request.adapter != "kpathsea" {
+        return Err(TexeError::Toolchain(format!(
+            "managed engine adapter {} is unavailable; use `kpathsea`",
+            request.adapter
+        )));
     }
+    let selection = catalog::select(&request.channel, &request.engine)?;
+    let identity = managed_identity(selection);
+    let home = texe_data_home()?;
+    let root = home
+        .join("toolchains")
+        .join(runtime_name(selection, &identity));
+    install_managed_runtime(
+        &home,
+        &root,
+        &identity,
+        selection.artifacts(),
+        &selection.snapshot.sources,
+        verification,
+        offline,
+    )?;
+
+    let binary_dir = root.join("bin").join(selection.target);
+    let executable =
+        |name: &str| binary_dir.join(format!("{}{}", name, selection.platform.executable_suffix));
+    let engine_executable = executable(&selection.engine.executable);
+    let kpsewhich_executable = executable("kpsewhich");
+    let bibtex_executable = executable("bibtex");
+    let makeindex_executable = executable("makeindex");
+    let texmf_dist = root.join("texmf-dist");
+    for required in [
+        &engine_executable,
+        &kpsewhich_executable,
+        &bibtex_executable,
+        &makeindex_executable,
+    ] {
+        if !required.is_file() {
+            return Err(TexeError::Toolchain(format!(
+                "managed runtime is incomplete: {} is missing",
+                required.display()
+            )));
+        }
+    }
+
+    Ok(ResolvedToolchain {
+        provider: "managed".to_string(),
+        engine: request.engine.clone(),
+        engine_executable,
+        kpsewhich_executable,
+        texmf_dist,
+        engine_roots: vec![root.clone()],
+        identity,
+        managed: Some(ManagedRuntime {
+            snapshot: selection.snapshot.snapshot.clone(),
+            binary_dir,
+            root,
+            format_cache: home.join("formats"),
+            component_cache: home.join("components"),
+            downloads: home.join("downloads"),
+            registry_url: format!("{}/tlpkg/texlive.tlpdb.xz", selection.snapshot.tlnet_base),
+            registry_metadata_sha256: selection.snapshot.registry_sha256.clone(),
+            bootstrap_providers: selection.engine.bootstrap_providers.clone(),
+            verification,
+            offline,
+        }),
+        verification,
+        offline,
+    })
 }
 
 /// Inspect the immutable managed-runtime recipe and local cache without
@@ -308,25 +276,16 @@ pub fn download_preflight(
         return Ok(None);
     }
     let selection = catalog::select(&request.channel, &request.engine)?;
-    let artifacts = selection
-        .platform
-        .artifacts
-        .get(selection.engine_name)
-        .expect("catalog validation guarantees an artifact table");
     let identity = managed_identity(selection);
     let home = texe_data_home()?;
-    let root = home.join("toolchains").join(format!(
-        "{}-{}-{}-{}",
-        selection.snapshot.snapshot,
-        selection.engine.runtime_name,
-        selection.target,
-        &identity.fingerprint[..16]
-    ));
-    let runtime_ready = root.join(READY_MARKER).is_file();
-    let (missing_components, missing_bytes) = if runtime_ready {
+    let root = home
+        .join("toolchains")
+        .join(runtime_name(selection, &identity));
+    let (missing_components, missing_bytes) = if root.join(READY_MARKER).is_file() {
         (0, 0)
     } else {
-        artifacts
+        selection
+            .artifacts()
             .iter()
             .filter(|artifact| {
                 !home
@@ -340,7 +299,6 @@ pub fn download_preflight(
     };
     Ok(Some(DownloadPreflight {
         engine: request.engine.clone(),
-        runtime_ready,
         missing_components,
         missing_bytes,
     }))
@@ -400,24 +358,24 @@ pub fn live_toolchain_artifacts() -> Result<LiveToolchainArtifacts, TexeError> {
                 platform: platform_recipe,
             };
             let identity = managed_identity(selection);
-            live.runtimes.insert(format!(
-                "{}-{}-{}-{}",
-                snapshot.snapshot,
-                engine.runtime_name,
-                target,
-                &identity.fingerprint[..16]
-            ));
+            live.runtimes.insert(runtime_name(selection, &identity));
             live.fingerprints.insert(identity.fingerprint);
-            for artifact in platform_recipe
-                .artifacts
-                .get(engine_name)
-                .expect("catalog validation guarantees an artifact table")
-            {
+            for artifact in selection.artifacts() {
                 live.downloads.insert(format!("{}.tar.xz", artifact.sha512));
             }
         }
     }
     Ok(live)
+}
+
+fn runtime_name(selection: catalog::ManagedSelection<'_>, identity: &ToolchainIdentity) -> String {
+    format!(
+        "{}-{}-{}-{}",
+        selection.snapshot.snapshot,
+        selection.engine.runtime_name,
+        selection.target,
+        &identity.fingerprint[..16]
+    )
 }
 
 fn biber_component_name(selection: catalog::PlatformSelection<'_>) -> String {
@@ -431,11 +389,7 @@ fn biber_component_name(selection: catalog::PlatformSelection<'_>) -> String {
 }
 
 fn managed_identity(selection: catalog::ManagedSelection<'_>) -> ToolchainIdentity {
-    let runtime_artifacts = selection
-        .platform
-        .artifacts
-        .get(selection.engine_name)
-        .expect("catalog validation guarantees an artifact table");
+    let runtime_artifacts = selection.artifacts();
     let mut artifacts = runtime_artifacts
         .iter()
         .map(|artifact| ToolchainArtifactIdentity {
@@ -509,8 +463,8 @@ mod system;
 
 pub use component::{ensure_bundled_biber, ensure_managed_biber};
 use managed::install_managed_runtime;
-pub use system::{SystemToolchainProvider, executable_version, resolve_executable};
-pub(crate) use system::{protected_manifest_executable, validate_protected_tools};
+pub use system::{executable_version, resolve_executable};
+pub(crate) use system::{protected_manifest_executable, resolve_system, validate_protected_tools};
 
 #[cfg(test)]
 mod tests {
@@ -526,7 +480,8 @@ mod tests {
         biber_artifact_identities, runtime_file_identities, verify_managed_component,
     };
     use crate::toolchain::managed::{
-        record_verification, unix_time, verification_stamp_path, verify_installed_runtime,
+        install_managed_runtime, record_verification, unix_time, verification_stamp_path,
+        verify_installed_runtime,
     };
     use crate::toolchain::{
         COMPONENT_MARKER, ComponentMarker, READY_MARKER, RuntimeMarker, ToolchainIdentity,
@@ -535,6 +490,14 @@ mod tests {
     };
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     use std::io::Write as _;
+
+    #[test]
+    fn a_system_xelatex_starts_with_the_packages_of_its_own_recipe() {
+        let providers = super::locked_format_bootstrap_providers("xelatex").unwrap();
+        for provider in ["lm", "xetex"] {
+            assert!(providers.iter().any(|name| name == provider), "{provider}");
+        }
+    }
 
     #[test]
     fn managed_identities_are_fully_pinned_and_engine_specific() {
@@ -674,6 +637,62 @@ mod tests {
             .expect("untampered runtime");
         fs::write(root.join("bin/pdftex"), b"changed").expect("tamper runtime");
         assert!(verify_installed_runtime(root, &identity, VerificationPolicy::Deep).is_err());
+    }
+
+    #[test]
+    fn a_runtime_that_another_process_installed_first_is_verified() {
+        use sha2::Digest as _;
+        use std::io::{Read as _, Write as _};
+
+        let home = tempfile::tempdir().expect("temporary directory");
+        let root = home.path().join("toolchains/runtime");
+        let mut archive = tar::Builder::new(xz2::write::XzEncoder::new(Vec::new(), 6));
+        archive.finish().expect("tar");
+        let bytes = archive.into_inner().expect("tar").finish().expect("XZ");
+        let artifact = ManagedArtifact {
+            provider: "fixture".to_string(),
+            sha512: hex::encode(sha2::Sha512::digest(&bytes)),
+            size: bytes.len() as u64,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let source = format!("http://{}", listener.local_addr().expect("address"));
+        let other = root.clone();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("connection");
+            let _ = socket.read(&mut [0_u8; 4096]).expect("request");
+            installed_runtime(&other);
+            fs::write(other.join("bin/pdftex"), b"changed").expect("tamper runtime");
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                bytes.len()
+            )
+            .expect("headers");
+            socket.write_all(&bytes).expect("body");
+        });
+        let error = install_managed_runtime(
+            home.path(),
+            &root,
+            &managed_identity(catalog::select("stable", "pdflatex").expect("managed selection")),
+            &[artifact],
+            &[source],
+            VerificationPolicy::Interval,
+            false,
+        )
+        .expect_err("the other runtime is damaged");
+        assert!(
+            error
+                .to_string()
+                .contains("failed installed-file verification"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_dir(home.path().join("toolchains"))
+                .expect("toolchains")
+                .count(),
+            1,
+            "the staging directory is removed"
+        );
     }
 
     #[test]

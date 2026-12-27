@@ -3,51 +3,19 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::io::{BufRead as _, BufReader};
-use std::os::unix::fs::PermissionsExt as _;
+use std::io::{BufRead as _, BufReader, Lines};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 use serde_json::Value;
 
 #[path = "support/schemas.rs"]
 mod schemas;
+#[path = "support/tools.rs"]
+mod tools;
 
-/// It accepts a trace only if the lock has to provide nothing for it.
-const PQTY: &str = r#"#!/usr/bin/env python3
-import json, pathlib, sys
-arguments = sys.argv[1:]
-after = lambda name: pathlib.Path(arguments[arguments.index(name) + 1])
-if "capabilities" in arguments:
-    print(json.dumps({
-        "schema": "pqty.capabilities/v1", "version": "0.0.0", "lock_schema": "pqty.lock/v1",
-        "environment_schema": "pqty.env/v1", "trace_schema": "pqty.trace/v1",
-        "trace_report_schema": "pqty.trace-report/v1",
-        "convergence_report_schema": "pqty.convergence-report/v1",
-        "progress_schema": "pqty.progress/v1", "bundle_schema": "pqty.bundle/v1",
-    }))
-elif "lock" in arguments:
-    after("--output").write_text('{"schema":"pqty.lock/v1","stage":"exact"}')
-elif "env" in arguments:
-    print(json.dumps({"schema": "pqty.env/v1", "fingerprint": "sha256:" + "a" * 64}))
-elif "check-trace" in arguments:
-    if "absent.sty" in after("--trace").read_text():
-        sys.exit("pqty: lock is missing absent.sty")
-elif "converge" in arguments:
-    inputs = json.loads(after("--trace").read_text())["inputs"]
-    wanted = [
-        {"requested": one["requested"], "kind": "tex", "reason": "no-provider"}
-        for one in inputs if one["scope"] == "package"
-    ]
-    print(json.dumps({
-        "schema": "pqty.convergence-report/v1",
-        "status": "unresolved" if wanted else "stable", "unresolved": wanted,
-    }))
-    sys.exit(1 if wanted else 0)
-"#;
-
-/// It finds a mistake where the paper says `\mistake`, and asks for Biber with
-/// `\biber`. Each compile adds a line to the file `compiles` beside the project, where
+/// It finds a mistake where the paper says `\mistake`, asks for Biber with `\biber`, and
+/// does not finish its report with `\cut`. Each compile adds a line to the file `compiles` beside the project, where
 /// `texe watch` does not see it.
 const FAKE_ENGINE: &str = r#"#!/usr/bin/env python3
 import json, pathlib, sys
@@ -116,7 +84,8 @@ elif sys.argv[1] == "serve":
         print(json.dumps({"id": request["id"], "result": result}), flush=True)
 else:
     result = compile(sys.argv[2:], "compile")
-    print(json.dumps(result))
+    cut = "\\cut" in pathlib.Path(sys.argv[2]).read_text()
+    print(json.dumps(result)[:40 if cut else None])
     sys.exit(result["status"] == "failure")
 "#;
 
@@ -136,17 +105,16 @@ impl Paper {
         let paper = Self { directory };
         let (project, tools) = (paper.project(), paper.tools());
         fs::create_dir_all(project.join("part")).unwrap();
-        fs::create_dir_all(&tools).unwrap();
-        for (name, body) in [
-            ("pqty", PQTY),
-            ("pqty-fls", "#!/bin/sh\nexit 0\n"),
-            ("kpsewhich", "#!/bin/sh\nexit 0\n"),
-            ("shipout", FAKE_ENGINE),
-            ("own-biber", BIBER),
-        ] {
-            fs::write(tools.join(name), body).unwrap();
-            fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        tools::install(
+            &tools,
+            &[
+                ("pqty", tools::PQTY),
+                ("pqty-fls", "#!/bin/sh\nexit 0\n"),
+                ("kpsewhich", "#!/bin/sh\nexit 0\n"),
+                ("shipout", FAKE_ENGINE),
+                ("own-biber", BIBER),
+            ],
+        );
         fs::write(project.join("part/one.tex"), "\\ref{a}\n").unwrap();
         paper.write(source);
         let tool = |name: &str| toml::Value::from(tools.join(name).to_string_lossy().into_owned());
@@ -294,6 +262,15 @@ error[undefined-command]: `\\mistake` is not defined
 }
 
 #[test]
+fn a_report_that_texe_cannot_read_is_not_a_clean_build() {
+    let paper = Paper::new("\\cut", "");
+    let error = &paper.build(ERROR)["error"];
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("engine report"), "{message}");
+    assert!(!paper.project().join("main.pdf").exists());
+}
+
+#[test]
 fn a_frozen_build_says_that_the_lock_lacks_files_and_what_the_engine_found() {
     let paper = Paper::new("Text", "");
     paper.build(REPORT);
@@ -322,39 +299,96 @@ fn texe_runs_biber_for_a_paper_that_asks_for_it() {
     );
 }
 
-/// It is stopped with the test.
-struct Watch(Child);
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+/// pdfTeX writes the text of a wide line in the encoding of its font.
+const PDFLATEX: &str = r#"#!/usr/bin/env python3
+import pathlib, sys
+if sys.argv[1] == "--version":
+    sys.exit(print("pdfTeX 0.0.0"))
+output = [one for one in sys.argv if one.startswith("-output-directory=")][0]
+output = pathlib.Path(output.removeprefix("-output-directory="))
+broken = "\\mistake" in pathlib.Path("main.tex").read_text()
+(output / "main.aux").write_text("\\relax\n")
+(output / "main.log").write_bytes(
+    b"This is pdfTeX\n"
+    b"Overfull \\hbox (9.0pt too wide) in paragraph at lines 3--3\n[]\\T1/cmr/m/n/10 f\xfcr\n\n"
+    + (b"! Undefined control sequence.\nl.3 \\mistake\n" if broken else
+       b"LaTeX Warning: Reference `a' on page 1 undefined on input line 3.\n\n"))
+if broken:
+    sys.exit(1)
+(output / "main.pdf").write_bytes(pathlib.Path("figure.pdf").read_bytes())
+"#;
 
 #[test]
-fn a_watched_paper_fails_with_the_answer_of_the_warm_engine() {
+fn a_byte_that_is_not_utf8_does_not_hide_what_a_log_says() {
     let paper = Paper::new("Text", "");
-    let mut command = paper.texe(&["watch", "--yes", "--json", "--offline"]);
-    let command = command.stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut watch = Watch(command.spawn().unwrap());
-    let mut events = BufReader::new(watch.0.stdout.take().unwrap()).lines();
-    let mut finished = || {
+    paper.build(REPORT);
+    let project = paper.project();
+    fs::rename(project.join("main.pdf"), project.join("figure.pdf")).unwrap();
+    fs::remove_file(project.join("texe.lock")).unwrap();
+    let kpsewhich = "#!/bin/sh\nfor one in 1 2 3 4 5; do echo /usr; done\n";
+    let tools = [("pdflatex", PDFLATEX), ("kpsewhich", kpsewhich)];
+    tools::install(&paper.tools(), &tools);
+    let manifest = fs::read_to_string(project.join("texe.toml")).unwrap();
+    let manifest = manifest.replace("shipout", "pdflatex");
+    fs::write(project.join("texe.toml"), manifest).unwrap();
+
+    let report = paper.build(REPORT);
+    assert_eq!(report["warning_count"], 1, "{report:#}");
+    assert_eq!(report["diagnostics"][0]["code"], "undefined-reference");
+
+    paper.write("\\mistake");
+    let error = &paper.build(ERROR)["error"];
+    assert_eq!(
+        error["diagnostics"][0]["code"], "undefined-command",
+        "{error:#}"
+    );
+}
+
+/// It is stopped with the test.
+struct Watch {
+    child: Child,
+    events: Lines<BufReader<ChildStdout>>,
+}
+
+impl Watch {
+    fn start(paper: &Paper) -> Self {
+        let mut command = paper.texe(&["watch", "--yes", "--json", "--offline"]);
+        let command = command.stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let events = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self { child, events }
+    }
+
+    /// The event at the end of the next build.
+    fn finished(&mut self) -> Value {
         loop {
-            let line = events.next().expect("watch goes on").unwrap();
+            let line = self.events.next().expect("watch goes on").unwrap();
             let event: Value = serde_json::from_str(&line).unwrap();
             schemas::check(EVENT, &event).unwrap_or_else(|error| panic!("{error}: {event:#}"));
             if ["build-succeeded", "build-failed"].contains(&event["event"].as_str().unwrap()) {
                 return event;
             }
         }
-    };
-    let event = finished();
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_watched_paper_fails_with_the_answer_of_the_warm_engine() {
+    let paper = Paper::new("Text", "");
+    let mut watch = Watch::start(&paper);
+    let event = watch.finished();
     assert_eq!(event["event"], "build-succeeded", "{event:#}");
     let before = paper.read("compiles").len();
 
     paper.write("A \\mistake here");
-    let event = finished();
+    let event = watch.finished();
     assert_eq!(event["event"], "build-failed");
     let error = &event["error"]["error"];
     assert_eq!(error["diagnostics"][0]["fixes"][0]["column"], 3);
@@ -364,10 +398,46 @@ fn a_watched_paper_fails_with_the_answer_of_the_warm_engine() {
     assert!(compiles[before].starts_with("serve "));
 
     paper.write("Better");
-    let event = finished();
+    let event = watch.finished();
     assert_eq!(event["event"], "build-succeeded", "{event:#}");
     assert_eq!(
         event["report"]["diagnostics"][0]["code"],
         "undefined-reference"
     );
+}
+
+#[test]
+fn a_changed_lock_or_manifest_is_not_undone_by_the_next_edit() {
+    let paper = Paper::new("Text", "");
+    let mut watch = Watch::start(&paper);
+    watch.finished();
+    let mut edit = |text: &str| {
+        paper.write(text);
+        let event = watch.finished();
+        assert_eq!(event["event"], "build-succeeded", "{event:#}");
+    };
+    let environments = || paper.read("environments").len();
+    edit("First");
+    let asked = environments();
+    edit("Second");
+    assert_eq!(environments(), asked, "a warm edit looks at no packages");
+
+    let lock = paper.project().join("texe.lock");
+    let read = || serde_json::from_str::<Value>(&fs::read_to_string(&lock).unwrap()).unwrap();
+    let mut pulled = read();
+    pulled["source_date_epoch"] = 1.into();
+    fs::write(&lock, pulled.to_string()).unwrap();
+    edit("Third");
+    assert_eq!(read()["source_date_epoch"], 1);
+
+    let asked = environments();
+    let manifest = paper.project().join("texe.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let text = text.replace(
+        "[packages]\n",
+        "[packages]\nlink = \"experimental-hardlink\"\n",
+    );
+    fs::write(&manifest, text).unwrap();
+    edit("Fourth");
+    assert!(environments() > asked, "texe.toml was ignored");
 }

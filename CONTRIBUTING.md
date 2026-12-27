@@ -113,8 +113,7 @@ Conventional Commit title, such as `fix(cli): explain a missing lock`.
 
 The title becomes the changelog entry, so write it for a reader of the release
 notes. `feat`, `fix`, and `docs` titles are published; `chore`, `ci`, `build`,
-`refactor`, `style`, and `test` are omitted. Add a `changelog: ignore` footer to
-leave out a commit that would otherwise appear.
+`refactor`, `style`, and `test` are omitted.
 
 The CLI and versioned data formats are public contracts. The Rust library is an
 internal API and may change between releases.

@@ -19,13 +19,3 @@ pub(super) fn remove_if_file(path: &Path) -> Result<(), TexeError> {
     }
     Ok(())
 }
-
-pub(super) trait ErrorContext {
-    fn context(self, message: &str) -> Self;
-}
-
-impl ErrorContext for TexeError {
-    fn context(self, message: &str) -> Self {
-        TexeError::Build(format!("{message}: {self}"))
-    }
-}

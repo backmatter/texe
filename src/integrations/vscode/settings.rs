@@ -38,6 +38,15 @@ struct OwnedEdit {
     after: serde_json::Value,
 }
 
+impl OwnedEdit {
+    /// The user's value; an explicit null comes back from the record as `None`.
+    fn previous(&self) -> Option<serde_json::Value> {
+        self.before
+            .clone()
+            .or_else(|| self.before_exists.then_some(serde_json::Value::Null))
+    }
+}
+
 pub(super) fn read_optional(path: &Path) -> Result<Option<String>, TexeError> {
     validate_settings_target(path)?;
     if fs::metadata(path).is_ok_and(|metadata| metadata.len() > 4 * 1024 * 1024) {
@@ -192,7 +201,7 @@ fn plan(
             set(
                 &tree.object_value().expect("object"),
                 &edit.path,
-                edit.before.as_ref(),
+                edit.previous().as_ref(),
             );
         }
         false
@@ -239,7 +248,7 @@ fn plan(
             });
         }
     }
-    let (language_server, _, language_conflicts) = super::language_server::plan(
+    let (language_server, language_conflicts) = super::language_server::plan(
         root,
         manifest,
         ownership.language_server.take(),
@@ -296,14 +305,15 @@ fn configure_with_policy(
             conflicts.join(", ")
         )));
     }
-    let existed = project_settings_exist(root)?;
+    let settings_path = project_settings_path(root);
+    let current = read_optional(&settings_path)?;
     let language_path = root.join("tex-ls.toml");
     let language_text = &ownership
         .language_server
         .as_ref()
         .expect("planned language settings")
         .installed;
-    if read_optional(&project_settings_path(root))?.as_deref() == Some(&proposed)
+    if current.as_deref() == Some(&proposed)
         && read_optional(&language_path)?.as_deref() == Some(language_text)
     {
         return Ok(ProjectSettingsOutcome::Preserved);
@@ -316,11 +326,11 @@ fn configure_with_policy(
         source,
     })?;
     atomic::replace_files(&[
-        (&project_settings_path(root), Some(proposed.as_bytes())),
+        (&settings_path, Some(proposed.as_bytes())),
         (&ledger, Some(&bytes)),
         (&language_path, Some(language_text.as_bytes())),
     ])?;
-    Ok(if existed {
+    Ok(if current.is_some() {
         ProjectSettingsOutcome::Replaced
     } else {
         ProjectSettingsOutcome::Created
@@ -337,86 +347,77 @@ pub(crate) fn remove(root: &Path) -> Result<IntegrationReport, TexeError> {
                 source,
             })?;
         let language_path = root.join("tex-ls.toml");
-        let restored_language = ownership
+        let language = ownership
             .language_server
             .as_ref()
             .map(|owned| super::language_server::restore(root, owned))
             .transpose()?;
         let path = project_settings_path(root);
-        if let Some(current) = read_optional(&path)? {
-            let restored = if current == ownership.installed && !ownership.preserved_user_edits {
-                ownership.original
-            } else {
-                let tree = parse(&current)?;
-                let value = tree.to_serde_value().expect("object");
-                let original = parse(ownership.original.as_deref().unwrap_or("{}"))?
-                    .to_serde_value()
-                    .expect("object");
-                let mut containers = std::collections::BTreeSet::new();
-                for edit in ownership.edits {
-                    for length in 1..edit.path.len() {
-                        containers.insert(edit.path[..length].to_vec());
-                    }
-                    if !edit.path.is_empty()
-                        && get(&value, &edit.path).as_ref() == Some(&edit.after)
-                    {
-                        let before = edit
-                            .before
-                            .or_else(|| edit.before_exists.then_some(serde_json::Value::Null));
-                        set(
-                            &tree.object_value().expect("object"),
-                            &edit.path,
-                            before.as_ref(),
-                        );
-                    }
-                }
-                for path in containers.into_iter().rev() {
-                    if get(&original, &path).is_none()
-                        && get(&tree.to_serde_value().expect("object"), &path)
-                            .is_some_and(|v| v.as_object().is_some_and(serde_json::Map::is_empty))
-                    {
-                        // Keep comments added inside a formerly generated object.
-                        let mut object = tree.object_value().expect("object");
-                        for key in &path {
-                            object = object.object_value(key).expect("existing object");
-                        }
-                        let text = object.to_string();
-                        if !text.contains("//") && !text.contains("/*") {
-                            set(&tree.object_value().expect("object"), &path, None);
-                        }
-                    }
-                }
-                Some(tree.to_string())
-            };
-            let mut files: Vec<(&Path, Option<&[u8]>)> = vec![
-                (&path, restored.as_deref().map(str::as_bytes)),
-                (&ledger, None),
-            ];
-            if let Some(text) = &restored_language {
-                files.push((&language_path, text.as_deref().map(str::as_bytes)));
-            }
-            atomic::replace_files(&files)?;
-        } else {
-            let mut files: Vec<(&Path, Option<&[u8]>)> = vec![(&ledger, None)];
-            if let Some(text) = &restored_language {
-                files.push((&language_path, text.as_deref().map(str::as_bytes)));
-            }
-            atomic::replace_files(&files)?;
+        let settings = read_optional(&path)?
+            .map(|current| restore(&current, ownership))
+            .transpose()?;
+        let mut files: Vec<(&Path, Option<&[u8]>)> = Vec::new();
+        if let Some(text) = &settings {
+            files.push((&path, text.as_deref().map(str::as_bytes)));
         }
+        files.push((&ledger, None));
+        if let Some(text) = &language {
+            files.push((&language_path, text.as_deref().map(str::as_bytes)));
+        }
+        atomic::replace_files(&files)?;
     }
     Ok(IntegrationReport {
         messages: vec![
             "removed texe-owned VS Code settings; later user edits were preserved".into(),
         ],
+        ..IntegrationReport::default()
     })
+}
+
+/// The settings without texe's values; `None` when texe created the file.
+fn restore(current: &str, ownership: Ownership) -> Result<Option<String>, TexeError> {
+    if current == ownership.installed && !ownership.preserved_user_edits {
+        return Ok(ownership.original);
+    }
+    let tree = parse(current)?;
+    let value = tree.to_serde_value().expect("object");
+    let original = parse(ownership.original.as_deref().unwrap_or("{}"))?
+        .to_serde_value()
+        .expect("object");
+    let mut containers = std::collections::BTreeSet::new();
+    for edit in ownership.edits {
+        for length in 1..edit.path.len() {
+            containers.insert(edit.path[..length].to_vec());
+        }
+        if !edit.path.is_empty() && get(&value, &edit.path).as_ref() == Some(&edit.after) {
+            set(
+                &tree.object_value().expect("object"),
+                &edit.path,
+                edit.previous().as_ref(),
+            );
+        }
+    }
+    for path in containers.into_iter().rev() {
+        if get(&original, &path).is_none()
+            && get(&tree.to_serde_value().expect("object"), &path)
+                .is_some_and(|v| v.as_object().is_some_and(serde_json::Map::is_empty))
+        {
+            // Keep comments added inside a formerly generated object.
+            let mut object = tree.object_value().expect("object");
+            for key in &path {
+                object = object.object_value(key).expect("existing object");
+            }
+            let text = object.to_string();
+            if !text.contains("//") && !text.contains("/*") {
+                set(&tree.object_value().expect("object"), &path, None);
+            }
+        }
+    }
+    Ok(Some(tree.to_string()))
 }
 
 pub(crate) fn project_settings_path(root: &Path) -> PathBuf {
     root.join(PROJECT_SETTINGS_PATH)
-}
-
-pub(crate) fn project_settings_exist(root: &Path) -> Result<bool, TexeError> {
-    path_exists(&project_settings_path(root))
 }
 
 fn ensure_directory(path: &Path, subject: &str) -> Result<(), TexeError> {
@@ -459,17 +460,6 @@ fn validate_settings_target(path: &Path) -> Result<(), TexeError> {
     }
 }
 
-fn path_exists(path: &Path) -> Result<bool, TexeError> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(TexeError::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
-}
-
 fn desired_settings() -> BTreeMap<&'static str, serde_json::Value> {
     BTreeMap::from([
         (
@@ -494,37 +484,22 @@ fn desired_settings() -> BTreeMap<&'static str, serde_json::Value> {
     ])
 }
 
-pub(super) fn slash_path(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 /// Pass the adoption failure to the first editor session for clickable Problems.
-pub(super) fn record_editor_error(root: &Path, error: Option<&TexeError>) -> Result<(), TexeError> {
+pub(crate) fn record_editor_error(root: &Path, error: Option<&TexeError>) -> Result<(), TexeError> {
     let private = root.join(".texe");
     ensure_directory(&private, "editor state")?;
     let directory = private.join("editor");
     ensure_directory(&directory, "editor state")?;
     let path = directory.join("adoption-error.json");
     validate_settings_target(&path)?;
-    if let Some(error) = error {
-        let bytes =
-            serde_json::to_vec(&crate::ux::ErrorEnvelope::from_error(error)).map_err(|source| {
-                TexeError::Json {
-                    path: path.clone(),
-                    source,
-                }
-            })?;
-        atomic::write(&path, &bytes)
-    } else {
-        match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(TexeError::Io { path, source }),
-        }
-    }
+    let bytes = error
+        .map(|error| serde_json::to_vec(&crate::ux::ErrorEnvelope::from_error(error)))
+        .transpose()
+        .map_err(|source| TexeError::Json {
+            path: path.clone(),
+            source,
+        })?;
+    atomic::replace_files(&[(&path, bytes.as_deref())])
 }
 
 #[cfg(test)]
@@ -960,21 +935,25 @@ mod tests {
         let object = tree.object_value().unwrap();
         object.append("latex-workshop.latex.autoBuild.run", "never".into());
         object.append("texe.allowDownloads", false.into());
+        object.append("texe.wasNull", true.into());
         fs::write(&path, tree.to_string()).unwrap();
         let record = directory.path().join(".vscode/texe-integration.json");
         let mut ownership: super::Ownership =
             serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
-        for (key, after) in [
+        for (key, before_exists, after) in [
             (
                 "latex-workshop.latex.autoBuild.run",
+                false,
                 serde_json::json!("never"),
             ),
-            ("texe.allowDownloads", serde_json::json!(true)),
+            ("texe.allowDownloads", false, serde_json::json!(true)),
+            // The user had this key as an explicit null.
+            ("texe.wasNull", true, serde_json::json!(true)),
         ] {
             ownership.edits.push(super::OwnedEdit {
                 path: vec![key.into()],
                 before: None,
-                before_exists: false,
+                before_exists,
                 after,
             });
         }
@@ -986,6 +965,7 @@ mod tests {
             .unwrap();
         assert!(value.get("latex-workshop.latex.autoBuild.run").is_none());
         assert_eq!(value["texe.allowDownloads"], false);
+        assert_eq!(value.get("texe.wasNull"), Some(&serde_json::Value::Null));
         assert_eq!(value["citet.openPaper"], true);
     }
 }

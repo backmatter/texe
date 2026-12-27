@@ -1,40 +1,51 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::app::{build_command, output::print_json};
-use crate::cli::Command;
+use crate::cli::AdoptArgs;
 use crate::config::{InitRequest, ProjectManifest, configure_init, init_project};
 use crate::{TexeError, integrations, ux};
 
-pub(super) fn run(command: Command, presentation: ux::Presentation) -> Result<(), TexeError> {
-    let Command::Adopt {
-        path,
-        entry,
-        engine,
-        check,
-        yes,
-        no_build,
-        no_editor,
-        replace_conflicts,
-    } = command
-    else {
-        unreachable!()
-    };
-    let root = fs::canonicalize(&path).map_err(|source| TexeError::Io { path, source })?;
+#[derive(Serialize)]
+struct AdoptionReport {
+    schema: &'static str,
+    project: PathBuf,
+    entry: PathBuf,
+    engine: String,
+    provider: String,
+    existing_manifest: bool,
+    blockers: Vec<String>,
+    warnings: Vec<String>,
+    local_classes: Vec<String>,
+    external_tools: Vec<&'static str>,
+    settings_conflicts: serde_json::Value,
+    check: bool,
+}
+
+impl AdoptionReport {
+    fn has_conflicts(&self) -> bool {
+        self.settings_conflicts
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    }
+}
+
+pub(super) fn run(args: &AdoptArgs, presentation: ux::Presentation) -> Result<(), TexeError> {
+    let root = fs::canonicalize(&args.path).map_err(|source| TexeError::Io {
+        path: args.path.clone(),
+        source,
+    })?;
     let existing = root.join("texe.toml").exists();
-    if existing && (entry.is_some() || engine.is_some()) {
+    if existing && (args.entry.is_some() || args.engine.is_some()) {
         return Err(TexeError::Manifest(
             "this project already has texe.toml; edit its entry or engine there".into(),
         ));
     }
-    let manifest = adoption_manifest(&root, existing, entry, engine, yes, check, presentation)?;
-    let (blockers, warnings, local_classes, external_tools, conflicts) =
-        preflight(&root, &manifest, no_editor)?;
-    let report = serde_json::json!({ "schema": "texe.adoption-report/v1", "project": root,
-        "entry": manifest.project.entry, "engine": manifest.toolchain.engine, "provider": manifest.toolchain.provider,
-        "existing_manifest": existing, "blockers": blockers, "warnings": warnings,
-        "local_classes": local_classes, "external_tools": external_tools, "settings_conflicts": conflicts, "check": check });
-    if check {
+    let manifest = adoption_manifest(&root, existing, args, presentation)?;
+    let report = preflight(&root, &manifest, existing, args)?;
+    if args.check {
         if presentation.json {
             return print_json(&report);
         }
@@ -50,29 +61,22 @@ pub(super) fn run(command: Command, presentation: ux::Presentation) -> Result<()
             manifest.toolchain.engine,
             manifest.toolchain.provider
         );
-        for warning in &warnings {
+        for warning in &report.warnings {
             eprintln!("{warning}");
         }
     }
-    if !blockers.is_empty() {
-        return Err(TexeError::Build(blockers.join("\n")));
+    if !report.blockers.is_empty() {
+        return Err(TexeError::Build(report.blockers.join("\n")));
     }
-    let replace = review_conflicts(
-        &root,
-        &manifest,
-        &conflicts,
-        replace_conflicts,
-        yes,
-        presentation,
-    )?;
-    if !yes && !presentation.json && ux::TerminalCapabilities::detect().can_prompt() && !ux::prompt(cliclack::confirm("Configure this paper for texe? Builds automatically install missing TeX tools and packages.").initial_value(true).interact())? { return Ok(()); }
+    let replace = review_conflicts(&root, &manifest, &report, args, presentation)?;
+    if !args.yes && !presentation.json && ux::TerminalCapabilities::detect().can_prompt() && !ux::prompt(cliclack::confirm("Configure this paper for texe? Builds automatically install missing TeX tools and packages.").initial_value(true).interact())? { return Ok(()); }
     if !existing {
         init_project(&root, &manifest.project.entry, &manifest.toolchain.engine)?;
     }
-    if !no_editor {
+    if !args.no_editor {
         integrations::configure_vscode(&root, replace)?;
     }
-    let build_result = if no_build {
+    let build_result = if args.no_build {
         Ok(())
     } else {
         build_command::run_build(
@@ -87,7 +91,7 @@ pub(super) fn run(command: Command, presentation: ux::Presentation) -> Result<()
             true,
         )
     };
-    if !no_editor {
+    if !args.no_editor {
         integrations::record_editor_error(&root, build_result.as_ref().err())?;
         for message in integrations::setup_vscode(&root, true, false)?.messages {
             if !presentation.quiet {
@@ -110,15 +114,13 @@ pub(super) fn run(command: Command, presentation: ux::Presentation) -> Result<()
 fn review_conflicts(
     root: &Path,
     manifest: &ProjectManifest,
-    conflicts: &serde_json::Value,
-    replace_conflicts: bool,
-    yes: bool,
+    report: &AdoptionReport,
+    args: &AdoptArgs,
     presentation: ux::Presentation,
 ) -> Result<bool, TexeError> {
-    let has_conflicts = conflicts.as_array().is_some_and(|items| !items.is_empty());
-    let mut replace = replace_conflicts;
-    if has_conflicts && !replace {
-        if !yes && !presentation.json && ux::TerminalCapabilities::detect().can_prompt() {
+    let mut replace = args.replace_conflicts;
+    if report.has_conflicts() && !replace {
+        if !args.yes && !presentation.json && ux::TerminalCapabilities::detect().can_prompt() {
             let preview = integrations::preview_vscode_manifest(root, manifest)?;
             eprintln!(
                 "Proposed editor settings:\n{}",
@@ -126,7 +128,8 @@ fn review_conflicts(
             );
             replace = ux::prompt(
                 cliclack::confirm(format!(
-                    "Apply these editor changes? Conflicting settings: {conflicts}"
+                    "Apply these editor changes? Conflicting settings: {}",
+                    report.settings_conflicts
                 ))
                 .initial_value(false)
                 .interact(),
@@ -139,12 +142,10 @@ fn review_conflicts(
     Ok(replace)
 }
 
-fn print_preflight(report: &serde_json::Value) {
-    let blockers = report["blockers"].as_array().expect("blockers");
-    let conflicts = report["settings_conflicts"].as_array().expect("conflicts");
+fn print_preflight(report: &AdoptionReport) {
     println!(
         "{}",
-        if blockers.is_empty() && conflicts.is_empty() {
+        if report.blockers.is_empty() && !report.has_conflicts() {
             "Ready for the first build"
         } else {
             "Needs attention before adoption"
@@ -152,25 +153,22 @@ fn print_preflight(report: &serde_json::Value) {
     );
     println!(
         "Source: {} · Engine: {} ({})",
-        report["entry"].as_str().unwrap_or_default(),
-        report["engine"].as_str().unwrap_or_default(),
-        report["provider"].as_str().unwrap_or_default()
+        report.entry.display(),
+        report.engine,
+        report.provider
     );
-    for blocker in blockers {
-        println!("Needs attention: {}", blocker.as_str().unwrap_or_default());
+    for blocker in &report.blockers {
+        println!("Needs attention: {blocker}");
     }
-    for warning in report["warnings"].as_array().expect("warnings") {
-        println!("Note: {}", warning.as_str().unwrap_or_default());
+    for warning in &report.warnings {
+        println!("Note: {warning}");
     }
-    if !conflicts.is_empty() {
-        println!(
-            "Editor settings to review: {}",
-            report["settings_conflicts"]
-        );
+    if report.has_conflicts() {
+        println!("Editor settings to review: {}", report.settings_conflicts);
         println!(
             "Next: run texe adopt interactively to review the changes, or use --replace-conflicts to accept them."
         );
-    } else if blockers.is_empty() {
+    } else if report.blockers.is_empty() {
         println!("Next: run texe adopt in the paper folder to configure it and build.");
     }
 }
@@ -178,10 +176,7 @@ fn print_preflight(report: &serde_json::Value) {
 fn adoption_manifest(
     root: &Path,
     existing: bool,
-    entry: Option<PathBuf>,
-    engine: Option<String>,
-    yes: bool,
-    check: bool,
+    args: &AdoptArgs,
     presentation: ux::Presentation,
 ) -> Result<ProjectManifest, TexeError> {
     let manifest = if existing {
@@ -190,10 +185,10 @@ fn adoption_manifest(
         let settings = configure_init(
             root,
             &InitRequest {
-                entry,
-                engine,
-                interactive: !yes
-                    && !check
+                entry: args.entry.clone(),
+                engine: args.engine.clone(),
+                interactive: !args.yes
+                    && !args.check
                     && !presentation.json
                     && ux::TerminalCapabilities::detect().can_prompt(),
                 accept_defaults: false,
@@ -218,24 +213,12 @@ fn adoption_manifest(
     Ok(manifest)
 }
 
-type Preflight = (
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-    Vec<&'static str>,
-    serde_json::Value,
-);
-
 fn preflight(
     root: &Path,
     manifest: &ProjectManifest,
-    no_editor: bool,
-) -> Result<Preflight, TexeError> {
-    let physical_root = root.canonicalize().map_err(|source| TexeError::Io {
-        path: root.into(),
-        source,
-    })?;
-    let root = physical_root.as_path();
+    existing: bool,
+    args: &AdoptArgs,
+) -> Result<AdoptionReport, TexeError> {
     let mut blockers = Vec::new();
     let mut warnings = Vec::new();
     let source_path = root.join(&manifest.project.entry);
@@ -255,8 +238,16 @@ fn preflight(
         blockers.push("fontspec/unicode-math requires LuaLaTeX or XeLaTeX; use --engine lualatex for a managed installation, or change the engine in an existing texe.toml".into());
     }
     if manifest.toolchain.provider == "system" {
-        for tool in [&manifest.toolchain.engine, "kpsewhich"] {
-            if !on_path(tool) {
+        let toolchain = &manifest.toolchain;
+        let tools = if toolchain.engine != "shipout" {
+            vec![&toolchain.engine, &toolchain.kpsewhich]
+        } else if crate::portable::native_runtime(root)?.is_none() {
+            vec![&toolchain.engine]
+        } else {
+            Vec::new()
+        };
+        for tool in tools {
+            if crate::toolchain::resolve_executable(root, tool).is_err() {
                 blockers.push(format!(
                     "system tool {tool} is missing from PATH; install your TeX distribution first"
                 ));
@@ -306,24 +297,24 @@ fn preflight(
         .collect::<Vec<_>>();
     local_classes.sort();
     warnings.push("static preflight follows literal local includes and class/package declarations within a bounded scan; dynamic TeX, fonts and package availability still need the first build".into());
-    let preview = if no_editor {
-        serde_json::json!({"conflicts": []})
+    let settings_conflicts = if args.no_editor {
+        serde_json::json!([])
     } else {
-        integrations::preview_vscode_manifest(root, manifest)?
+        integrations::preview_vscode_manifest(root, manifest)?["conflicts"].take()
     };
-    let conflicts = preview["conflicts"].clone();
-    Ok((blockers, warnings, local_classes, external_tools, conflicts))
-}
-
-fn on_path(tool: &str) -> bool {
-    if Path::new(tool).is_absolute() {
-        return Path::new(tool).is_file();
-    }
-    std::env::var_os("PATH").is_some_and(|value| {
-        std::env::split_paths(&value).any(|dir| {
-            let candidate = dir.join(tool);
-            candidate.is_file() || cfg!(windows) && candidate.with_extension("exe").is_file()
-        })
+    Ok(AdoptionReport {
+        schema: "texe.adoption-report/v1",
+        project: root.to_path_buf(),
+        entry: manifest.project.entry.clone(),
+        engine: manifest.toolchain.engine.clone(),
+        provider: manifest.toolchain.provider.clone(),
+        existing_manifest: existing,
+        blockers,
+        warnings,
+        local_classes,
+        external_tools,
+        settings_conflicts,
+        check: args.check,
     })
 }
 
@@ -334,15 +325,9 @@ pub(super) fn guided(presentation: ux::Presentation) -> Result<(), TexeError> {
             .interact(),
     )?;
     run(
-        Command::Adopt {
+        &AdoptArgs {
             path: PathBuf::from(path),
-            entry: None,
-            engine: None,
-            check: false,
-            yes: false,
-            no_build: false,
-            no_editor: false,
-            replace_conflicts: false,
+            ..AdoptArgs::default()
         },
         presentation,
     )
@@ -353,23 +338,23 @@ mod tests {
     #[test]
     fn adopts_xelatex_with_a_managed_runtime_without_requiring_a_system_installation() {
         let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
         let source = "% !TeX program = xelatex\n\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}Research\\end{document}\n";
         std::fs::write(directory.path().join("main.tex"), source).unwrap();
-        let manifest = super::adoption_manifest(
-            directory.path(),
-            false,
-            None,
-            None,
-            true,
-            true,
-            crate::ux::Presentation::default(),
-        )
-        .unwrap();
+        let args = crate::cli::AdoptArgs {
+            check: true,
+            yes: true,
+            no_editor: true,
+            ..Default::default()
+        };
+        let manifest =
+            super::adoption_manifest(&root, false, &args, crate::ux::Presentation::default())
+                .unwrap();
         assert_eq!(manifest.toolchain.engine, "xelatex");
         assert_eq!(manifest.toolchain.provider, "managed");
-        let issues = super::preflight(directory.path(), &manifest, true)
+        let issues = super::preflight(&root, &manifest, false, &args)
             .unwrap()
-            .0;
+            .blockers;
         assert!(issues.is_empty(), "{issues:?}");
         assert!(!directory.path().join("texe.toml").exists());
         assert_eq!(

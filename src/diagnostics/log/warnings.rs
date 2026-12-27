@@ -88,10 +88,7 @@ fn warning(files: &Files<'_>, package: Option<&str>, text: &str) -> Option<Diagn
     if found.file.is_none()
         && let Some(line) = line
     {
-        let file = files.current();
-        if let Some(whole) = files.paper.whole(file, line) {
-            found = found.at(Some(whole), "");
-        }
+        found = found.at(files.paper.whole(files.current(), line), "");
     }
     found.tex = Some(text.to_string());
     Some(found)
@@ -139,10 +136,7 @@ fn explain(files: &Files<'_>, package: Option<&str>, text: &str, line: Option<u3
             .at(here(files, line, name), "this file");
     }
     if text.starts_with("Font shape `") {
-        let used = text.split_once("using `").and_then(|(_, rest)| {
-            let (used, _) = rest.split_once('\'')?;
-            Some(format!("; `{used}` is used"))
-        });
+        let used = between(text, "using `", "'").map(|used| format!("; `{used}` is used"));
         return Diagnostic::warning(
             "font-substitution",
             format!(

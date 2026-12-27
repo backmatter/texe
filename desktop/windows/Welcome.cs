@@ -599,7 +599,7 @@ internal sealed class Welcome : Form
                 var prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 if (!Path.GetFullPath(dialog.FileName).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 { MessageBox.Show(this, "Choose a source file inside the selected paper folder.", "texe"); return; }
-                args.AddRange(new [] { "--entry", dialog.FileName.Substring(prefix.Length), "--engine", SelectedEngine });
+                args.AddRange(new [] { "--entry", dialog.FileName.Substring(prefix.Length).Replace('\\', '/') });
             }
         }
         await Start(root, () => Run(args.ToArray()));

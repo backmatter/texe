@@ -4,10 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::TexeError;
 use crate::config::{self, ProjectManifest};
 use crate::package::PqtyClient;
-use crate::toolchain::{
-    ManagedToolchainProvider, ResolvedToolchain, SystemToolchainProvider, ToolchainProvider,
-    VerificationPolicy,
-};
+use crate::toolchain::{ResolvedToolchain, VerificationPolicy, resolve_managed, resolve_system};
 
 pub(super) struct ProjectContext {
     pub(super) root: PathBuf,
@@ -16,12 +13,7 @@ pub(super) struct ProjectContext {
 }
 
 pub(super) fn load_project(argument: Option<&Path>) -> Result<ProjectContext, TexeError> {
-    let current = std::env::current_dir().map_err(|source| TexeError::Io {
-        path: PathBuf::from("."),
-        source,
-    })?;
-    let argument = argument.unwrap_or(&current);
-    let manifest_path = config::resolve_manifest(Some(argument))?;
+    let manifest_path = config::resolve_manifest(argument)?;
     let manifest_path = fs::canonicalize(&manifest_path).map_err(|source| TexeError::Io {
         path: manifest_path,
         source,
@@ -68,13 +60,8 @@ pub(super) fn resolve_components(
             verification,
             offline,
         )?,
-        "managed" => ManagedToolchainProvider.resolve(
-            &context.root,
-            &context.manifest.toolchain,
-            verification,
-            offline,
-        )?,
-        "system" => SystemToolchainProvider.resolve(
+        "managed" => resolve_managed(&context.manifest.toolchain, verification, offline)?,
+        "system" => resolve_system(
             &context.root,
             &context.manifest.toolchain,
             verification,

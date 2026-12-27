@@ -305,23 +305,12 @@ impl PqtyClient {
 
     pub(crate) fn ensure_lock(&self, request: &EnsureLockRequest<'_>) -> Result<(), TexeError> {
         let lock = request.lock;
-        let existing = generated::optional(
-            request.project_root,
-            request.project_root,
-            lock,
-            generated::MAX_METADATA,
-        )?;
+        let root = request.project_root;
         if request.frozen {
-            if existing.is_some() {
-                return Ok(());
-            }
-            return Err(TexeError::Stage {
-                message: format!("--frozen requires an existing lock: {}", lock.display()),
-                action: "build once without `--frozen` to resolve the paper and create \
-                         texe.lock, then commit it"
-                    .to_string(),
-            });
+            generated::read(root, root, lock, generated::MAX_METADATA)?;
+            return Ok(());
         }
+        generated::optional(root, root, lock, generated::MAX_METADATA)?;
         // Runtime requirements are intentionally monotonic. A warm engine
         // trace cannot prove that an input is unnecessary on a clean build,
         // because TeX sources may load files conditionally on auxiliary state.
@@ -334,10 +323,9 @@ impl PqtyClient {
         // and repeat discovery.
         let locked = locked_requirements(lock);
         let mut requirements = locked.explicit;
-        requirements.extend(baseline_consumer_requirements(
-            request.manifest,
-            request.toolchain,
-        )?);
+        requirements
+            .providers
+            .extend(baseline_providers(request.manifest, request.toolchain)?);
         let mut packages = locked.registry_packages;
         packages.extend(
             request
@@ -416,8 +404,10 @@ impl PqtyClient {
         // fully cached project fail without a network.
         let mut uncached = None;
         if pinned_registry && !self.offline {
-            let mut cached = arguments.clone();
-            cached.insert(0, OsString::from("--offline"));
+            let mut cached = ["--offline", "--no-config", "--progress", "json"]
+                .map(OsString::from)
+                .to_vec();
+            cached.extend_from_slice(&arguments);
             if let Ok(output) = raw_output(
                 &self.manager,
                 &cached,
@@ -454,9 +444,6 @@ impl PqtyClient {
             ))
         })?;
         let mut arguments = vec![
-            OsString::from("--no-config"),
-            OsString::from("--progress"),
-            OsString::from("json"),
             OsString::from("--project-root"),
             project_root.as_os_str().to_os_string(),
         ];
@@ -477,30 +464,17 @@ impl PqtyClient {
         texmf: &Path,
         progress: &Progress,
     ) -> Result<(), TexeError> {
-        generated::read(project_root, project_root, lock, generated::MAX_METADATA)?;
         generated::validate_parent(project_root, &texmf.join(".pqty-output"))?;
-        let mut arguments = vec![
-            OsString::from("--no-config"),
-            OsString::from("--progress"),
-            OsString::from("json"),
-            OsString::from("install"),
-            OsString::from("--lock"),
-            lock.as_os_str().to_os_string(),
-            OsString::from("--out"),
-            texmf.as_os_str().to_os_string(),
+        let mut options = vec![
             OsString::from("--link"),
             OsString::from(&manifest.packages.link),
         ];
         // The native engine's edit loop installs on every rebuild; the tree is texe's own.
         if toolchain.engine == "shipout" && self.install_reuse_matching_tree {
-            arguments.push(OsString::from("--reuse-matching-tree"));
+            options.push(OsString::from("--reuse-matching-tree"));
         }
-        append_registry_transport_argument(&mut arguments, toolchain);
-        append_store_argument(&mut arguments, project_root, manifest);
-        self.checked_output_with_progress(&arguments, project_root, progress)
-            .map(|_| ())
-            .map_err(|error| self.package_failure("installing the paper's packages", error))?;
-        filename_database::refresh(texmf)
+        append_store_argument(&mut options, project_root, manifest);
+        self.materialize(project_root, toolchain, lock, texmf, options, progress)
     }
 
     /// Install a lock's closure into a tree shared between hosted Papers
@@ -516,19 +490,28 @@ impl PqtyClient {
         texmf: &Path,
         progress: &Progress,
     ) -> Result<(), TexeError> {
+        let options = vec![OsString::from("--link"), OsString::from("copy")];
+        self.materialize(project_root, toolchain, lock, texmf, options, progress)
+    }
+
+    fn materialize(
+        &self,
+        project_root: &Path,
+        toolchain: &ResolvedToolchain,
+        lock: &Path,
+        texmf: &Path,
+        options: Vec<OsString>,
+        progress: &Progress,
+    ) -> Result<(), TexeError> {
         generated::read(project_root, project_root, lock, generated::MAX_METADATA)?;
         let mut arguments = vec![
-            OsString::from("--no-config"),
-            OsString::from("--progress"),
-            OsString::from("json"),
             OsString::from("install"),
             OsString::from("--lock"),
             lock.as_os_str().to_os_string(),
             OsString::from("--out"),
             texmf.as_os_str().to_os_string(),
-            OsString::from("--link"),
-            OsString::from("copy"),
         ];
+        arguments.extend(options);
         append_registry_transport_argument(&mut arguments, toolchain);
         self.checked_output_with_progress(&arguments, project_root, progress)
             .map(|_| ())
@@ -604,9 +587,6 @@ impl PqtyClient {
                 .map_err(|error| frozen_trace_failure(&error, self.offline))
         } else {
             let mut arguments = vec![
-                OsString::from("--no-config"),
-                OsString::from("--progress"),
-                OsString::from("json"),
                 OsString::from("converge"),
                 OsString::from("--lock"),
                 lock.as_os_str().to_os_string(),
@@ -680,9 +660,6 @@ impl PqtyClient {
         }
         generated::read(project_root, project_root, lock, generated::MAX_METADATA)?;
         let mut arguments = vec![
-            OsString::from("--no-config"),
-            OsString::from("--progress"),
-            OsString::from("json"),
             OsString::from("require"),
             OsString::from("--lock"),
             lock.as_os_str().to_os_string(),
@@ -768,12 +745,15 @@ impl PqtyClient {
         project_root: &Path,
         progress: &Progress,
     ) -> Result<std::process::Output, TexeError> {
-        let mut arguments = arguments.to_vec();
-        self.append_offline(&mut arguments);
+        let mut command = ["--no-config", "--progress", "json"]
+            .map(OsString::from)
+            .to_vec();
+        command.extend_from_slice(arguments);
+        self.append_offline(&mut command);
         let environment = self.process_environment();
         let output = raw_output_streaming(
             &self.manager,
-            &arguments,
+            &command,
             project_root,
             &environment,
             |line| progress.handle_pqty_line(line),
@@ -822,13 +802,6 @@ impl PqtyClient {
 struct LockedConsumerRequirements {
     providers: BTreeSet<String>,
     files: BTreeSet<String>,
-}
-
-impl LockedConsumerRequirements {
-    fn extend(&mut self, other: Self) {
-        self.providers.extend(other.providers);
-        self.files.extend(other.files);
-    }
 }
 
 /// The `pqty lock` command for a paper that uses the registry's `packages`.
@@ -1059,6 +1032,14 @@ fn name_uncached_requirement(error: TexeError, uncached: Option<String>) -> Texe
     }
 }
 
+fn pqty_messages(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .map(|line| line.trim().strip_prefix("pqty: ").unwrap_or(line.trim()))
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
 /// Turn a failed pqty run into what the user was waiting for and what to do,
 /// instead of the helper's name and exit status.
 fn describe_package_failure(
@@ -1067,11 +1048,7 @@ fn describe_package_failure(
     status: Option<i32>,
     offline: bool,
 ) -> TexeError {
-    let lines = stderr
-        .lines()
-        .map(|line| line.trim().strip_prefix("pqty: ").unwrap_or(line.trim()))
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>();
+    let lines = pqty_messages(stderr);
     if let Some(missing) = uncached_requirement(stderr) {
         return TexeError::Packages {
             message: if offline {
@@ -1157,12 +1134,7 @@ fn frozen_trace_failure(error: &TexeError, offline: bool) -> TexeError {
         );
     }
     let detail = match error {
-        TexeError::Process { stderr, .. } => stderr
-            .lines()
-            .map(|line| line.trim().strip_prefix("pqty: ").unwrap_or(line.trim()))
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n  "),
+        TexeError::Process { stderr, .. } => pqty_messages(stderr).join("\n  "),
         error => error.to_string(),
     };
     TexeError::LockIncomplete {
@@ -1174,10 +1146,10 @@ fn frozen_trace_failure(error: &TexeError, offline: bool) -> TexeError {
     }
 }
 
-fn baseline_consumer_requirements(
+fn baseline_providers(
     manifest: &ProjectManifest,
     toolchain: &ResolvedToolchain,
-) -> Result<LockedConsumerRequirements, TexeError> {
+) -> Result<BTreeSet<String>, TexeError> {
     let mut providers: BTreeSet<String> = if let Some(managed) = &toolchain.managed {
         managed.bootstrap_providers.iter().cloned().collect()
     } else if manifest.packages.remote {
@@ -1195,10 +1167,7 @@ fn baseline_consumer_requirements(
                 .map(ToString::to_string),
         );
     }
-    Ok(LockedConsumerRequirements {
-        providers,
-        files: BTreeSet::new(),
-    })
+    Ok(providers)
 }
 
 /// Font packages every document of `engine` may need that its format
@@ -1302,32 +1271,32 @@ fn command_suite_fingerprint(
             source,
         })?,
     );
-    hash_executable(&mut hasher, manager)?;
-    hash_executable(&mut hasher, trace_adapter)?;
+    for tool in [manager, trace_adapter] {
+        let identity_path = tool.canonicalize().unwrap_or_else(|_| tool.to_path_buf());
+        let digest = crate::executable::remember(tool, "sha256", || sha256(tool))?;
+        hasher.update(identity_path.as_os_str().as_encoded_bytes());
+        hasher.update(b"\0");
+        hasher.update(digest.as_bytes());
+        hasher.update(b"\0");
+    }
     Ok(format!("sha256:{}", hex::encode(hasher.finalize())))
 }
 
-fn hash_executable(hasher: &mut Sha256, path: &Path) -> Result<(), TexeError> {
-    let identity_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    hasher.update(identity_path.as_os_str().as_encoded_bytes());
-    hasher.update(b"\0");
-    let mut file = fs::File::open(path).map_err(|source| TexeError::Io {
+fn sha256(path: &Path) -> Result<String, TexeError> {
+    let error = |source| TexeError::Io {
         path: path.to_path_buf(),
         source,
-    })?;
+    };
+    let mut file = fs::File::open(path).map_err(error)?;
+    let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 16 * 1024];
     loop {
-        let read = file.read(&mut buffer).map_err(|source| TexeError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let read = file.read(&mut buffer).map_err(error)?;
         if read == 0 {
-            break;
+            return Ok(hex::encode(hasher.finalize()));
         }
         hasher.update(&buffer[..read]);
     }
-    hasher.update(b"\0");
-    Ok(())
 }
 
 fn append_store_argument(
@@ -1369,6 +1338,8 @@ mod tests {
         locked_requirements, name_uncached_requirement, package_input_roots, registry_package_name,
         uncached_requirement, undeclared_language,
     };
+    #[cfg(unix)]
+    use crate::progress::{Progress, ProgressLayout};
     use crate::ux::ErrorCategory;
     use crate::{ProjectManifest, TexeError};
 
@@ -1579,7 +1550,7 @@ mod tests {
     }
 
     #[test]
-    fn project_commands_are_isolated_and_project_root_relative() {
+    fn project_commands_are_project_root_relative() {
         let arguments = PqtyClient::project_arguments(
             "scan",
             Path::new("/work/project"),
@@ -1590,9 +1561,6 @@ mod tests {
         assert_eq!(
             arguments,
             [
-                "--no-config",
-                "--progress",
-                "json",
                 "--project-root",
                 "/work/project",
                 "--input-root",
@@ -1601,6 +1569,36 @@ mod tests {
                 "paper/main.tex"
             ]
             .map(OsString::from)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commands_with_progress_ignore_the_configuration_of_the_user() {
+        let directory = tempfile::tempdir().unwrap();
+        let client = PqtyClient {
+            manager: "echo".into(),
+            trace_adapter: "missing-adapter".into(),
+            fingerprint: "test".into(),
+            offline: true,
+            cache_home: directory.path().into(),
+            install_reuse_matching_tree: false,
+        };
+        let progress = Progress::new(
+            directory.path().join("history.json"),
+            "pdflatex",
+            false,
+            1,
+            false,
+            false,
+            ProgressLayout::Standalone,
+        );
+        let output = client
+            .raw_output_with_progress(&["install".into()], directory.path(), &progress)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "--offline --no-config --progress json install\n"
         );
     }
 
@@ -1839,26 +1837,32 @@ roots = ["shared", "bibliography"]
 
     #[test]
     fn capabilities_require_every_consumed_schema() {
-        let compatible = Capabilities {
-            install_reuse_matching_tree: false,
-            schema: CAPABILITIES_SCHEMA.to_string(),
-            version: "0.1.0".to_string(),
-            lock_schema: LOCK_SCHEMA.to_string(),
-            environment_schema: ENVIRONMENT_SCHEMA.to_string(),
-            trace_schema: TRACE_SCHEMA.to_string(),
-            trace_report_schema: TRACE_REPORT_SCHEMA.to_string(),
-            convergence_report_schema: CONVERGENCE_REPORT_SCHEMA.to_string(),
-            progress_schema: PROGRESS_SCHEMA.to_string(),
-            bundle_schema: "pqty.bundle/v1".to_string(),
+        let compatible = serde_json::json!({
+            "schema": CAPABILITIES_SCHEMA,
+            "version": "0.1.0",
+            "lock_schema": LOCK_SCHEMA,
+            "environment_schema": ENVIRONMENT_SCHEMA,
+            "trace_schema": TRACE_SCHEMA,
+            "trace_report_schema": TRACE_REPORT_SCHEMA,
+            "convergence_report_schema": CONVERGENCE_REPORT_SCHEMA,
+            "progress_schema": PROGRESS_SCHEMA,
+        });
+        let is_valid = |value: &serde_json::Value| {
+            serde_json::from_value::<Capabilities>(value.clone())
+                .expect("capabilities")
+                .validate(Path::new("/suite/pqty"))
+                .is_ok()
         };
-        assert!(compatible.validate(Path::new("/suite/pqty")).is_ok());
-
-        let incompatible = Capabilities {
-            install_reuse_matching_tree: false,
-            trace_schema: "pqty.trace/v2".to_string(),
-            ..compatible
-        };
-        assert!(incompatible.validate(Path::new("/suite/pqty")).is_err());
+        assert!(is_valid(&compatible));
+        for field in compatible.as_object().expect("object").keys() {
+            let mut incompatible = compatible.clone();
+            incompatible[field] = if field == "version" {
+                " ".into()
+            } else {
+                "pqty.unknown/v9".into()
+            };
+            assert!(!is_valid(&incompatible), "{field}");
+        }
     }
 
     #[cfg(unix)]

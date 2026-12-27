@@ -164,21 +164,21 @@ final class Welcome: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         activityHint = label("", size: 13, muted: true)
         activityHint.frame = NSRect(x: 0, y: 302, width: 532, height: 52)
         activity.addSubview(activityHint)
-        let rebuild = button("Build again", #selector(build), primary: false)
-        rebuild.frame = NSRect(x: 152, y: 443, width: 140, height: 32)
-        let files = button("Show files", #selector(showFiles), primary: false)
-        files.frame = NSRect(x: 324, y: 377, width: 150, height: 42)
+        rebuildButton = button("Build again", #selector(build), primary: false)
+        rebuildButton.frame = NSRect(x: 152, y: 443, width: 140, height: 32)
+        filesButton = button("Show files", #selector(showFiles), primary: false)
+        filesButton.frame = NSRect(x: 324, y: 377, width: 150, height: 42)
         let nextPaper = button("New paper", #selector(startAnotherPaper), primary: true)
         nextPaper.frame = NSRect(x: 0, y: 377, width: 150, height: 42)
         openCodeButton = button("Open in VS Code", #selector(openInCode), primary: false)
         openCodeButton.frame = NSRect(x: 162, y: 377, width: 150, height: 42)
         activity.addSubview(nextPaper)
         activity.addSubview(openCodeButton)
-        activity.addSubview(rebuild)
-        activity.addSubview(files)
-        actions = [submit, openPaper, rebuild, files, newPaper, back, nav, nextPaper, openCodeButton]
-        rebuild.isEnabled = false
-        files.isEnabled = false
+        activity.addSubview(rebuildButton)
+        activity.addSubview(filesButton)
+        actions = [submit, openPaper, rebuildButton, filesButton, newPaper, back, nav, nextPaper, openCodeButton]
+        rebuildButton.isEnabled = false
+        filesButton.isEnabled = false
         let details = button("Show details", #selector(showDetails), primary: false)
         details.frame = NSRect(x: 0, y: 443, width: 140, height: 32)
         activity.addSubview(details)
@@ -208,6 +208,8 @@ final class Welcome: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     var activityTitle = NSTextField(labelWithString: "")
     var activityHint = NSTextField(labelWithString: "")
     var openCodeButton = NSButton()
+    var rebuildButton = NSButton()
+    var filesButton = NSButton()
     var detailsWindow: NSWindow?
 
     var codeAvailable: Bool {
@@ -514,8 +516,8 @@ final class Welcome: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     @objc func create() {
         let parent = parentFolder
         let folder = projectFolderName
-        guard !folder.isEmpty, folder != ".", folder != "..", !folder.contains("/"), !folder.contains(":") else {
-            alert("Add a title for your paper."); return
+        guard folder != ".", folder != ".." else {
+            alert("Choose another title. The folder of your paper gets the same name."); return
         }
         let root = parent.appendingPathComponent(folder, isDirectory: true)
         guard !FileManager.default.fileExists(atPath: root.path) else {
@@ -541,7 +543,7 @@ final class Welcome: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
             guard source.standardizedFileURL.path.hasPrefix(prefix) else {
                 alert("Choose a source file inside the selected paper folder."); return
             }
-            args += ["--entry", String(source.standardizedFileURL.path.dropFirst(prefix.count)), "--engine", selectedEngine]
+            args += ["--entry", String(source.standardizedFileURL.path.dropFirst(prefix.count))]
         }
         start(root) { try self.run(args) }
     }
@@ -602,9 +604,9 @@ final class Welcome: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         status.stringValue = message
         progress.stopAnimation(nil)
         for action in actions { action.isEnabled = true }
-        actions[2].isEnabled = project.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("texe.toml").path) } ?? false
-        openCodeButton.isEnabled = codeAvailable && actions[2].isEnabled
-        actions[3].isEnabled = project.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        rebuildButton.isEnabled = project.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("texe.toml").path) } ?? false
+        openCodeButton.isEnabled = codeAvailable && rebuildButton.isEnabled
+        filesButton.isEnabled = project.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         editor.isEnabled = true
         engine.isEnabled = true
     }

@@ -93,15 +93,11 @@ impl Drop for Candidate {
         if self.committed {
             return;
         }
-        let protected = cached(&self.root).ok().flatten();
         // A damaged active pointer makes ownership uncertain; preserve caches.
-        if cached(&self.root).is_err() {
+        let Ok(active) = cached(&self.root) else {
             return;
-        }
-        if protected
-            .as_ref()
-            .is_some_and(|value| value["id"] == self.value["id"])
-        {
+        };
+        if active.is_some_and(|value| value["id"] == self.value["id"]) {
             return;
         }
         if self.root.join(STATE).exists() {

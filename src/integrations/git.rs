@@ -5,7 +5,7 @@ use std::process::Stdio;
 
 use crate::TexeError;
 use crate::atomic;
-use crate::config::ProjectManifest;
+use crate::config::{ProjectManifest, slash_path};
 use crate::integrations::IntegrationReport;
 
 const GITIGNORE_START: &str = "# >>> texe generated files";
@@ -16,67 +16,46 @@ pub(crate) fn setup_git(
     manifest: &ProjectManifest,
 ) -> Result<IntegrationReport, TexeError> {
     let mut report = IntegrationReport::default();
-    let repository = crate::process::command("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match repository {
-        Ok(status) if status.success() => {
-            report
-                .messages
-                .push("using the Git repository that already contains this paper".to_string());
-        }
-        Ok(_) => {
-            let status = crate::process::command("git")
-                .arg("init")
-                .arg("--quiet")
-                .current_dir(root)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .status()
-                .map_err(|source| TexeError::Spawn {
-                    tool: PathBuf::from("git"),
-                    source,
-                });
-            match status {
-                Ok(status) if status.success() => report
-                    .messages
-                    .push("initialized Git without staging files or creating a commit".to_string()),
-                Ok(status) => {
-                    report.messages.push(format!(
-                        "Git could not be initialized (status {status}); the paper is still ready"
-                    ));
-                    return Ok(report);
-                }
-                Err(TexeError::Spawn { source, .. })
-                    if source.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    report.messages.push(
-                        "Git is not installed; skipped version-control setup without changing the paper"
-                            .to_string(),
-                    );
-                    return Ok(report);
-                }
-                Err(error) => return Err(error),
-            }
-        }
+    let git = |arguments: &[&str]| {
+        crate::process::command("git")
+            .args(arguments)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .output()
+    };
+    let spawn_error = |source| TexeError::Spawn {
+        tool: PathBuf::from("git"),
+        source,
+    };
+    let repository = match git(&["rev-parse", "--show-toplevel"]) {
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            report.messages.push(
-                "Git is not installed; skipped version-control setup without changing the paper"
-                    .to_string(),
+            report.warn(
+                "Git is not installed; skipped version-control setup without changing the paper",
             );
             return Ok(report);
         }
-        Err(source) => {
-            return Err(TexeError::Spawn {
-                tool: PathBuf::from("git"),
-                source,
-            });
+        result => result.map_err(spawn_error)?,
+    };
+    if repository.status.success() {
+        report
+            .messages
+            .push("using the Git repository that already contains this paper".to_string());
+    } else {
+        let init = git(&["init", "--quiet"]).map_err(spawn_error)?;
+        if !init.status.success() {
+            let stderr = String::from_utf8_lossy(&init.stderr);
+            let reason = stderr
+                .lines()
+                .next()
+                .map_or_else(|| init.status.to_string(), str::to_string);
+            report.warn(format!(
+                "Git could not be initialized ({reason}); the paper is still ready"
+            ));
+            return Ok(report);
         }
+        report
+            .messages
+            .push("initialized Git without staging files or creating a commit".to_string());
     }
 
     merge_gitignore(root, manifest)?;
@@ -139,13 +118,6 @@ fn remove_owned_block(contents: &str, start: &str, end: &str) -> String {
         .or_else(|| contents[block_end..].strip_prefix('\n'))
         .map_or(block_end, |suffix| contents.len() - suffix.len());
     format!("{}{}", &contents[..block_start], &contents[after_newline..])
-}
-
-fn slash_path(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 #[cfg(test)]

@@ -1,30 +1,11 @@
-use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use crate::app::build_command::run_build_in_flow;
-use crate::app::setup::init::{InitCommand, InitIntegrations, quoted_path, run_init};
+use crate::app::setup::init::{quoted_path, run_init};
 use crate::build::BuildOptions;
-use crate::cli::TemplateChoice;
+use crate::cli::{InitArgs, TemplateChoice};
 use crate::integrations;
 use crate::{TexeError, ux};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GuidedTemplate {
-    Basic,
-    Empty,
-}
-
-impl fmt::Display for GuidedTemplate {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Basic => {
-                "Basic scientific paper (Recommended) — sections, examples, and bibliography"
-            }
-            Self::Empty => "Empty document — only title, author, and a blank document",
-        })
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupReview {
@@ -34,23 +15,12 @@ enum SetupReview {
     Cancel,
 }
 
-impl fmt::Display for SetupReview {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::CreateAndBuild => "Create paper and build its first PDF (Recommended)",
-            Self::CreateOnly => "Create files without downloading or building",
-            Self::Back => "Go back and change answers",
-            Self::Cancel => "Cancel without creating files",
-        })
-    }
-}
-
 #[derive(Debug, Clone)]
 struct GuidedSetup {
     name: String,
     title: String,
     author: String,
-    template: GuidedTemplate,
+    template: TemplateChoice,
     git: bool,
     vscode: bool,
 }
@@ -105,16 +75,16 @@ fn prompt_guided_setup(current: &Path) -> Result<GuidedSetup, TexeError> {
     let template = ux::prompt(
         cliclack::select("Starting document")
             .item(
-                GuidedTemplate::Basic,
+                TemplateChoice::Basic,
                 "Basic scientific paper",
                 "Recommended",
             )
             .item(
-                GuidedTemplate::Empty,
+                TemplateChoice::Empty,
                 "Empty document",
                 "minimal starting point",
             )
-            .initial_value(GuidedTemplate::Basic)
+            .initial_value(TemplateChoice::Basic)
             .interact(),
     )?;
     let git = ux::prompt(
@@ -122,7 +92,7 @@ fn prompt_guided_setup(current: &Path) -> Result<GuidedSetup, TexeError> {
             .initial_value(false)
             .interact(),
     )?;
-    let vscode_default = command_available("code");
+    let vscode_default = integrations::vscode_available();
     let vscode_prompt = if vscode_default {
         "Set up VS Code and install missing LaTeX extensions? (Recommended)"
     } else {
@@ -172,29 +142,26 @@ fn create_guided_project(
     let path = PathBuf::from(&setup.name);
     let create = cliclack::spinner().with_template("{msg} · {elapsed_precise}");
     create.start("Creating project files");
-    let result = run_init(InitCommand {
-        path: path.clone(),
-        entry: Some(PathBuf::from("main.tex")),
-        engine: Some("pdflatex".to_string()),
-        title: Some(setup.title),
-        author: Some(setup.author),
-        template: Some(match setup.template {
-            GuidedTemplate::Basic => TemplateChoice::Basic,
-            GuidedTemplate::Empty => TemplateChoice::Empty,
-        }),
-        yes: true,
-        integrations: InitIntegrations {
+    let result = run_init(
+        &InitArgs {
+            path: path.clone(),
+            entry: Some(PathBuf::from("main.tex")),
+            engine: Some("pdflatex".to_string()),
+            title: Some(setup.title),
+            author: Some(setup.author),
+            template: Some(setup.template),
+            yes: true,
             git: setup.git,
             vscode: setup.vscode,
-            open_vscode: false,
         },
-        presentation: ux::Presentation {
+        false,
+        ux::Presentation {
             quiet: true,
             ..presentation
         },
-    });
-    let integration_messages = match result {
-        Ok(messages) => messages,
+    );
+    let created = match result {
+        Ok(report) => report,
         Err(error) => {
             create.clear();
             ux::prompt(cliclack::log::error("Could not create the paper"))?;
@@ -203,18 +170,8 @@ fn create_guided_project(
     };
     create.clear();
     ux::prompt(cliclack::log::step("Created project files"))?;
-    for message in integration_messages.iter().filter(|message| {
-        [
-            "could not",
-            "unavailable",
-            "not installed",
-            "returned",
-            "skipped",
-        ]
-        .iter()
-        .any(|needle| message.to_ascii_lowercase().contains(needle))
-    }) {
-        ux::prompt(cliclack::log::warning(message))?;
+    for warning in &created.warnings {
+        ux::prompt(cliclack::log::warning(warning))?;
     }
     if matches!(action, SetupReview::CreateAndBuild) {
         run_build_in_flow(
@@ -226,22 +183,25 @@ fn create_guided_project(
             true,
         )?;
     }
+    let mut opened = false;
     if setup.vscode {
-        for message in integrations::open_vscode(&path)?.messages {
-            if message.contains("unavailable") {
-                ux::prompt(cliclack::log::warning(message))?;
-            } else {
+        let report = integrations::open_vscode(&path)?;
+        opened = report.opened;
+        for message in &report.messages {
+            if opened {
                 ux::prompt(cliclack::log::step(message))?;
+            } else {
+                ux::prompt(cliclack::log::warning(message))?;
             }
         }
     }
-    finish_guided_setup(&path, action, setup.vscode)
+    finish_guided_setup(&path, action, opened)
 }
 
-fn finish_guided_setup(path: &Path, action: SetupReview, vscode: bool) -> Result<(), TexeError> {
+fn finish_guided_setup(path: &Path, action: SetupReview, opened: bool) -> Result<(), TexeError> {
     let source = path.join("main.tex");
     let built = matches!(action, SetupReview::CreateAndBuild);
-    let message = if built && vscode {
+    let message = if built && opened {
         let pdf = path.join("main.pdf");
         format!(
             "Source  {}\nPDF     {}\n\nVS Code is opening the source left and PDF right.\nChoose Trust if prompted; saving main.tex rebuilds\nand refreshes the PDF.",
@@ -317,20 +277,10 @@ fn title_from_project_name(name: &str) -> String {
     }
 }
 
-fn command_available(command: &str) -> bool {
-    crate::process::command(command)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
 fn show_setup_review(current: &Path, setup: &GuidedSetup) -> Result<(), TexeError> {
     let template = match setup.template {
-        GuidedTemplate::Basic => "Basic scientific paper",
-        GuidedTemplate::Empty => "Empty document",
+        TemplateChoice::Basic => "Basic scientific paper",
+        TemplateChoice::Empty => "Empty document",
     };
     let author = if setup.author.trim().is_empty() {
         "add later"

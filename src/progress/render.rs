@@ -47,6 +47,8 @@ pub(super) struct LiveProgress {
     stage: Option<LiveStage>,
     kind: Option<PhaseKind>,
     detail: String,
+    /// Shown in place of the stage while a download runs.
+    download: Option<String>,
     total_status: String,
     pub(super) bar: Option<cliclack::ProgressBar>,
     embedded: bool,
@@ -58,6 +60,7 @@ impl LiveProgress {
             stage: None,
             kind: None,
             detail: String::new(),
+            download: None,
             total_status: String::new(),
             bar: None,
             embedded,
@@ -69,6 +72,7 @@ impl LiveProgress {
         self.stage = Some(stage);
         self.kind = Some(kind);
         self.detail = detail.to_string();
+        self.download = None;
         self.total_status = total_status.to_string();
         let message = self.current_message();
         if let Some(bar) = &self.bar {
@@ -82,18 +86,25 @@ impl LiveProgress {
         }
     }
 
-    pub(super) fn show_download(&self, message: &str) {
-        if let Some(bar) = &self.bar {
-            let step = self.stage.map_or(2, LiveStage::step);
-            bar.set_message(format!("[{step}/4] {message} · {}", self.total_status));
+    /// Show a download message, and keep it when more of the batch follows.
+    pub(super) fn show_download(&mut self, message: Option<String>, downloading: bool) {
+        if message.is_some() {
+            self.download = message;
+            self.refresh();
+        }
+        if !downloading {
+            self.download = None;
         }
     }
 
     pub(super) fn update_total_status(&mut self, total_status: &str) {
         self.total_status = total_status.to_string();
-        let message = self.current_message();
+        self.refresh();
+    }
+
+    fn refresh(&self) {
         if let Some(bar) = &self.bar {
-            bar.set_message(message);
+            bar.set_message(self.current_message());
         }
     }
 
@@ -126,8 +137,11 @@ impl LiveProgress {
     fn current_message(&self) -> String {
         match (self.stage, self.kind) {
             (Some(stage), Some(kind)) => format!(
-                "{} · {}",
-                live_stage_message(stage, kind, &self.detail),
+                "[{}/4] {} · {}",
+                stage.step(),
+                self.download
+                    .clone()
+                    .unwrap_or_else(|| active_stage_message(stage, kind, &self.detail)),
                 self.total_status
             ),
             _ => self.total_status.clone(),
@@ -256,17 +270,69 @@ fn active_stage_message(stage: LiveStage, kind: PhaseKind, detail: &str) -> Stri
     }
 }
 
-fn live_stage_message(stage: LiveStage, kind: PhaseKind, detail: &str) -> String {
-    let step = stage.step();
-    format!("[{step}/4] {}", active_stage_message(stage, kind, detail))
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::PlainProgress;
-    use crate::progress::PhaseKind;
+    use super::{LiveProgress, LiveStage, PlainProgress};
+    use crate::progress::{PhaseKind, Progress, ProgressLayout};
+
+    #[test]
+    fn a_download_stays_on_screen_until_it_is_complete() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut progress = Progress::new(
+            directory.path().join("timings.json"),
+            "pdflatex",
+            false,
+            5,
+            false,
+            false,
+            ProgressLayout::Standalone,
+        );
+        progress.enabled = true;
+        progress.interactive = true;
+        progress.inner.lock().expect("progress mutex").live = Some(LiveProgress {
+            stage: Some(LiveStage::Packages),
+            kind: Some(PhaseKind::Package),
+            ..LiveProgress::new(false)
+        });
+        // What the screen shows after the refresh of every second.
+        let shown_after = |event: &str| {
+            assert!(progress.handle_pqty_line(&format!(
+                r#"{{"schema":"pqty.progress/v1","category":"packages",{event}}}"#
+            )));
+            let mut inner = progress.inner.lock().expect("progress mutex");
+            let live = inner.live.as_mut().expect("live progress");
+            live.update_total_status("about 9s left");
+            live.current_message()
+        };
+        assert_eq!(
+            shown_after(
+                r#""event":"download-plan","items_total":2,"items_cached":0,"bytes_total":2048,"bytes_cached":0,"bytes_to_download":2048"#
+            ),
+            "[2/4] packages: 2 KiB to download across 2 items; 0 B of 2 KiB cached · about 9s left"
+        );
+        let downloading = shown_after(
+            r#""event":"download-progress","item":"latex","bytes_received":512,"bytes_total":1024,"elapsed_millis":1000"#,
+        );
+        assert!(
+            downloading.starts_with("[2/4] downloading packages: 512 B/2 KiB (25%)"),
+            "{downloading}"
+        );
+        // The first of the two is complete; the batch is not.
+        assert_eq!(
+            shown_after(
+                r#""event":"download-complete","item":"latex","bytes_received":1024,"bytes_total":1024,"elapsed_millis":1000"#
+            ),
+            downloading
+        );
+        assert_eq!(
+            shown_after(
+                r#""event":"download-complete","item":"lm","bytes_received":1024,"bytes_total":1024,"elapsed_millis":1000"#
+            ),
+            "[2/4] Preparing required packages · about 9s left"
+        );
+    }
 
     #[test]
     fn a_quiet_stage_reports_that_it_is_still_working() {

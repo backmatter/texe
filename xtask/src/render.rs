@@ -5,13 +5,14 @@ use crate::command::repo_root;
 use crate::{Result, message};
 
 pub(crate) fn homebrew(version: &str, digest: &str, output: &Path) -> Result<()> {
-    render(
-        version,
-        digest,
-        output,
-        "packaging/homebrew/texe.rb.in",
-        false,
-    )
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let rendered = fs::read_to_string(repo_root()?.join("packaging/homebrew/texe.rb.in"))?
+        .replace("@VERSION@", version)
+        .replace("@SHA256@", &digest.to_ascii_lowercase());
+    fs::write(output, rendered)?;
+    Ok(())
 }
 
 pub(crate) fn winget(version: &str, digest: &str, output: &Path) -> Result<()> {
@@ -32,28 +33,5 @@ pub(crate) fn winget(version: &str, digest: &str, output: &Path) -> Result<()> {
             .replace("@SHA256@", &digest.to_ascii_uppercase());
         fs::write(output.join(filename), rendered)?;
     }
-    Ok(())
-}
-
-fn render(
-    version: &str,
-    digest: &str,
-    output: &Path,
-    template: &str,
-    uppercase: bool,
-) -> Result<()> {
-    let mut digest = digest.to_string();
-    if uppercase {
-        digest.make_ascii_uppercase();
-    } else {
-        digest.make_ascii_lowercase();
-    }
-    if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let rendered = fs::read_to_string(repo_root()?.join(template))?
-        .replace("@VERSION@", version)
-        .replace("@SHA256@", &digest);
-    fs::write(output, rendered)?;
     Ok(())
 }

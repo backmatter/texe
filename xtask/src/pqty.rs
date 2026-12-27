@@ -22,9 +22,10 @@ struct Capabilities {
     version: String,
 }
 
-pub(crate) fn checkout() -> Result<PathBuf> {
-    let path = std::env::var_os("PQTY_REPO")
-        .map(PathBuf::from)
+fn checkout(selected: Option<&Path>) -> Result<PathBuf> {
+    let path = selected
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("PQTY_REPO").map(PathBuf::from))
         .unwrap_or(repo_root()?.join("../pqty"));
     path.canonicalize()
         .map_err(|error| message(format!("no pqty checkout at {}: {error}", path.display())))
@@ -51,12 +52,9 @@ fn validate_revision(revision: &str) -> Result<()> {
     }
 }
 
-/// Checks that the pqty checkout is at the pinned revision.
-pub(crate) fn verify(selected: Option<&Path>) -> Result<()> {
-    let checkout = match selected {
-        Some(path) => path.canonicalize()?,
-        None => checkout()?,
-    };
+/// The pqty checkout, which must be at the pinned revision.
+pub(crate) fn verify(selected: Option<&Path>) -> Result<PathBuf> {
+    let checkout = checkout(selected)?;
     let expected = revision()?;
     let head = git(&checkout, &["rev-parse", "HEAD"])?;
     if head.trim() != expected {
@@ -66,15 +64,12 @@ pub(crate) fn verify(selected: Option<&Path>) -> Result<()> {
         )));
     }
     println!("pqty checkout is at the pinned revision {expected}");
-    Ok(())
+    Ok(checkout)
 }
 
 /// Pins the pqty checkout, which must be at `reference`, in suite.lock.toml.
 pub(crate) fn update(reference: &str, selected: Option<&Path>) -> Result<()> {
-    let checkout = match selected {
-        Some(path) => path.canonicalize()?,
-        None => checkout()?,
-    };
+    let checkout = checkout(selected)?;
     let revision = git(
         &checkout,
         &["rev-parse", &format!("{reference}^{{commit}}")],

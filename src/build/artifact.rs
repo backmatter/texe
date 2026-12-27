@@ -81,11 +81,13 @@ impl PublishedBuild {
 
 pub(super) fn publish_artifact(
     project_root: &Path,
+    entry: &Path,
     internal: &Path,
     project_lock: &[u8],
 ) -> Result<PublishedBuild, TexeError> {
     publish_artifact_at(
         project_root,
+        entry,
         internal,
         project_lock,
         &project_root.join(crate::lockfile::LOCK_NAME),
@@ -95,6 +97,7 @@ pub(super) fn publish_artifact(
 #[allow(clippy::too_many_lines)]
 pub(super) fn publish_artifact_at(
     project_root: &Path,
+    entry: &Path,
     internal: &Path,
     project_lock: &[u8],
     lock_path: &Path,
@@ -142,7 +145,7 @@ pub(super) fn publish_artifact_at(
         super::generated::MAX_ARTIFACT,
     )? {
         Some(bytes) => Some(
-            super::synctex::for_publication(&bytes, project_root).map_err(|source| {
+            super::synctex::for_publication(&bytes, project_root, entry).map_err(|source| {
                 TexeError::Io {
                     path: synctex.clone(),
                     source,
@@ -158,14 +161,18 @@ pub(super) fn publish_artifact_at(
         lock_path,
         super::generated::MAX_METADATA,
     )?;
-    for path in [&published, &published_synctex] {
+    let previous = |path| {
         super::generated::optional(
             project_root,
             project_root,
             path,
             super::generated::MAX_ARTIFACT,
-        )?;
-    }
+        )
+    };
+    let previous = [
+        (&published, previous(&published)?),
+        (&published_synctex, previous(&published_synctex)?),
+    ];
     // Preserve manually supplied or replaced artifacts before the first write.
     // Keep one previous owned generation as well, so a bad compiler result can
     // always be recovered without accumulating every successful build.
@@ -180,14 +187,9 @@ pub(super) fn publish_artifact_at(
     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
     .unwrap_or_default();
     let mut owned_previous = [None, None];
-    for (position, path) in [&published, &published_synctex].into_iter().enumerate() {
+    for (position, (path, previous)) in previous.into_iter().enumerate() {
         let key = path.file_name().unwrap().to_string_lossy().into_owned();
-        if let Some(previous) = super::generated::optional(
-            project_root,
-            project_root,
-            path,
-            super::generated::MAX_ARTIFACT,
-        )? {
+        if let Some(previous) = previous {
             let checksum = hex::encode(Sha256::digest(&previous));
             if ownership.get(&key) == Some(&checksum) {
                 owned_previous[position] = Some(previous);
@@ -384,7 +386,7 @@ mod tests {
         for _ in 0..2 {
             fs::write(root.join("main.pdf"), b"%PDF-manual version").unwrap();
             fs::write(&internal, pdf_fixture("generated version")).unwrap();
-            publish_artifact(root, &internal, b"build lock").unwrap();
+            publish_artifact(root, Path::new("main.tex"), &internal, b"build lock").unwrap();
         }
         let backups = fs::read_dir(root.join(".texe/recovery"))
             .unwrap()
@@ -426,6 +428,7 @@ mod tests {
             let lock = serde_json::to_vec(&serde_json::json!({"packages":packages})).unwrap();
             let error = publish_artifact_at(
                 root,
+                Path::new("main.tex"),
                 &internal,
                 &lock,
                 &root.join(".texe/build/execution.lock"),
@@ -466,7 +469,7 @@ mod tests {
             if let Some(sync) = &sync {
                 fs::write(internal.with_extension("synctex.gz"), sync).unwrap();
             }
-            publish_artifact(root, &internal, b"build lock").unwrap();
+            publish_artifact(root, Path::new("main.tex"), &internal, b"build lock").unwrap();
             if generation > 0 {
                 let recovery = root.join(".texe/recovery/last-build");
                 assert_eq!(fs::read(recovery.join("main.pdf")).unwrap(), previous_pdf);
@@ -504,7 +507,7 @@ mod tests {
             encoder.write_all(b"SyncTeX Version:1\n").unwrap();
             let sync = encoder.finish().unwrap();
             fs::write(internal.with_extension("synctex.gz"), &sync).unwrap();
-            publish_artifact(&root, &internal, b"old lock").unwrap();
+            publish_artifact(&root, Path::new("main.tex"), &internal, b"old lock").unwrap();
             let outside = fixture.path().join("researcher-copy.pdf");
             fs::write(&outside, b"outside recovery source").unwrap();
             let recovery = root.join(".texe/recovery/last-build");
@@ -520,7 +523,7 @@ mod tests {
             }
             fs::write(&internal, pdf_fixture("next generation")).unwrap();
             assert!(
-                publish_artifact(&root, &internal, b"new lock").is_err(),
+                publish_artifact(&root, Path::new("main.tex"), &internal, b"new lock").is_err(),
                 "{fault}"
             );
             assert_eq!(fs::read(root.join("main.pdf")).unwrap(), old, "{fault}");
@@ -558,7 +561,7 @@ mod tests {
             fs::write(root.join("main.pdf"), &good).unwrap();
             fs::write(root.join("texe.lock"), b"old lock").unwrap();
             fs::write(&internal, &invalid).unwrap();
-            assert!(publish_artifact(root, &internal, b"new lock").is_err());
+            assert!(publish_artifact(root, Path::new("main.tex"), &internal, b"new lock").is_err());
             assert_eq!(fs::read(root.join("main.pdf")).unwrap(), good);
             assert_eq!(fs::read(root.join("texe.lock")).unwrap(), b"old lock");
         }
@@ -683,8 +686,14 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let failure =
-                publish_artifact_at(&root, &internal, b"new execution lock", &lock).unwrap_err();
+            let failure = publish_artifact_at(
+                &root,
+                Path::new("main.tex"),
+                &internal,
+                b"new execution lock",
+                &lock,
+            )
+            .unwrap_err();
             assert!(
                 !failure.to_string().contains("outside private sentinel"),
                 "{fault}"

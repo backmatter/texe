@@ -19,7 +19,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::TexeError;
-use crate::build::bibliography::{self, BibliographyContext, BibliographyState};
+use crate::build::auxiliary::ProcessorState;
+use crate::build::bibliography::{self, BibliographyContext};
 use crate::build::errors::has_no_pages;
 use crate::build::filesystem::{find_artifact, job_stem};
 use crate::build::format::pdftex_map;
@@ -29,7 +30,7 @@ use crate::build::process::{
 };
 use crate::build::trace::accept_bundled_files;
 use crate::build::warnings::remove_if_file;
-use crate::build::{BuildContext, BuildState, EngineRun, MAX_CONVERGENCE_ROUNDS};
+use crate::build::{BuildContext, BuildState, EngineRun, MAX_CONVERGENCE_ROUNDS, not_converged};
 use crate::config::ProjectManifest;
 use crate::diagnostics::{self, Diagnostic, Severity};
 use crate::package::Convergence;
@@ -43,11 +44,14 @@ static NEEDS_BIBER: AtomicBool = AtomicBool::new(false);
 /// What the last full build established, for edits that cannot affect it.
 static PREPARED: Mutex<Option<PreparedBuild>> = Mutex::new(None);
 
-/// Packages are declared in the preamble, so while it is unchanged the locked
-/// environment is too and an edit can go straight to the warm engine.
+/// Packages are declared in the preamble, so while that, `texe.toml`, the
+/// toolchain and `texe.lock` are unchanged the locked environment is too and an
+/// edit can go straight to the warm engine.
 #[derive(Clone)]
 pub(super) struct PreparedBuild {
     preamble: Vec<u8>,
+    manifest: ProjectManifest,
+    toolchain_fingerprint: String,
     environment_fingerprint: String,
     project_lock: Vec<u8>,
 }
@@ -188,7 +192,7 @@ impl BuildContext<'_> {
             accept_bundled_files(self.project_root, &trace_path, &self.texmf())?;
             match self.reconcile_run(state, &run, &trace_path, frozen)? {
                 Convergence::Changed => {
-                    state.convergence_rounds += 1;
+                    state.next_convergence_round()?;
                     self.refresh_environment(state)?;
                 }
                 Convergence::Stable if run.status.success() => {
@@ -203,15 +207,13 @@ impl BuildContext<'_> {
                 Convergence::Stable => return Err(self.engine_failure(&run)),
             }
         }
-        Err(TexeError::Build(format!(
-            "package environment did not converge after {MAX_CONVERGENCE_ROUNDS} rounds"
-        )))
+        Err(not_converged())
     }
 
     /// Run the Biber of texe if the document asks for one. The native engine makes the
     /// other bibliographies itself, but Biber is a program of its own. Returns
     /// whether the bibliography is another one now, for another compile.
-    fn run_biber(&self, state: &mut BibliographyState) -> Result<bool, TexeError> {
+    fn run_biber(&self, state: &mut ProcessorState) -> Result<bool, TexeError> {
         let stem = job_stem(&self.manifest.project.entry)?;
         let file = |end: &str| self.output_dir.join(format!("{stem}.{end}"));
         let read = |end: &str| generated::read_local(&file(end), generated::MAX_METADATA).ok();
@@ -253,6 +255,8 @@ impl BuildContext<'_> {
         }
         let prepared = preamble(&self.entry).map(|preamble| PreparedBuild {
             preamble,
+            manifest: self.manifest.clone(),
+            toolchain_fingerprint: self.toolchain.identity.fingerprint.clone(),
             environment_fingerprint: fingerprint.to_string(),
             project_lock: project_lock.to_vec(),
         });
@@ -266,14 +270,17 @@ impl BuildContext<'_> {
     /// packages that are missing: that needs a trace, not just a report.
     pub(super) fn warm_edit(
         &self,
+        project_lock: Option<&[u8]>,
     ) -> Result<Option<(PreparedBuild, PathBuf, EngineResult)>, TexeError> {
         let prepared = PREPARED.lock().ok().and_then(|slot| slot.clone());
-        let Some(prepared) = prepared else {
+        let Some(prepared) = prepared.filter(|prepared| {
+            project_lock == Some(&*prepared.project_lock)
+                && prepared.manifest == *self.manifest
+                && prepared.toolchain_fingerprint == self.toolchain.identity.fingerprint
+                && preamble(&self.entry).as_ref() == Some(&prepared.preamble)
+        }) else {
             return Ok(None);
         };
-        if preamble(&self.entry).as_deref() != Some(prepared.preamble.as_slice()) {
-            return Ok(None);
-        }
         self.materialize_generated_inputs(&self.output_dir)?;
         let built = self.warm_build()?;
         Ok(built.map(|(artifact, result)| (prepared, artifact, result)))
@@ -288,8 +295,7 @@ impl BuildContext<'_> {
             Warm::Failed(result) => {
                 let stem = job_stem(&self.manifest.project.entry)?;
                 let log = self.output_dir.join(format!("{stem}.log"));
-                let details = generated::text_local(&log, generated::MAX_METADATA);
-                let details = details.unwrap_or_default();
+                let details = generated::log_local(&log).unwrap_or_default();
                 return Err(self.failure(result.diagnostics, Some(&log), details));
             }
         };
@@ -304,8 +310,8 @@ impl BuildContext<'_> {
     /// Whether TeX has written a control file for Biber.
     fn asks_for_biber(&self, stem: &str) -> bool {
         let log = self.output_dir.join(format!("{stem}.log"));
-        let log = generated::read_local(&log, generated::MAX_METADATA).unwrap_or_default();
-        String::from_utf8_lossy(&log).contains(&format!("{stem}.bcf"))
+        let log = generated::log_local(&log).unwrap_or_default();
+        log.contains(&format!("{stem}.bcf"))
     }
 
     /// Whether the server has built a paper without the bibliography that only
@@ -331,8 +337,7 @@ impl BuildContext<'_> {
         {
             return Ok(Warm::Unavailable);
         }
-        let mut arguments = self.native_engine_arguments()?;
-        arguments.retain(|argument| argument != "--json");
+        let arguments = self.native_engine_arguments()?;
         let environment = self.native_engine_environment();
         let mut server = SERVER
             .lock()
@@ -347,7 +352,9 @@ impl BuildContext<'_> {
             *server = None;
             return Ok(Warm::Unavailable);
         };
-        let result = self.result(result);
+        let Ok(result) = self.result(result) else {
+            return Ok(Warm::Unavailable);
+        };
         if self.lacks_biber(&result)? {
             return Ok(Warm::Unavailable);
         }
@@ -356,10 +363,8 @@ impl BuildContext<'_> {
         }
         // Another package could have a missing file, and only a trace leads to
         // it. Errors that are not about the paper need another look too.
-        let mut errors = result.diagnostics.iter();
-        let mut errors = errors
-            .by_ref()
-            .filter(|one| one.severity == Severity::Error);
+        let errors = result.diagnostics.iter();
+        let mut errors = errors.filter(|one| one.severity == Severity::Error);
         let unclear = |one: &Diagnostic| {
             one.is_missing_file()
                 || matches!(
@@ -377,8 +382,8 @@ impl BuildContext<'_> {
 
     /// Read what the native engine reports, with the paths of files from the project's
     /// root and the advice in the terms of texe.
-    fn result(&self, value: Value) -> EngineResult {
-        let mut result: EngineResult = serde_json::from_value(value).unwrap_or_default();
+    fn result(&self, value: Value) -> serde_json::Result<EngineResult> {
+        let mut result: EngineResult = serde_json::from_value(value)?;
         diagnostics::rename_files(&mut result.diagnostics, &self.names());
         for one in &mut result.diagnostics {
             if one.code == "font-not-found" {
@@ -389,7 +394,7 @@ impl BuildContext<'_> {
                 );
             }
         }
-        result
+        Ok(result)
     }
 
     /// The slides that this build has made beside its own PDF.
@@ -414,8 +419,7 @@ impl BuildContext<'_> {
                 .into_iter()
                 .map(OsString::from),
         );
-        arguments.push("--trace".into());
-        arguments.push(trace_path.as_os_str().to_owned());
+        arguments.extend(["--json".into(), "--trace".into(), trace_path.into()]);
         let environment = self.native_engine_environment();
         let tool = &self.toolchain.engine_executable;
         let output = if self.confined() {
@@ -438,7 +442,17 @@ impl BuildContext<'_> {
             raw_output(tool, &arguments, self.project_root, &environment)?
         };
         let stem = job_stem(&self.manifest.project.entry)?;
-        let result = self.result(serde_json::from_slice(&output.stdout).unwrap_or_default());
+        let result = serde_json::from_slice(&output.stdout).and_then(|value| self.result(value));
+        let result = match result {
+            Err(source) if output.status.success() => {
+                return Err(TexeError::Json {
+                    path: PathBuf::from("<engine report>"),
+                    source,
+                });
+            }
+            // The log says why a failed engine has written no report.
+            result => result.unwrap_or_default(),
+        };
         let run = EngineRun {
             status: output.status,
             stdout: output.stdout,
@@ -450,7 +464,7 @@ impl BuildContext<'_> {
         Ok((run, result.passes))
     }
 
-    fn confined(&self) -> bool {
+    pub(super) fn confined(&self) -> bool {
         is_portable_build(self.project_root, &self.build_root)
     }
 
@@ -500,7 +514,6 @@ impl BuildContext<'_> {
             "--texmf".to_string(),
             text(&self.texmf()),
             "--synctex".to_string(),
-            "--json".to_string(),
         ];
         if self.presentation {
             arguments.push("--presentation".to_string());

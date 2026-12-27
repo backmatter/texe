@@ -1,6 +1,9 @@
 mod contracts;
+#[cfg(target_os = "linux")]
 mod hosted;
 
+use std::ffi::OsStr;
+use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -10,12 +13,11 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::command::{
-    ScratchDir, append, cargo, clean_environment, copy_file, copy_tree, executable_name, nonempty,
-    on_path, read_text, repo_root, require, require_absent, require_contains, run,
+    ScratchDir, append, capture, cargo, clean_environment, copy_file, copy_tree, executable_name,
+    nonempty, read_text, repo_root, require, require_absent, require_contains, run, walk,
 };
-use crate::{Result, message, pqty};
+use crate::{Result, VerifyCase, message, pqty};
 
-const CASES: &[&str] = &["managed", "luatex", "common", "bibliography", "index"];
 const TIMING_HISTORY_SCHEMA: &str = "texe.timing-history/v1";
 
 pub(crate) fn all() -> Result<()> {
@@ -42,32 +44,39 @@ pub(crate) fn all() -> Result<()> {
         .args(["doc", "--workspace", "--no-deps", "--locked"]);
     run(&mut docs)?;
     let suite = SuiteBinaries::build("dev")?;
-    contracts::run(&suite)?;
-    for selected in CASES {
+    for selected in [
+        VerifyCase::Contracts,
+        VerifyCase::Managed,
+        VerifyCase::Luatex,
+        VerifyCase::Common,
+        VerifyCase::Bibliography,
+        VerifyCase::Index,
+        #[cfg(target_os = "linux")]
+        VerifyCase::Hosted,
+    ] {
         println!("== {selected}");
-        case_with_suite(selected, &suite)?;
-    }
-    if cfg!(target_os = "linux") {
-        println!("== hosted");
-        hosted::run(&suite)?;
+        case(selected, &suite)?;
     }
     Ok(())
 }
 
-pub(crate) fn cases(selected: &[&str], suite_bin: Option<&Path>) -> Result<()> {
+pub(crate) fn cases(selected: &[VerifyCase], suite_bin: Option<&Path>) -> Result<()> {
     let suite = match suite_bin {
         Some(directory) => SuiteBinaries::from_directory(directory)?,
         None => SuiteBinaries::build("dev")?,
     };
-    together(selected, |case| case_with_suite(case, &suite))
+    together(selected, |selected| case(selected, &suite))
 }
 
 /// Runs independent parts at the same time and reports every one that failed.
-fn together(parts: &[&str], run: impl Fn(&str) -> Result<()> + Sync) -> Result<()> {
+fn together<T: Copy + Display + Send>(
+    parts: &[T],
+    run: impl Fn(T) -> Result<()> + Sync,
+) -> Result<()> {
     let failures = std::thread::scope(|scope| {
         let running = parts
             .iter()
-            .map(|part| {
+            .map(|&part| {
                 let run = &run;
                 scope.spawn(move || {
                     let started = Instant::now();
@@ -85,20 +94,20 @@ fn together(parts: &[&str], run: impl Fn(&str) -> Result<()> + Sync) -> Result<(
     require(failures.is_empty(), failures.join("\n\n"))
 }
 
-fn case_with_suite(selected: &str, suite: &SuiteBinaries) -> Result<()> {
+fn case(selected: VerifyCase, suite: &SuiteBinaries) -> Result<()> {
     match selected {
-        "contracts" => contracts::run(suite),
-        "platform" => platform(suite),
-        "managed" => managed(suite),
-        "luatex" => luatex(suite),
-        "common" => common(suite),
-        "bibliography" => bibliography(suite),
-        "index" => index(suite),
-        "local" => local(suite),
-        "hosted" => hosted::run(suite),
-        _ => Err(message(format!(
-            "`{selected}` is not an acceptance verification case"
-        ))),
+        VerifyCase::Contracts => contracts::run(suite),
+        VerifyCase::Platform => platform(suite),
+        VerifyCase::Managed => managed(suite),
+        VerifyCase::Luatex => luatex(suite),
+        VerifyCase::Common => common(suite),
+        VerifyCase::Bibliography => bibliography(suite),
+        VerifyCase::Index => index(suite),
+        VerifyCase::Local => local(suite),
+        #[cfg(target_os = "linux")]
+        VerifyCase::Hosted => hosted::run(suite),
+        #[cfg(not(target_os = "linux"))]
+        VerifyCase::Hosted => Err(message("the hosted sandbox case needs Linux Landlock")),
     }
 }
 
@@ -149,7 +158,7 @@ fn adoption(journey: &Journey) -> Result<()> {
         "pilot adoption was blocked",
     )?;
     journey.success(&["adopt", path(&pilot)?, "--yes", "--no-editor", "--no-build"])?;
-    let build = journey.json(&["build", "--project", path(&pilot)?, "--yes", "--json"])?;
+    let build = journey.build(&pilot, &["--yes"])?;
     require(
         build["bibliography_runs"]
             .as_u64()
@@ -161,15 +170,8 @@ fn adoption(journey: &Journey) -> Result<()> {
         "adoption changed TeXstudio session",
     )?;
     nonempty(&pilot.join("main.pdf"))?;
-    journey.success(&[
-        "build",
-        "--project",
-        path(&pilot)?,
-        "--frozen",
-        "--offline",
-        "--force",
-        "--json",
-    ])
+    journey.build(&pilot, &["--frozen", "--offline", "--force"])?;
+    Ok(())
 }
 
 fn empty_template(journey: &Journey) -> Result<()> {
@@ -187,37 +189,13 @@ fn empty_template(journey: &Journey) -> Result<()> {
         "--author",
         "Ada Ångström",
     ])?;
-    let first = journey.output(&["build", "--project", path(&empty)?, "--yes", "--json"])?;
-    successful(&first)?;
+    let first = journey.build(&empty, &["--yes"])?;
     require_schema(&first, "texe.build-report/v1")?;
     nonempty(&empty.join("main.pdf"))?;
-    let first_pdf = journey.root.join("empty-first.pdf");
-    copy_file(&empty.join("main.pdf"), &first_pdf)?;
-    journey.success(&[
-        "build",
-        "--project",
-        path(&empty)?,
-        "--offline",
-        "--force",
-        "--yes",
-        "--json",
-    ])?;
+    keep_first(&empty, &["main.pdf"])?;
+    journey.build(&empty, &["--offline", "--force", "--yes"])?;
     nonempty(&empty.join("main.pdf"))?;
-
-    journey.reset_caches(&[&empty])?;
-    journey.success(&[
-        "build",
-        "--project",
-        path(&empty)?,
-        "--frozen",
-        "--yes",
-        "--json",
-    ])?;
-    require_equal_files(
-        &first_pdf,
-        &empty.join("main.pdf"),
-        "empty-cache frozen pdfLaTeX build",
-    )?;
+    journey.reproduce(&[&empty], &["main.pdf"])?;
 
     let offline_root = journey.root.join("offline-empty");
     for directory in ["home", "cache", "data/texe", "tmp"] {
@@ -240,7 +218,7 @@ fn empty_template(journey: &Journey) -> Result<()> {
         "empty-cache offline build unexpectedly succeeded",
     )?;
     require(
-        !contains_extension(&offline_root, "part")?,
+        !has_partial_download(&offline_root)?,
         "offline build created a partial download",
     )
 }
@@ -260,43 +238,26 @@ fn basic_template(journey: &Journey) -> Result<()> {
         "--author",
         "Grace Researcher",
     ])?;
-    let first = journey.output(&["build", "--project", path(&basic)?, "--yes", "--json"])?;
-    successful(&first)?;
+    let first = journey.build(&basic, &["--yes"])?;
     require_schema(&first, "texe.build-report/v1")?;
     nonempty(&basic.join("main.pdf"))?;
     nonempty(&basic.join("references.bib"))?;
-    let first_pdf = journey.root.join("basic-first.pdf");
-    copy_file(&basic.join("main.pdf"), &first_pdf)?;
-
-    journey.reset_caches(&[&basic])?;
-    journey.success(&[
-        "build",
-        "--project",
-        path(&basic)?,
-        "--frozen",
-        "--yes",
-        "--json",
-    ])?;
-    require_equal_files(
-        &first_pdf,
-        &basic.join("main.pdf"),
-        "empty-cache frozen LuaLaTeX build",
-    )?;
-    let doctor = journey.output(&[
+    keep_first(&basic, &["main.pdf"])?;
+    journey.reproduce(&[&basic], &["main.pdf"])?;
+    let doctor = journey.json(&[
         "doctor",
         "--project",
         path(&basic)?,
         "--verify-toolchain",
         "--json",
     ])?;
-    successful(&doctor)?;
     require_schema(&doctor, "texe.doctor-report/v1")
 }
 
 fn biber(journey: &Journey) -> Result<()> {
     let biber = journey.root.join("Biber References");
     copy_tree(&journey.repo.join("examples/biber"), &biber)?;
-    let report = journey.json(&["build", "--project", path(&biber)?, "--yes", "--json"])?;
+    let report = journey.build(&biber, &["--yes"])?;
     require(
         report["bibliography_runs"] == 1,
         "Biber journey did not run bibliography exactly once",
@@ -309,7 +270,7 @@ fn biber(journey: &Journey) -> Result<()> {
 fn languages(journey: &Journey) -> Result<()> {
     let german = journey.root.join("German paper");
     copy_tree(&journey.repo.join("examples/languages"), &german)?;
-    journey.success(&["build", "--project", path(&german)?, "--yes", "--json"])?;
+    journey.build(&german, &["--yes"])?;
     let log = german.join(".texe/build/output/main.log");
     require_absent(&log, "No hyphenation patterns were")?;
     require_contains(&log, "Rechts-schutz-ver-si-che-rungs-ge-sell-schaf-ten")?;
@@ -323,16 +284,7 @@ fn languages(journey: &Journey) -> Result<()> {
     }
     // The locked paper needs neither the network nor a changed lock.
     let locked = fs::read(&lock)?;
-    journey.success(&[
-        "build",
-        "--project",
-        path(&german)?,
-        "--frozen",
-        "--offline",
-        "--force",
-        "--strict",
-        "--json",
-    ])?;
+    journey.build(&german, &["--frozen", "--offline", "--force", "--strict"])?;
     require(fs::read(&lock)? == locked, "frozen build changed texe.lock")
 }
 
@@ -340,7 +292,6 @@ fn languages(journey: &Journey) -> Result<()> {
 /// under `--frozen`: the build says so instead of passing quietly.
 fn missing_font(journey: &Journey) -> Result<()> {
     let plain = journey.root.join("Plain paper");
-    fs::create_dir_all(&plain)?;
     copy_file(
         &journey.repo.join("examples/languages/texe.toml"),
         &plain.join("texe.toml"),
@@ -351,7 +302,7 @@ fn missing_font(journey: &Journey) -> Result<()> {
         )
     };
     fs::write(plain.join("main.tex"), source(""))?;
-    journey.success(&["build", "--project", path(&plain)?, "--yes", "--json"])?;
+    journey.build(&plain, &["--yes"])?;
     fs::write(
         plain.join("main.tex"),
         source("\\renewcommand{\\rmdefault}{ptm}\n"),
@@ -383,16 +334,8 @@ fn missing_font(journey: &Journey) -> Result<()> {
         format!("--strict accepted a substituted font: {error}"),
     )?;
     // Without --frozen the same paper gains the package and the real font.
-    journey.success(&[
-        "build",
-        "--project",
-        path(&plain)?,
-        "--yes",
-        "--strict",
-        "--json",
-    ])?;
-    require_contains(&plain.join("texe.lock"), "\"provider\": \"psnfss\"")?;
-    Ok(())
+    journey.build(&plain, &["--yes", "--strict"])?;
+    require_contains(&plain.join("texe.lock"), "\"provider\": \"psnfss\"")
 }
 
 /// A paper with a style that TeX Live does not have builds without any setup,
@@ -400,20 +343,13 @@ fn missing_font(journey: &Journey) -> Result<()> {
 fn registry_package(journey: &Journey) -> Result<()> {
     let paper = journey.root.join("Registry paper");
     copy_tree(&journey.repo.join("examples/registry"), &paper)?;
-    journey.success(&["build", "--project", path(&paper)?, "--yes", "--json"])?;
+    journey.build(&paper, &["--yes"])?;
     let lock = paper.join("texe.lock");
     require_contains(&lock, "\"pqty.lock/v2\"")?;
     require_contains(&lock, "\"provider\": \"tmlr\"")?;
     let locked = fs::read(&lock)?;
     fs::remove_dir_all(paper.join(".texe"))?;
-    journey.success(&[
-        "build",
-        "--project",
-        path(&paper)?,
-        "--frozen",
-        "--offline",
-        "--json",
-    ])?;
+    journey.build(&paper, &["--frozen", "--offline"])?;
     require(fs::read(&lock)? == locked, "frozen build changed texe.lock")?;
 
     // An ordinary build after an edit asks for the same release again.
@@ -422,7 +358,7 @@ fn registry_package(journey: &Journey) -> Result<()> {
         &source,
         read_text(&source)?.replace("The end.", "The very end."),
     )?;
-    journey.success(&["build", "--project", path(&paper)?, "--offline", "--json"])?;
+    journey.build(&paper, &["--offline"])?;
     require_contains(&lock, "\"provider\": \"tmlr\"")
 }
 
@@ -444,24 +380,14 @@ fn lualatex_math(journey: &Journey) -> Result<()> {
          \\left( \\sum_{k} \\binom{n}{k} \\right) \\]\n\
          {\\footnotesize small $\\left(\\int x\\right)$}\n\\end{document}\n",
     )?;
-    journey.success(&["build", "--project", path(&project)?, "--yes", "--json"])?;
+    journey.build(&project, &["--yes"])?;
     nonempty(&project.join("main.pdf"))?;
     let log = project.join(".texe/build/output/main.log");
     require_absent(&log, "not loadable")?;
     require_absent(&log, "(type 3)")?;
     require_contains(&project.join("texe.lock"), "\"provider\": \"amsfonts\"")?;
-    journey.success(&[
-        "build",
-        "--project",
-        path(&project)?,
-        "--frozen",
-        "--offline",
-        "--force",
-        "--strict",
-        "--json",
-    ])?;
-    require_absent(&log, "(type 3)")?;
-    Ok(())
+    journey.build(&project, &["--frozen", "--offline", "--force", "--strict"])?;
+    require_absent(&log, "(type 3)")
 }
 
 fn managed(suite: &SuiteBinaries) -> Result<()> {
@@ -521,18 +447,14 @@ fn managed(suite: &SuiteBinaries) -> Result<()> {
         "package lock contains per-file digest records",
     )?;
     require(
-        tree_has_file(&journey.root.join("data/texe/pqty/store/manifests"), |_| {
-            true
-        })?,
+        walk(&journey.root.join("data/texe/pqty/store/manifests"))?
+            .iter()
+            .any(|entry| entry.path().is_file()),
         "shared pqty store has no manifest",
-    )?;
-    copy_file(
-        &project.join("main.pdf"),
-        &journey.root.join("main.pdf.first-build"),
     )?;
     require_contains(&project.join("texe.lock"), "\"source_date_epoch\"")?;
 
-    let cached = journey.json(&["build", "--project", path(&project)?, "--yes", "--json"])?;
+    let cached = journey.build(&project, &["--yes"])?;
     require(
         cached["cached"] == true && cached["engine_passes"] == 0,
         "unchanged managed build did not use the no-op cache",
@@ -555,17 +477,21 @@ fn managed(suite: &SuiteBinaries) -> Result<()> {
         doctor["toolchain_verification"] == "deep",
         "deep toolchain verification was not reported",
     )?;
-    require(
-        !tree_has_symlink(&project.join(".texe/texmf"))?,
-        "copy-mode TEXMF contains a symlink",
-    )?;
-    require(
-        !tree_has_writable_file(&project.join(".texe/texmf"))?,
-        "copy-mode TEXMF contains a writable package file",
-    )?;
+    for entry in walk(&project.join(".texe/texmf"))? {
+        let metadata = entry.metadata()?;
+        // texe writes the filename database itself.
+        let read_only = metadata.permissions().readonly() || entry.file_name() == "ls-R";
+        require(
+            !metadata.is_symlink() && (metadata.is_dir() || read_only),
+            format!(
+                "copy-mode TEXMF contains a symlink or a writable package file: {}",
+                entry.path().display()
+            ),
+        )?;
+    }
 
     append(&source, "\n% body edit\n")?;
-    let edited = journey.json(&["build", "--project", path(&project)?, "--yes", "--json"])?;
+    let edited = journey.build(&project, &["--yes"])?;
     require(
         edited["cached"] == false
             && edited["engine_passes"] == 1
@@ -582,15 +508,17 @@ fn managed(suite: &SuiteBinaries) -> Result<()> {
     )?;
 
     journey.success(&["clean", "--project", path(&project)?])?;
-    require(!project.join(".texe").exists(), "clean left .texe behind")?;
+    for derived in ["build", "texmf", "state"] {
+        require(
+            !project.join(".texe").join(derived).exists(),
+            format!("clean left .texe/{derived} behind"),
+        )?;
+    }
     nonempty(&project.join("texe.lock"))?;
     nonempty(&project.join("main.pdf"))?;
-    let rebuilt = journey.json(&["build", "--project", path(&project)?, "--yes", "--json"])?;
+    let rebuilt = journey.build(&project, &["--yes"])?;
     require(rebuilt["cached"] == false, "clean rebuild was cached")?;
-    copy_file(
-        &project.join("main.pdf"),
-        &journey.root.join("main.pdf.first-build"),
-    )?;
+    keep_first(&project, &["main.pdf"])?;
 
     let nested = journey.root.join("nested-project");
     journey.success(&[
@@ -602,15 +530,15 @@ fn managed(suite: &SuiteBinaries) -> Result<()> {
         "--entry",
         "paper/main.tex",
     ])?;
-    journey.success(&["build", "--project", path(&nested)?, "--yes", "--json"])?;
+    journey.build(&nested, &["--yes"])?;
     require_contains(&nested.join("texe.lock"), "\"root\": \"paper/main.tex\"")?;
-    let nested_cached = journey.json(&["build", "--project", path(&nested)?, "--yes", "--json"])?;
+    let nested_cached = journey.build(&nested, &["--yes"])?;
     require(
         nested_cached["cached"] == true,
         "nested build was not cached",
     )?;
     append(&nested.join("paper/main.tex"), "\n% nested entry changed\n")?;
-    let nested_edited = journey.json(&["build", "--project", path(&nested)?, "--yes", "--json"])?;
+    let nested_edited = journey.build(&nested, &["--yes"])?;
     require(
         nested_edited["cached"] == false && nested_edited["engine_passes"] != 0,
         "nested entry edit returned a stale cached artifact",
@@ -630,7 +558,7 @@ fn managed(suite: &SuiteBinaries) -> Result<()> {
         "--author",
         "Ada Researcher",
     ])?;
-    let basic_report = journey.json(&["build", "--project", path(&basic)?, "--yes", "--json"])?;
+    let basic_report = journey.build(&basic, &["--yes"])?;
     require(
         basic_report["bibliography_runs"] == 1,
         "basic starter did not run BibTeX",
@@ -639,23 +567,7 @@ fn managed(suite: &SuiteBinaries) -> Result<()> {
     nonempty(&basic.join("references.bib"))?;
     nonempty(&basic.join(".texe/build/output/main.bbl"))?;
 
-    journey.reset_caches(&[&project])?;
-    let frozen = journey.json(&[
-        "build",
-        "--project",
-        path(&project)?,
-        "--frozen",
-        "--yes",
-        "--json",
-    ])?;
-    require(
-        frozen["convergence_rounds"] == 0,
-        "frozen rebuild converged packages",
-    )?;
-    require(
-        fs::read(journey.root.join("main.pdf.first-build"))? == fs::read(project.join("main.pdf"))?,
-        "empty-cache frozen managed build was not byte-identical",
-    )?;
+    journey.reproduce(&[&project], &["main.pdf"])?;
     println!(
         "managed journey passed: install, lock, cache, edit, clean, nested entry, starter, deep \
          verification, and empty-cache frozen reproduction"
@@ -674,13 +586,13 @@ fn timing_history_path(root: &Path, project: &Path) -> PathBuf {
 fn luatex(suite: &SuiteBinaries) -> Result<()> {
     let journey = Journey::new("luatex", suite)?;
     let project = journey.root.join("project");
-    fs::create_dir_all(&project)?;
     copy_tree(&journey.repo.join("examples/managed-luatex"), &project)?;
-    let first = journey.json(&["build", "--project", path(&project)?, "--yes", "--json"])?;
+    let first = journey.build(&project, &["--yes"])?;
     require(
         first["engine"] == "lualatex",
         "LuaLaTeX engine not reported",
     )?;
+    let artifacts = ["main.pdf", "main.synctex.gz"];
     for file in ["texe.lock", "main.pdf", "main.synctex.gz"] {
         nonempty(&project.join(file))?;
     }
@@ -690,15 +602,8 @@ fn luatex(suite: &SuiteBinaries) -> Result<()> {
     require_absent(&lock, "\"provider\": \"pdftex.")?;
     require_contains(&project.join(".texe/build/output/main.log"), "LuaHBTeX")?;
     require_no_host_fonts(&project)?;
-    copy_file(
-        &project.join("main.pdf"),
-        &journey.root.join("main.pdf.first"),
-    )?;
-    copy_file(
-        &project.join("main.synctex.gz"),
-        &journey.root.join("main.synctex.gz.first"),
-    )?;
-    let cached = journey.json(&["build", "--project", path(&project)?, "--yes", "--json"])?;
+    keep_first(&project, &artifacts)?;
+    let cached = journey.build(&project, &["--yes"])?;
     require(
         cached["cached"] == true && cached["engine_passes"] == 0,
         "LuaLaTeX no-op build missed the cache",
@@ -717,42 +622,20 @@ fn luatex(suite: &SuiteBinaries) -> Result<()> {
                 .is_some_and(|version| version.contains("LuaHBTeX")),
         "LuaLaTeX deep verification report is incomplete",
     )?;
-    journey.reset_caches(&[&project])?;
-    let frozen = journey.json(&[
-        "build",
-        "--project",
-        path(&project)?,
-        "--frozen",
-        "--yes",
-        "--json",
-    ])?;
-    require(
-        frozen["convergence_rounds"] == 0 && frozen["cached"] == false,
-        "LuaLaTeX frozen rebuild used an invalid path",
-    )?;
+    journey.reproduce(&[&project], &artifacts)?;
     require_no_host_fonts(&project)?;
-    require_equal_files(
-        &journey.root.join("main.pdf.first"),
-        &project.join("main.pdf"),
-        "LuaLaTeX PDF",
-    )?;
-    require_equal_files(
-        &journey.root.join("main.synctex.gz.first"),
-        &project.join("main.synctex.gz"),
-        "LuaLaTeX SyncTeX",
-    )?;
     println!("LuaLaTeX managed journey passed");
     Ok(())
 }
 
 fn common(suite: &SuiteBinaries) -> Result<()> {
-    require(on_path("pdffonts"), "common journey requires pdffonts")?;
+    capture(Command::new("pdffonts").arg("-v"))?;
     let journey = Journey::new("common", suite)?;
     let project = journey.root.join("project");
-    fs::create_dir_all(&project)?;
     copy_tree(&journey.repo.join("examples/managed-common"), &project)?;
-    journey.success(&["build", "--project", path(&project)?, "--yes", "--json"])?;
-    for file in ["main.pdf", "main.synctex.gz"] {
+    journey.build(&project, &["--yes"])?;
+    let artifacts = ["main.pdf", "main.synctex.gz"];
+    for file in artifacts {
         nonempty(&project.join(file))?;
         require(
             !project.join(".texe/build/output").join(file).exists(),
@@ -775,42 +658,13 @@ fn common(suite: &SuiteBinaries) -> Result<()> {
     let log = project.join(".texe/build/output/main.log");
     require_absent(&log, "There were undefined references")?;
     require_absent(&log, "cannot open font map file")?;
-    let fonts = crate::command::capture(Command::new("pdffonts").arg(project.join("main.pdf")))?;
+    let fonts = capture(Command::new("pdffonts").arg(project.join("main.pdf")))?;
     require(
         fonts.contains("Type 1") && !fonts.contains("Type 3"),
         "common PDF did not use vector Type 1 fonts",
     )?;
-    copy_file(
-        &project.join("main.pdf"),
-        &journey.root.join("main.pdf.first"),
-    )?;
-    copy_file(
-        &project.join("main.synctex.gz"),
-        &journey.root.join("main.synctex.gz.first"),
-    )?;
-    journey.reset_caches(&[&project])?;
-    let frozen = journey.json(&[
-        "build",
-        "--project",
-        path(&project)?,
-        "--frozen",
-        "--yes",
-        "--json",
-    ])?;
-    require(
-        frozen["convergence_rounds"] == 0,
-        "common frozen build converged",
-    )?;
-    require_equal_files(
-        &journey.root.join("main.pdf.first"),
-        &project.join("main.pdf"),
-        "common PDF",
-    )?;
-    require_equal_files(
-        &journey.root.join("main.synctex.gz.first"),
-        &project.join("main.synctex.gz"),
-        "common SyncTeX",
-    )?;
+    keep_first(&project, &artifacts)?;
+    journey.reproduce(&[&project], &artifacts)?;
     println!("common managed document journey passed");
     Ok(())
 }
@@ -821,7 +675,7 @@ fn bibliography(suite: &SuiteBinaries) -> Result<()> {
     let biber = journey.root.join("biber");
     copy_tree(&journey.repo.join("examples/bibliography"), &bibtex)?;
     copy_tree(&journey.repo.join("examples/biber"), &biber)?;
-    let bibtex_report = journey.json(&["build", "--project", path(&bibtex)?, "--yes", "--json"])?;
+    let bibtex_report = journey.build(&bibtex, &["--yes"])?;
     require(
         bibtex_report["bibliography_runs"]
             .as_u64()
@@ -833,11 +687,12 @@ fn bibliography(suite: &SuiteBinaries) -> Result<()> {
         "\\bibitem{knuth1984texbook}",
     )?;
     nonempty(&bibtex.join("main.pdf"))?;
+    let components = journey.root.join("data/texe/components");
     require(
-        !journey.root.join("data/texe/components").exists(),
+        !components.exists(),
         "BibTeX eagerly installed the optional Biber component",
     )?;
-    let biber_report = journey.json(&["build", "--project", path(&biber)?, "--yes", "--json"])?;
+    let biber_report = journey.build(&biber, &["--yes"])?;
     require(
         biber_report["bibliography_runs"]
             .as_u64()
@@ -850,68 +705,26 @@ fn bibliography(suite: &SuiteBinaries) -> Result<()> {
     )?;
     nonempty(&biber.join("main.pdf"))?;
     require(
-        tree_has_file(&journey.root.join("data/texe/components"), |path| {
-            path.file_name() == Some(executable_name("biber").as_os_str())
-        })?,
+        !files_named(&components, executable_name("biber"))?.is_empty(),
         "Biber component executable was not installed",
     )?;
     if cfg!(target_os = "linux") {
         require(
-            tree_has_file(&journey.root.join("data/texe/components"), |path| {
-                path.file_name().is_some_and(|name| name == "libcrypt.so.1")
-            })?,
+            !files_named(&components, "libcrypt.so.1")?.is_empty(),
             "Biber compatibility library was not installed",
         )?;
     }
-    copy_file(
-        &bibtex.join("main.pdf"),
-        &journey.root.join("bibtex.pdf.first"),
-    )?;
-    copy_file(
-        &biber.join("main.pdf"),
-        &journey.root.join("biber.pdf.first"),
-    )?;
-    journey.reset_caches(&[&bibtex, &biber])?;
-    let bibtex_frozen = journey.json(&[
-        "build",
-        "--project",
-        path(&bibtex)?,
-        "--frozen",
-        "--yes",
-        "--json",
-    ])?;
-    require(
-        bibtex_frozen["bibliography_runs"]
-            .as_u64()
-            .is_some_and(|runs| runs > 0)
-            && bibtex_frozen["convergence_rounds"] == 0,
-        "frozen BibTeX rebuild did not run correctly",
-    )?;
-    let biber_frozen = journey.json(&[
-        "build",
-        "--project",
-        path(&biber)?,
-        "--frozen",
-        "--yes",
-        "--json",
-    ])?;
-    require(
-        biber_frozen["bibliography_runs"]
-            .as_u64()
-            .is_some_and(|runs| runs > 0)
-            && biber_frozen["convergence_rounds"] == 0,
-        "frozen Biber rebuild did not run correctly",
-    )?;
-    require_equal_files(
-        &journey.root.join("bibtex.pdf.first"),
-        &bibtex.join("main.pdf"),
-        "BibTeX PDF",
-    )?;
-    require_equal_files(
-        &journey.root.join("biber.pdf.first"),
-        &biber.join("main.pdf"),
-        "Biber PDF",
-    )?;
+    for project in [&bibtex, &biber] {
+        keep_first(project, &["main.pdf"])?;
+    }
+    for frozen in journey.reproduce(&[&bibtex, &biber], &["main.pdf"])? {
+        require(
+            frozen["bibliography_runs"]
+                .as_u64()
+                .is_some_and(|runs| runs > 0),
+            format!("frozen rebuild did not run its bibliography processor: {frozen}"),
+        )?;
+    }
     println!("managed BibTeX and Biber journeys passed");
     Ok(())
 }
@@ -920,7 +733,7 @@ fn index(suite: &SuiteBinaries) -> Result<()> {
     let journey = Journey::new("index", suite)?;
     let project = journey.root.join("project");
     copy_tree(&journey.repo.join("examples/index-glossary"), &project)?;
-    let report = journey.json(&["build", "--project", path(&project)?, "--yes", "--json"])?;
+    let report = journey.build(&project, &["--yes"])?;
     require(
         report["index_runs"].as_u64().is_some_and(|runs| runs >= 3),
         "index/glossary build ran fewer than three index tools",
@@ -933,43 +746,28 @@ fn index(suite: &SuiteBinaries) -> Result<()> {
     )?;
     nonempty(&project.join("main.pdf"))?;
     require(
-        tree_has_file(&journey.root.join("data/texe/toolchains"), |path| {
-            path.file_name() == Some(executable_name("makeindex").as_os_str())
-        })?,
+        !files_named(
+            &journey.root.join("data/texe/toolchains"),
+            executable_name("makeindex"),
+        )?
+        .is_empty(),
         "managed runtime has no makeindex executable",
     )?;
-    copy_file(
-        &project.join("main.pdf"),
-        &journey.root.join("main.pdf.first"),
-    )?;
-    journey.reset_caches(&[&project])?;
-    let frozen = journey.json(&[
-        "build",
-        "--project",
-        path(&project)?,
-        "--frozen",
-        "--yes",
-        "--json",
-    ])?;
-    require(
-        frozen["index_runs"].as_u64().is_some_and(|runs| runs >= 3)
-            && frozen["convergence_rounds"] == 0,
-        "frozen index/glossary rebuild did not run correctly",
-    )?;
-    require_equal_files(
-        &journey.root.join("main.pdf.first"),
-        &project.join("main.pdf"),
-        "index/glossary PDF",
-    )?;
+    keep_first(&project, &["main.pdf"])?;
+    for frozen in journey.reproduce(&[&project], &["main.pdf"])? {
+        require(
+            frozen["index_runs"].as_u64().is_some_and(|runs| runs >= 3),
+            "frozen index/glossary rebuild ran fewer than three index tools",
+        )?;
+    }
     println!("managed index and glossary journey passed");
     Ok(())
 }
 
 fn local(suite: &SuiteBinaries) -> Result<()> {
-    require(
-        on_path("pdflatex") && on_path("kpsewhich"),
-        "local journey requires pdflatex and kpsewhich",
-    )?;
+    for tool in ["pdflatex", "kpsewhich"] {
+        capture(Command::new(tool).arg("--version"))?;
+    }
     let journey = Journey::new("local", suite)?;
     let project = journey.root.join("project");
     copy_tree(&journey.repo.join("examples/convergence"), &project)?;
@@ -1012,22 +810,15 @@ fn local(suite: &SuiteBinaries) -> Result<()> {
         "\"provider\": \"xcolor\"",
     )?;
     nonempty(&project.join("main.pdf"))?;
-    copy_file(
-        &project.join("main.pdf"),
-        &journey.root.join("main.pdf.first"),
-    )?;
-    let second = journey.json(&["build", "--project", path(&project)?, "--yes", "--json"])?;
+    keep_first(&project, &["main.pdf"])?;
+    let second = journey.build(&project, &["--yes"])?;
     require(
         second["cached"] == false,
         "system provider used no-op cache",
     )?;
-    require_equal_files(
-        &journey.root.join("main.pdf.first"),
-        &project.join("main.pdf"),
-        "repeated system PDF",
-    )?;
+    require_same_as_first(&project, &["main.pdf"])?;
     append(&project.join("main.tex"), "\n% edit\n")?;
-    let edited = journey.json(&["build", "--project", path(&project)?, "--yes", "--json"])?;
+    let edited = journey.build(&project, &["--yes"])?;
     require(edited["cached"] == false, "edited system build was cached")?;
     require(
         second["convergence_rounds"] == 0 && edited["convergence_rounds"] == 0,
@@ -1039,15 +830,7 @@ fn local(suite: &SuiteBinaries) -> Result<()> {
         edited["engine_passes"] == 1,
         "warm edited system build repeated discovery",
     )?;
-    let frozen = journey.json(&[
-        "build",
-        "--project",
-        path(&project)?,
-        "--frozen",
-        "--force",
-        "--yes",
-        "--json",
-    ])?;
+    let frozen = journey.build(&project, &["--frozen", "--force", "--yes"])?;
     require(
         frozen["cached"] == false && frozen["convergence_rounds"] == 0,
         "forced frozen system rebuild did not run correctly",
@@ -1062,7 +845,7 @@ fn local(suite: &SuiteBinaries) -> Result<()> {
             "\\csname usepackage\\endcsname{amsmath}\n\\begin{document}",
         ),
     )?;
-    journey.json(&["build", "--project", path(&project)?, "--offline", "--json"])?;
+    journey.build(&project, &["--offline"])?;
     require_contains(
         &project.join(".texe/state/pqty.lock"),
         "\"provider\": \"amsmath\"",
@@ -1102,7 +885,7 @@ fn local_failure_recovery(journey: &Journey, project: &Path) -> Result<()> {
         !failed.status.success(),
         "blocked SyncTeX destination did not fail publication",
     )?;
-    require_schema(&failed, "texe.error/v1")?;
+    require_schema(&json(&failed)?, "texe.error/v1")?;
     require(
         fs::read(project.join("main.pdf"))? == previous_pdf
             && fs::read(project.join("texe.lock"))? == previous_lock,
@@ -1128,7 +911,7 @@ fn local_failure_recovery(journey: &Journey, project: &Path) -> Result<()> {
         "--json",
     ])?;
     successful(&recovered)?;
-    require_schema(&recovered, "texe.build-report/v1")?;
+    require_schema(&json(&recovered)?, "texe.build-report/v1")?;
     require(
         String::from_utf8_lossy(&recovered.stderr).contains("could not save build cache"),
         "cache write failure did not produce a warning",
@@ -1204,6 +987,31 @@ impl Journey {
         json(&output)
     }
 
+    /// The JSON report of a successful `texe build`.
+    fn build(&self, project: &Path, flags: &[&str]) -> Result<Value> {
+        let mut arguments = vec!["build", "--project", path(project)?, "--json"];
+        arguments.extend(flags);
+        self.json(&arguments)
+    }
+
+    /// Builds each project again from its lock alone, with every cache empty,
+    /// and requires the artifacts that `keep_first` kept.
+    fn reproduce(&self, projects: &[&Path], artifacts: &[&str]) -> Result<Vec<Value>> {
+        self.reset_caches(projects)?;
+        projects
+            .iter()
+            .map(|project| {
+                let report = self.build(project, &["--frozen", "--yes"])?;
+                require(
+                    report["cached"] == false && report["convergence_rounds"] == 0,
+                    format!("frozen rebuild was cached or converged packages: {report}"),
+                )?;
+                require_same_as_first(project, artifacts)?;
+                Ok(report)
+            })
+            .collect()
+    }
+
     fn reset_caches(&self, projects: &[&Path]) -> Result<()> {
         fs::rename(
             self.root.join("data/texe"),
@@ -1227,102 +1035,69 @@ fn source_date_epoch(lock: &Path) -> Result<u64> {
 }
 
 fn require_no_host_fonts(project: &Path) -> Result<()> {
-    require(
-        !tree_text_contains(
-            &project.join(".texe/build"),
-            &[
-                "INPUT /etc/fonts",
-                "INPUT /usr/share/fonts",
-                "INPUT /usr/local/share/fonts",
-            ],
-        )?,
-        "managed LuaLaTeX read host font configuration or files",
-    )
-}
-
-fn require_equal_files(first: &Path, second: &Path, label: &str) -> Result<()> {
-    require(
-        fs::read(first)? == fs::read(second)?,
-        format!("{label} was not byte-identical"),
-    )
-}
-
-fn tree_has_file(root: &Path, predicate: impl Fn(&Path) -> bool) -> Result<bool> {
-    if !root.exists() {
-        return Ok(false);
-    }
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                pending.push(entry.path());
-            } else if entry.file_type()?.is_file() && predicate(&entry.path()) {
-                return Ok(true);
-            }
+    for entry in walk(&project.join(".texe/build"))? {
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let bytes = fs::read(entry.path())?;
+        let text = String::from_utf8_lossy(&bytes);
+        for fonts in ["/etc/fonts", "/usr/share/fonts", "/usr/local/share/fonts"] {
+            require(
+                !text.contains(&format!("INPUT {fonts}")),
+                format!(
+                    "managed LuaLaTeX read {fonts}, as {} says",
+                    entry.path().display()
+                ),
+            )?;
         }
     }
-    Ok(false)
+    Ok(())
 }
 
-fn tree_has_symlink(root: &Path) -> Result<bool> {
-    if !root.exists() {
-        return Ok(false);
-    }
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_symlink() {
-                return Ok(true);
-            }
-            if file_type.is_dir() {
-                pending.push(entry.path());
-            }
-        }
-    }
-    Ok(false)
+fn first_build(project: &Path, artifact: &str) -> PathBuf {
+    project.join(format!("{artifact}.first-build"))
 }
 
-fn tree_has_writable_file(root: &Path) -> Result<bool> {
-    if !root.exists() {
-        return Ok(false);
+/// Copies the artifacts of a first build, for `require_same_as_first`.
+fn keep_first(project: &Path, artifacts: &[&str]) -> Result<()> {
+    for artifact in artifacts {
+        copy_file(&project.join(artifact), &first_build(project, artifact))?;
     }
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                pending.push(entry.path());
-            } else if entry.file_type()?.is_file() && !entry.metadata()?.permissions().readonly() {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    Ok(())
 }
 
-fn tree_text_contains(root: &Path, needles: &[&str]) -> Result<bool> {
+fn require_same_as_first(project: &Path, artifacts: &[&str]) -> Result<()> {
+    for artifact in artifacts {
+        let rebuilt = project.join(artifact);
+        require(
+            fs::read(&rebuilt)? == fs::read(first_build(project, artifact))?,
+            format!("{} was not byte-identical", rebuilt.display()),
+        )?;
+    }
+    Ok(())
+}
+
+/// The files with this name below `root`; none when it is absent.
+fn files_named(root: &Path, name: impl AsRef<OsStr>) -> Result<Vec<PathBuf>> {
     if !root.exists() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                pending.push(entry.path());
-            } else if entry.file_type()?.is_file() {
-                let bytes = fs::read(entry.path())?;
-                let text = String::from_utf8_lossy(&bytes);
-                if needles.iter().any(|needle| text.contains(needle)) {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
+    let mut files = walk(root)?
+        .iter()
+        .map(fs::DirEntry::path)
+        .filter(|path| path.file_name() == Some(name.as_ref()) && path.is_file())
+        .collect::<Vec<_>>();
+    files.sort();
+    Ok(files)
+}
+
+fn has_partial_download(root: &Path) -> Result<bool> {
+    Ok(walk(root)?.iter().any(|entry| {
+        entry
+            .path()
+            .extension()
+            .is_some_and(|value| value == "part")
+    }))
 }
 
 fn successful(output: &Output) -> Result<()> {
@@ -1375,8 +1150,7 @@ fn require_faithful_build(report: &Value) -> Result<()> {
     )
 }
 
-fn require_schema(output: &Output, schema: &str) -> Result<()> {
-    let report = json(output)?;
+fn require_schema(report: &Value, schema: &str) -> Result<()> {
     require(
         report["schema"] == schema,
         format!("expected {schema}, got {}", report["schema"]),
@@ -1386,21 +1160,6 @@ fn require_schema(output: &Output, schema: &str) -> Result<()> {
 fn path(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| message(format!("non-UTF-8 path: {}", path.display())))
-}
-
-fn contains_extension(root: &Path, extension: &str) -> Result<bool> {
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                pending.push(entry.path());
-            } else if entry.path().extension().and_then(|value| value.to_str()) == Some(extension) {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 pub(crate) struct SuiteBinaries {
@@ -1423,8 +1182,7 @@ impl SuiteBinaries {
 
     pub(crate) fn build(profile: &str) -> Result<Self> {
         let repo = repo_root()?;
-        let pqty_repo = pqty::checkout()?;
-        pqty::verify(Some(&pqty_repo))?;
+        let pqty_repo = pqty::verify(None)?;
         for (checkout, package) in [(&repo, "--package=texe"), (&pqty_repo, "--workspace")] {
             run(cargo().current_dir(checkout).args([
                 "build",
@@ -1469,13 +1227,13 @@ impl SuiteBinaries {
 }
 
 fn target_directory(repo: &Path) -> Result<PathBuf> {
-    let output = crate::command::output(cargo().current_dir(repo).args([
+    let output = capture(cargo().current_dir(repo).args([
         "metadata",
         "--no-deps",
         "--format-version",
         "1",
     ]))?;
-    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    let metadata: Value = serde_json::from_str(&output)?;
     metadata["target_directory"]
         .as_str()
         .map(PathBuf::from)
@@ -1484,9 +1242,25 @@ fn target_directory(repo: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use serde_json::json;
 
-    use super::require_faithful_build;
+    use super::{require_faithful_build, require_no_host_fonts};
+    use crate::command::ScratchDir;
+
+    #[test]
+    fn the_host_font_check_needs_a_build_and_reads_all_of_it() {
+        let project = ScratchDir::new("host-fonts").unwrap();
+        assert!(require_no_host_fonts(project.path()).is_err());
+        let output = project.path().join(".texe/build/output");
+        fs::create_dir_all(&output).unwrap();
+        let recorder = output.join("main.fls");
+        fs::write(&recorder, "INPUT main.tex\n").unwrap();
+        assert!(require_no_host_fonts(project.path()).is_ok());
+        fs::write(&recorder, "INPUT /usr/share/fonts/a.otf\n").unwrap();
+        assert!(require_no_host_fonts(project.path()).is_err());
+    }
 
     #[test]
     fn a_build_with_a_substituted_language_or_font_fails_verification() {

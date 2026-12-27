@@ -24,69 +24,71 @@ impl DownloadCategory {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "event", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(tag = "event")]
 pub(super) enum PqtyProgressEvent {
     #[serde(rename = "download-plan")]
-    Plan {
-        schema: String,
-        category: DownloadCategory,
-        items_total: usize,
-        items_cached: usize,
-        #[serde(default)]
-        bytes_total: Option<u64>,
-        #[serde(default)]
-        bytes_cached: Option<u64>,
-        #[serde(default)]
-        bytes_to_download: Option<u64>,
-    },
+    Plan(DownloadPlan),
     #[serde(rename = "download-start")]
-    Start {
-        schema: String,
-        category: DownloadCategory,
-        item: String,
-        url: String,
-        attempt: usize,
-        #[serde(default)]
-        bytes_total: Option<u64>,
-    },
+    Start(DownloadStart),
     #[serde(rename = "download-progress")]
-    Progress {
-        schema: String,
-        category: DownloadCategory,
-        item: String,
-        bytes_received: u64,
-        #[serde(default)]
-        bytes_total: Option<u64>,
-        elapsed_millis: u64,
-    },
+    Progress(DownloadedItem),
     #[serde(rename = "download-complete")]
-    Complete {
-        schema: String,
-        category: DownloadCategory,
-        item: String,
-        bytes_received: u64,
-        #[serde(default)]
-        bytes_total: Option<u64>,
-        elapsed_millis: u64,
-    },
+    Complete(DownloadedItem),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DownloadPlan {
+    schema: String,
+    pub(super) category: DownloadCategory,
+    items_total: usize,
+    items_cached: usize,
+    #[serde(default)]
+    bytes_total: Option<u64>,
+    #[serde(default)]
+    bytes_cached: Option<u64>,
+    #[serde(default)]
+    bytes_to_download: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DownloadStart {
+    schema: String,
+    category: DownloadCategory,
+    item: String,
+    pub(super) url: String,
+    attempt: usize,
+    #[serde(default)]
+    bytes_total: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DownloadedItem {
+    schema: String,
+    category: DownloadCategory,
+    item: String,
+    bytes_received: u64,
+    #[serde(default)]
+    bytes_total: Option<u64>,
+    elapsed_millis: u64,
 }
 
 impl PqtyProgressEvent {
     pub(super) fn schema(&self) -> &str {
         match self {
-            Self::Plan { schema, .. }
-            | Self::Start { schema, .. }
-            | Self::Progress { schema, .. }
-            | Self::Complete { schema, .. } => schema,
+            Self::Plan(event) => &event.schema,
+            Self::Start(event) => &event.schema,
+            Self::Progress(event) | Self::Complete(event) => &event.schema,
         }
     }
 
     pub(super) const fn category(&self) -> DownloadCategory {
         match self {
-            Self::Plan { category, .. }
-            | Self::Start { category, .. }
-            | Self::Progress { category, .. }
-            | Self::Complete { category, .. } => *category,
+            Self::Plan(event) => event.category,
+            Self::Start(event) => event.category,
+            Self::Progress(event) | Self::Complete(event) => event.category,
         }
     }
 }
@@ -102,21 +104,14 @@ struct DownloadPlanObservation {
 }
 
 impl DownloadPlanObservation {
-    fn observe(
-        &mut self,
-        items_total: usize,
-        items_cached: usize,
-        bytes_total: Option<u64>,
-        bytes_cached: Option<u64>,
-        bytes_to_download: Option<u64>,
-    ) {
+    fn observe(&mut self, plan: &DownloadPlan) {
         let first = self.plans == 0;
         self.plans = self.plans.saturating_add(1);
-        self.items_total = self.items_total.saturating_add(items_total);
-        self.items_cached = self.items_cached.saturating_add(items_cached);
-        self.bytes_total = add_known(self.bytes_total, bytes_total, first);
-        self.bytes_cached = add_known(self.bytes_cached, bytes_cached, first);
-        self.bytes_to_download = add_known(self.bytes_to_download, bytes_to_download, first);
+        self.items_total = self.items_total.saturating_add(plan.items_total);
+        self.items_cached = self.items_cached.saturating_add(plan.items_cached);
+        self.bytes_total = add_known(self.bytes_total, plan.bytes_total, first);
+        self.bytes_cached = add_known(self.bytes_cached, plan.bytes_cached, first);
+        self.bytes_to_download = add_known(self.bytes_to_download, plan.bytes_to_download, first);
     }
 
     fn sample(&self) -> Option<PackagePlanSample> {
@@ -154,6 +149,14 @@ impl DownloadMetrics {
         self.observation.sample()
     }
 
+    /// Whether bytes of the current batch are still to come.
+    pub(super) fn is_downloading(&self) -> bool {
+        self.active_bytes > 0
+            || self
+                .planned_bytes
+                .is_some_and(|planned| self.completed_bytes < planned)
+    }
+
     fn reset_batch(&mut self) {
         self.planned_bytes = None;
         self.completed_bytes = 0;
@@ -170,26 +173,14 @@ pub(super) fn handle_download_event(
     interactive: bool,
 ) -> Option<String> {
     match event {
-        PqtyProgressEvent::Plan { .. } => Some(handle_plan(metrics, event)),
-        PqtyProgressEvent::Start { .. } => handle_start(metrics, event),
-        PqtyProgressEvent::Progress { .. } => handle_progress(metrics, event, interactive),
-        PqtyProgressEvent::Complete { .. } => handle_complete(metrics, event, interactive),
+        PqtyProgressEvent::Plan(event) => Some(handle_plan(metrics, event)),
+        PqtyProgressEvent::Start(event) => handle_start(metrics, event),
+        PqtyProgressEvent::Progress(event) => handle_progress(metrics, event, interactive),
+        PqtyProgressEvent::Complete(event) => handle_complete(metrics, event, interactive),
     }
 }
 
-fn handle_plan(metrics: &mut DownloadMetrics, event: &PqtyProgressEvent) -> String {
-    let PqtyProgressEvent::Plan {
-        category,
-        items_total,
-        items_cached,
-        bytes_total,
-        bytes_cached,
-        bytes_to_download,
-        ..
-    } = event
-    else {
-        unreachable!("plan handler received another progress event");
-    };
+fn handle_plan(metrics: &mut DownloadMetrics, event: &DownloadPlan) -> String {
     if metrics
         .planned_bytes
         .is_some_and(|planned| metrics.completed_bytes >= planned)
@@ -197,54 +188,40 @@ fn handle_plan(metrics: &mut DownloadMetrics, event: &PqtyProgressEvent) -> Stri
     {
         metrics.reset_batch();
     }
-    metrics.observation.observe(
-        *items_total,
-        *items_cached,
-        *bytes_total,
-        *bytes_cached,
-        *bytes_to_download,
-    );
-    metrics.planned_bytes = match (metrics.planned_bytes, bytes_to_download) {
-        (Some(previous), Some(additional)) => Some(previous.saturating_add(*additional)),
-        (None, Some(download)) if metrics.completed_bytes == 0 => Some(*download),
+    metrics.observation.observe(event);
+    metrics.planned_bytes = match (metrics.planned_bytes, event.bytes_to_download) {
+        (Some(previous), Some(additional)) => Some(previous.saturating_add(additional)),
+        (None, Some(download)) if metrics.completed_bytes == 0 => Some(download),
         _ => None,
     };
     download_plan_message(
-        *category,
-        *items_total,
-        *items_cached,
-        *bytes_total,
-        *bytes_cached,
-        *bytes_to_download,
+        event.category,
+        event.items_total,
+        event.items_cached,
+        event.bytes_total,
+        event.bytes_cached,
+        event.bytes_to_download,
     )
 }
 
-fn handle_start(metrics: &mut DownloadMetrics, event: &PqtyProgressEvent) -> Option<String> {
-    let PqtyProgressEvent::Start {
-        category,
-        item,
-        url,
-        attempt,
-        bytes_total,
-        ..
-    } = event
-    else {
-        unreachable!("start handler received another progress event");
-    };
+fn handle_start(metrics: &mut DownloadMetrics, event: &DownloadStart) -> Option<String> {
     metrics.started.get_or_insert_with(Instant::now);
     metrics.active_bytes = 0;
-    metrics.active_item = Some(item.clone());
-    let host = super::host_of(url);
-    if *attempt > 1 {
+    metrics.active_item = Some(event.item.clone());
+    let host = super::host_of(&event.url);
+    if event.attempt > 1 {
         Some(format!(
-            "retrying {} download for {item}: waiting for package host {host} (attempt {attempt})",
-            category.label()
+            "retrying {} download for {}: waiting for package host {host} (attempt {})",
+            event.category.label(),
+            event.item,
+            event.attempt
         ))
     } else if metrics.planned_bytes.is_none() {
         Some(format!(
-            "waiting for package host {host} to send {} {item}{}",
-            category.label(),
-            bytes_total.map_or_else(String::new, |bytes| {
+            "waiting for package host {host} to send {} {}{}",
+            event.category.label(),
+            event.item,
+            event.bytes_total.map_or_else(String::new, |bytes| {
                 format!(" ({})", human_bytes(bytes))
             })
         ))
@@ -255,22 +232,11 @@ fn handle_start(metrics: &mut DownloadMetrics, event: &PqtyProgressEvent) -> Opt
 
 fn handle_progress(
     metrics: &mut DownloadMetrics,
-    event: &PqtyProgressEvent,
+    event: &DownloadedItem,
     interactive: bool,
 ) -> Option<String> {
-    let PqtyProgressEvent::Progress {
-        category,
-        item,
-        bytes_received,
-        bytes_total,
-        elapsed_millis,
-        ..
-    } = event
-    else {
-        unreachable!("progress handler received another progress event");
-    };
-    metrics.active_bytes = *bytes_received;
-    metrics.active_item = Some(item.clone());
+    metrics.active_bytes = event.bytes_received;
+    metrics.active_item = Some(event.item.clone());
     let interval = download_render_interval(interactive);
     if metrics
         .last_rendered
@@ -281,33 +247,22 @@ fn handle_progress(
     metrics.last_rendered = Some(Instant::now());
     Some(download_progress_message(
         "downloading",
-        *category,
-        item,
+        event.category,
+        &event.item,
         metrics,
-        *bytes_total,
-        *elapsed_millis,
+        event.bytes_total,
+        event.elapsed_millis,
     ))
 }
 
 fn handle_complete(
     metrics: &mut DownloadMetrics,
-    event: &PqtyProgressEvent,
+    event: &DownloadedItem,
     interactive: bool,
 ) -> Option<String> {
-    let PqtyProgressEvent::Complete {
-        category,
-        item,
-        bytes_received,
-        bytes_total,
-        elapsed_millis,
-        ..
-    } = event
-    else {
-        unreachable!("complete handler received another progress event");
-    };
     metrics.completed_bytes = metrics
         .completed_bytes
-        .saturating_add(bytes_total.unwrap_or(*bytes_received));
+        .saturating_add(event.bytes_total.unwrap_or(event.bytes_received));
     metrics.active_bytes = 0;
     metrics.active_item = None;
     let all_complete = metrics
@@ -320,7 +275,7 @@ fn handle_complete(
         let rate = metrics.completed_bytes.saturating_mul(1_000) / millis(elapsed).max(1);
         Some(format!(
             "{} downloaded: {} in {} · {}/s · installing",
-            category.label(),
+            event.category.label(),
             human_bytes(metrics.completed_bytes),
             format_duration(elapsed),
             human_bytes(rate)
@@ -332,18 +287,19 @@ fn handle_complete(
     {
         metrics.last_rendered = Some(Instant::now());
         Some(download_progress_message(
-            &format!("downloaded {item};"),
-            *category,
-            item,
+            &format!("downloaded {};", event.item),
+            event.category,
+            &event.item,
             metrics,
             None,
-            *elapsed_millis,
+            event.elapsed_millis,
         ))
-    } else if *elapsed_millis >= 2_000 {
+    } else if event.elapsed_millis >= 2_000 {
         Some(format!(
-            "downloaded {item}: {} in {}",
-            human_bytes(*bytes_received),
-            format_duration(Duration::from_millis(*elapsed_millis))
+            "downloaded {}: {} in {}",
+            event.item,
+            human_bytes(event.bytes_received),
+            format_duration(Duration::from_millis(event.elapsed_millis))
         ))
     } else {
         None

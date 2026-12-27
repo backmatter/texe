@@ -7,9 +7,7 @@ use flate2::Compression;
 use flate2::GzBuilder;
 use zip::write::SimpleFileOptions;
 
-use crate::command::{
-    copy_file, directory_bytes, executable_name, hash_file, repo_root, require, require_tools, run,
-};
+use crate::command::{copy_file, executable_name, hash_file, repo_root, require, run, walk};
 use crate::verify::SuiteBinaries;
 use crate::{Result, message};
 
@@ -32,12 +30,7 @@ pub(crate) fn suite(suite_bin: Option<&Path>, selected_output: Option<&Path>) ->
     let bin = bundle.join("bin");
     fs::create_dir_all(&bin)?;
     suite.install(&bin)?;
-    copy_file(&repo.join("README.md"), &bundle.join("README.md"))?;
-    copy_file(&repo.join("LICENSE"), &bundle.join("LICENSE"))?;
-    copy_file(
-        &repo.join("assets/pdfjs/LICENSE"),
-        &bundle.join("PDFJS-LICENSE"),
-    )?;
+    copy_documents(&repo, &bundle)?;
     let sums = BINARIES
         .iter()
         .map(|binary| {
@@ -82,7 +75,6 @@ pub(crate) fn deb(suite_bin: &Path, output: &Path, version: &str) -> Result<()> 
             std::env::consts::ARCH
         ),
     )?;
-    require_tools(&["dpkg-deb"])?;
 
     let repo = repo_root()?;
     let scratch = crate::command::ScratchDir::new("deb")?;
@@ -99,14 +91,20 @@ pub(crate) fn deb(suite_bin: &Path, output: &Path, version: &str) -> Result<()> 
         copy_executable(&suite_bin.join(binary), &bin.join(binary))?;
     }
     copy_documents(&repo, &doc)?;
-    let size = directory_bytes(&root.join("usr"))?.div_ceil(1024);
+    let mut size = 0;
+    for entry in walk(&root.join("usr"))? {
+        let metadata = entry.metadata()?;
+        if metadata.is_file() {
+            size += metadata.len();
+        }
+    }
     let template = fs::read_to_string(repo.join("packaging/linux/control.in"))?;
     fs::create_dir_all(control.parent().expect("control parent"))?;
     fs::write(
         &control,
         template
             .replace("@VERSION@", version)
-            .replace("@INSTALLED_SIZE@", &size.to_string()),
+            .replace("@INSTALLED_SIZE@", &size.div_ceil(1024).to_string()),
     )?;
     run(Command::new("dpkg-deb").args([
         "--root-owner-group",

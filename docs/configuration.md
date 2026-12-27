@@ -89,6 +89,8 @@ isolation for links into the shared store.
 
 Registry data, downloads, and the shared store live below `TEXE_HOME/pqty`, so
 `texe storage` and `texe clean --all` cover the same storage on every platform.
+The one exception is `TEXE_HOME/native`, the runtimes of the native engine:
+`texe storage` counts it, and `texe clean --all` keeps it.
 Set a project-local store when the package bytes must live with the project:
 
 ```toml
@@ -183,6 +185,8 @@ opt-in native runtime), reject shell escape and external source roots, and
 set `TEXE_HOST_SECCOMP_PATH` to an operator-owned Linux BPF filter. The filter
 is intersected with texe's compiler policy for every source interpreter.
 Fetch can use an explicit proxy; protected offline builds never need it.
+`TEXE_COMPILER_TIMEOUT_SECONDS` sets how long one protected compiler run may
+take: 120 seconds without it, and 1800 at most.
 
 Hosted protected builds do not copy their packages into each Paper. Each
 locked environment is materialized once into

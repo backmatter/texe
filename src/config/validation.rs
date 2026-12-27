@@ -51,7 +51,7 @@ impl ProjectManifest {
         validate_derived_paths_do_not_overlap(self)?;
         validate_generated_inputs(&self.project.generated)?;
         validate_input_roots("inputs.roots", &self.inputs.roots)?;
-        validate_bibliography_roots(&self.bibliography.roots)?;
+        validate_input_roots("bibliography.roots", &self.bibliography.roots)?;
         validate_hyphenation_languages(&self.languages.hyphenation)?;
         for (name, value) in [
             ("toolchain.provider", self.toolchain.provider.as_str()),
@@ -210,10 +210,6 @@ fn validate_hyphenation_languages(languages: &[String]) -> Result<(), TexeError>
     Ok(())
 }
 
-fn validate_bibliography_roots(roots: &[PathBuf]) -> Result<(), TexeError> {
-    validate_input_roots("bibliography.roots", roots)
-}
-
 fn validate_input_roots(name: &str, roots: &[PathBuf]) -> Result<(), TexeError> {
     let mut paths = BTreeSet::new();
     for (index, root) in roots.iter().enumerate() {
@@ -242,6 +238,14 @@ fn validate_portable_project_path(name: &str, path: &Path) -> Result<(), TexeErr
         )));
     }
     Ok(())
+}
+
+/// A relative path as a manifest writes it on every platform.
+pub(crate) fn slash_path(path: &Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 pub(super) fn validate_relative_path(name: &str, path: &Path) -> Result<(), TexeError> {

@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::build::filesystem::package_search_path_value;
@@ -7,7 +7,7 @@ use crate::build::process::{
     engine_input_environment, engine_path_from, managed_path, search_path_from, shell_escape_path,
     source_date_environment, unwrapped_log_environment,
 };
-use crate::toolchain::ResolvedToolchain;
+use crate::toolchain::{ManagedRuntime, ResolvedToolchain};
 
 pub(super) struct EngineEnvironmentContext<'a> {
     pub(super) working_directory: &'a Path,
@@ -63,59 +63,13 @@ fn managed_engine_environment(
         search_roots.push(texmf_dist);
     }
     let search = search_path_from(&search_roots, context.working_directory);
-    let system_var = managed.map_or_else(
-        || format.root.join("var"),
-        |runtime| runtime.root.join("texmf-var"),
-    );
-    let system_config = managed.map_or_else(
-        || format.root.join("user-config"),
-        |runtime| runtime.root.join("texmf-config"),
-    );
-    let mut font_map_roots = vec![
-        format.root.join("user-config/fonts/map"),
-        texmf.join("fonts/map"),
-    ];
-    if let Some(texmf_dist) = &managed_texmf_dist {
-        font_map_roots.push(texmf_dist.join("fonts/map"));
-    }
-    let font_map_root_refs = font_map_roots
-        .iter()
-        .map(PathBuf::as_path)
-        .collect::<Vec<_>>();
-    let mut environment = vec![
-        (
-            OsString::from("TEXMFHOME"),
-            engine_path_from(texmf, context.working_directory),
-        ),
-        (
-            OsString::from("TEXMFVAR"),
-            engine_path_from(&build_root.join("texmf-var"), context.working_directory),
-        ),
-        (
-            OsString::from("TEXMFCACHE"),
-            engine_path_from(&build_root.join("texmf-var"), context.working_directory),
-        ),
-        (
-            OsString::from("TEXMFCONFIG"),
-            engine_path_from(&format.root.join("user-config"), context.working_directory),
-        ),
-        (
-            OsString::from("TEXMFSYSVAR"),
-            engine_path_from(&system_var, context.working_directory),
-        ),
-        (
-            OsString::from("TEXMFSYSCONFIG"),
-            engine_path_from(&system_config, context.working_directory),
-        ),
-        (
-            OsString::from("TEXFORMATS"),
-            engine_path_from(&format.formats, context.working_directory),
-        ),
-        (
-            OsString::from("TEXFONTMAPS"),
-            search_path_from(&font_map_root_refs, context.working_directory),
-        ),
-    ];
+    let mut environment = Vec::from(texmf_environment(
+        managed,
+        texmf,
+        &format.root,
+        &build_root.join("texmf-var"),
+        context.working_directory,
+    ));
     environment.extend(engine_input_environment(&toolchain.engine, search));
     if let Some(managed) = managed {
         environment.extend([
@@ -145,6 +99,45 @@ fn managed_engine_environment(
     environment
 }
 
+/// Where an engine finds its trees, format and font maps. The run that makes a
+/// format and the runs that use it must agree on these.
+pub(super) fn texmf_environment(
+    managed: Option<&ManagedRuntime>,
+    texmf: &Path,
+    format_root: &Path,
+    var: &Path,
+    working_directory: &Path,
+) -> [(OsString, OsString); 8] {
+    let config = format_root.join("user-config");
+    let (system_var, system_config) = managed.map_or_else(
+        || (format_root.join("var"), config.clone()),
+        |runtime| {
+            (
+                runtime.root.join("texmf-var"),
+                runtime.root.join("texmf-config"),
+            )
+        },
+    );
+    let mut font_maps = vec![config.join("fonts/map"), texmf.join("fonts/map")];
+    font_maps.extend(managed.map(|runtime| runtime.root.join("texmf-dist/fonts/map")));
+    let font_maps = font_maps.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    let path = |path: &Path| engine_path_from(path, working_directory);
+    [
+        ("TEXMFHOME", path(texmf)),
+        ("TEXMFVAR", path(var)),
+        ("TEXMFCACHE", path(var)),
+        ("TEXMFCONFIG", path(&config)),
+        ("TEXMFSYSVAR", path(&system_var)),
+        ("TEXMFSYSCONFIG", path(&system_config)),
+        ("TEXFORMATS", path(&format_root.join("formats"))),
+        (
+            "TEXFONTMAPS",
+            search_path_from(&font_maps, working_directory),
+        ),
+    ]
+    .map(|(name, value)| (OsString::from(name), value))
+}
+
 fn system_font_environment(
     toolchain: &ResolvedToolchain,
     texmf: &Path,
@@ -153,17 +146,7 @@ fn system_font_environment(
 ) -> [(OsString, OsString); 2] {
     let locked_fonts = texmf.join("fonts");
     let mut font_roots = vec![locked_fonts.as_path()];
-    font_roots.extend(
-        toolchain
-            .engine_roots
-            .iter()
-            .filter(|root| {
-                root.file_name()
-                    .and_then(OsStr::to_str)
-                    .is_some_and(|name| name.eq_ignore_ascii_case("fonts"))
-            })
-            .map(PathBuf::as_path),
-    );
+    font_roots.extend(toolchain.font_roots().map(PathBuf::as_path));
     [
         (
             OsString::from("OSFONTDIR"),

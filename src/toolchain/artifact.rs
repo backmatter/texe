@@ -9,6 +9,7 @@ use xz2::read::XzDecoder;
 use xz2::stream::Stream;
 
 use crate::TexeError;
+use crate::atomic;
 use crate::toolchain::catalog::ManagedArtifact;
 use crate::toolchain::{CONNECT_TIMEOUT, DOWNLOAD_ATTEMPTS, READ_TIMEOUT, RETRY_BACKOFF};
 
@@ -101,8 +102,17 @@ pub(super) fn download_artifact(
 ) -> Result<PathBuf, TexeError> {
     let path = downloads.join(format!("{}.tar.xz", artifact.sha512));
     if path.is_file() {
-        verify_archive(&path, artifact)?;
-        return Ok(path);
+        match verify_archive(&path, artifact) {
+            Err(TexeError::Toolchain(reason)) if offline => {
+                return Err(TexeError::Toolchain(format!(
+                    "{reason}: {}; run once without `--offline` to download it again",
+                    path.display()
+                )));
+            }
+            // The download replaces the damaged file.
+            Err(TexeError::Toolchain(_)) => {}
+            result => return result.map(|()| path),
+        }
     }
     if offline {
         return Err(TexeError::Toolchain(format!(
@@ -113,29 +123,12 @@ pub(super) fn download_artifact(
     }
 
     let bytes = fetch_artifact(artifact, sources)?;
-
-    let temporary = downloads.join(format!(".{}.{}.tmp", artifact.sha512, std::process::id()));
-    let result = (|| {
-        write_new_file(&temporary, &bytes, None)?;
-        match fs::rename(&temporary, &path) {
-            Ok(()) => Ok(()),
-            Err(_) if path.is_file() => {
-                fs::remove_file(&temporary).map_err(|source| TexeError::Io {
-                    path: temporary.clone(),
-                    source,
-                })?;
-                verify_archive(&path, artifact)
-            }
-            Err(source) => Err(TexeError::Io {
-                path: path.clone(),
-                source,
-            }),
-        }
-    })();
-    if result.is_err() && temporary.is_file() {
-        let _ = fs::remove_file(&temporary);
+    match atomic::write(&path, &bytes) {
+        // Another process may have published the same file.
+        Err(error) if path.is_file() => verify_archive(&path, artifact).map_err(|_| error)?,
+        result => result?,
     }
-    result.map(|()| path)
+    Ok(path)
 }
 
 /// Fetch one container, trying every equivalent snapshot source in turn and,
@@ -146,7 +139,7 @@ fn fetch_artifact(artifact: &ManagedArtifact, sources: &[String]) -> Result<Vec<
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(SNAPSHOT_USER_AGENT)
         .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_recv_body(Some(READ_TIMEOUT))
+        .timeout_per_read(Some(READ_TIMEOUT))
         .build()
         .into();
     let mut failures: Vec<FetchFailure> = Vec::new();
@@ -201,9 +194,6 @@ fn exhausted_download_error(artifact: &ManagedArtifact, failures: Vec<FetchFailu
 /// Read at most one byte more than the recipe says the container holds. Read
 /// to end instead and a stalled or hostile mirror can exhaust memory long
 /// before the size check gets a chance to reject what it sent.
-///
-/// Failures come back as finished lines naming the source they describe, since
-/// the caller reports them together.
 fn fetch_verified(
     agent: &ureq::Agent,
     url: &str,
@@ -239,34 +229,17 @@ fn verify_archive(path: &Path, artifact: &ManagedArtifact) -> Result<(), TexeErr
         path: path.to_path_buf(),
         source,
     })?;
-    if metadata.len() != artifact.size {
-        return Err(TexeError::Toolchain(format!(
-            "runtime component {} has size {}, expected {}",
-            artifact.provider,
-            metadata.len(),
-            artifact.size
-        )));
-    }
-    let file = fs::File::open(path).map_err(|source| TexeError::Io {
+    verify_size(metadata.len(), artifact)?;
+    let bytes = fs::read(path).map_err(|source| TexeError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    let mut reader = BufReader::new(file).take(artifact.size.saturating_add(1));
-    let mut hasher = Sha512::new();
-    let mut observed = 0_u64;
-    let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        let read = reader.read(&mut buffer).map_err(|source| TexeError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if read == 0 {
-            break;
-        }
-        observed = observed.saturating_add(read as u64);
-        hasher.update(&buffer[..read]);
-    }
-    if observed != artifact.size || hex::encode(hasher.finalize()) != artifact.sha512 {
+    verify_archive_bytes(&bytes, artifact)
+}
+
+fn verify_archive_bytes(bytes: &[u8], artifact: &ManagedArtifact) -> Result<(), TexeError> {
+    verify_size(bytes.len() as u64, artifact)?;
+    if hex::encode(Sha512::digest(bytes)) != artifact.sha512 {
         return Err(TexeError::Toolchain(format!(
             "runtime component {} failed SHA-512 verification",
             artifact.provider
@@ -275,20 +248,11 @@ fn verify_archive(path: &Path, artifact: &ManagedArtifact) -> Result<(), TexeErr
     Ok(())
 }
 
-fn verify_archive_bytes(bytes: &[u8], artifact: &ManagedArtifact) -> Result<(), TexeError> {
-    if u64::try_from(bytes.len()).ok() != Some(artifact.size) {
+fn verify_size(size: u64, artifact: &ManagedArtifact) -> Result<(), TexeError> {
+    if size != artifact.size {
         return Err(TexeError::Toolchain(format!(
-            "runtime component {} has size {}, expected {}",
-            artifact.provider,
-            bytes.len(),
-            artifact.size
-        )));
-    }
-    let actual = hex::encode(Sha512::digest(bytes));
-    if actual != artifact.sha512 {
-        return Err(TexeError::Toolchain(format!(
-            "runtime component {} failed SHA-512 verification",
-            artifact.provider
+            "runtime component {} has size {size}, expected {}",
+            artifact.provider, artifact.size
         )));
     }
     Ok(())
@@ -475,33 +439,15 @@ fn apply_archive_mode(path: &Path, mode: Option<u32>) -> Result<(), TexeError> {
 #[cfg(not(unix))]
 fn apply_archive_mode(_path: &Path, _mode: Option<u32>) {}
 
-pub(super) fn remove_staging(path: &Path) -> Result<(), TexeError> {
+pub(super) fn remove_staging(path: &Path, prefix: &str) -> Result<(), TexeError> {
     let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
-    if !name.starts_with(".runtime-")
+    if !name.starts_with(prefix)
         || !Path::new(name)
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
     {
         return Err(TexeError::Toolchain(format!(
             "refusing to remove unexpected staging path: {}",
-            path.display()
-        )));
-    }
-    fs::remove_dir_all(path).map_err(|source| TexeError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-pub(super) fn remove_component_staging(path: &Path) -> Result<(), TexeError> {
-    let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
-    if !name.starts_with(".biber-")
-        || !Path::new(name)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
-    {
-        return Err(TexeError::Toolchain(format!(
-            "refusing to remove unexpected component staging path: {}",
             path.display()
         )));
     }
@@ -546,6 +492,14 @@ mod tests {
         (format!("http://{address}"), task)
     }
 
+    fn ok_response(bytes: &[u8]) -> Vec<u8> {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        [head.as_bytes(), bytes].concat()
+    }
+
     fn artifact_for(bytes: &[u8]) -> ManagedArtifact {
         use sha2::Digest as _;
         ManagedArtifact {
@@ -565,20 +519,57 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_download_may_take_longer_than_one_read() {
+        use std::io::{Read as _, Write as _};
+        let bytes = b"a slow link";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let source = format!("http://{}", listener.local_addr().expect("address"));
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("connection");
+            let _ = socket.read(&mut [0_u8; 4096]).expect("request");
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                bytes.len()
+            )
+            .expect("headers");
+            for byte in bytes {
+                std::thread::sleep(crate::toolchain::READ_TIMEOUT / 8);
+                socket.write_all(&[*byte]).expect("body");
+            }
+        });
+        let fetched = super::fetch_artifact(&artifact_for(bytes), &[source]).expect("fetched");
+        assert_eq!(fetched, bytes);
+    }
+
+    #[test]
+    fn a_damaged_cached_archive_is_downloaded_again() {
+        let bytes = b"runtime component";
+        let artifact = artifact_for(bytes);
+        let downloads = tempfile::tempdir().expect("temporary directory");
+        let cached = downloads.path().join(format!("{}.tar.xz", artifact.sha512));
+        fs::write(&cached, b"runtime cOmponent").expect("damaged archive");
+
+        let error = super::download_artifact(downloads.path(), &artifact, &[], true).unwrap_err();
+        assert!(
+            error.to_string().contains(cached.to_str().expect("path")),
+            "{error}"
+        );
+
+        let (source, _) = serve(vec![ok_response(bytes)]);
+        let path = super::download_artifact(downloads.path(), &artifact, &[source], false)
+            .expect("downloaded again");
+        assert_eq!(path, cached);
+        assert_eq!(fs::read(path).expect("archive"), bytes);
+    }
+
+    #[test]
     fn a_transient_host_failure_is_retried() {
         let bytes = b"runtime component";
         let (source, task) = serve(vec![
             b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 .to_vec(),
-            [
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    bytes.len()
-                )
-                .as_bytes(),
-                bytes,
-            ]
-            .concat(),
+            ok_response(bytes),
         ]);
         let fetched = super::fetch_artifact(&artifact_for(bytes), &[source]).expect("retried");
         assert_eq!(fetched, bytes);

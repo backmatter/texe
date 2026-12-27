@@ -66,7 +66,7 @@ fn offline_build_failure(journey: &Journey, project: &Path) -> Result<()> {
         "offline failure changed project-owned files",
     )?;
     require(
-        !super::contains_extension(&journey.root, "part")?,
+        !super::has_partial_download(&journey.root)?,
         "offline failure left a partial download",
     )?;
     Ok(())

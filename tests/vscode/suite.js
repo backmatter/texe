@@ -58,7 +58,8 @@ exports.run = async () => {
   assert.ok(inverse.line >= 2 && inverse.line <= 4);
   const liveEditor = await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
   const before = fs.readFileSync(pdf);
-  await liveEditor.edit((edit) => edit.insert(new vscode.Position(2, 0), "\\anUndefinedCommandForCutover\n"));
+  // Citet leaves out mistakes that tex-ls shows already, so only the build can know this one.
+  await liveEditor.edit((edit) => edit.insert(new vscode.Position(2, 0), "\\errmessage{cutover}\n"));
   await document.save();
   await until(() => vscode.languages.getDiagnostics(source).some((item) => item.source === "texe" && item.severity === vscode.DiagnosticSeverity.Error), "failed build did not publish a source diagnostic");
   assert.deepEqual(fs.readFileSync(pdf), before, "failed builds preserve the successful PDF");

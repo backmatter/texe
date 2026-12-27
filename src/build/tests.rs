@@ -1,27 +1,25 @@
-#[test]
-fn mirrors_nested_source_directories_for_include_auxiliaries() {
-    let project = tempfile::tempdir().expect("temporary project");
-    let build_root = project.path().join(".texe/build");
-    let output = build_root.join("output");
-    let texmf = project.path().join(".texe/texmf");
-    fs::create_dir_all(project.path().join("Sources/chapters")).expect("source directories");
-    fs::create_dir_all(&output).expect("output directory");
-    fs::create_dir_all(texmf.join("tex/latex/example")).expect("package directory");
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-    mirror_project_directories(project.path(), &output, &[&build_root, &texmf])
-        .expect("directory mirror");
-
-    assert!(output.join("Sources/chapters").is_dir());
-    assert!(!output.join(".texe/texmf/tex/latex/example").exists());
-    assert!(!output.join(".texe/build/output").exists());
-}
+use crate::build::artifact::{BuildTimestamp, build_timestamp, publish_artifact};
+use crate::build::engine::{
+    engine_interaction_arguments, write_generated_inputs, write_system_fontconfig,
+};
+use crate::build::environment::{EngineEnvironmentContext, engine_environment};
+use crate::build::filesystem::{
+    auxiliary_settled, auxiliary_snapshot, mirror_project_directories, package_search_path_value,
+};
+use crate::build::format::ManagedFormat;
+use crate::config::{GeneratedInput, ProjectManifest};
+use crate::toolchain::ResolvedToolchain;
 
 #[test]
 fn directory_mirror_skips_old_builds_and_recovery_at_every_depth() {
     let project = tempfile::tempdir().expect("temporary project");
     let build_root = project.path().join(".texe/environments/current/build");
     let output = build_root.join("output");
-    let texmf = project.path().join(".texe/environments/current/texmf");
     fs::create_dir_all(&output).unwrap();
     fs::create_dir_all(project.path().join("Sources/chapters")).unwrap();
     fs::create_dir_all(project.path().join("nested/chapters")).unwrap();
@@ -44,7 +42,7 @@ fn directory_mirror_skips_old_builds_and_recovery_at_every_depth() {
     )
     .unwrap();
 
-    mirror_project_directories(project.path(), &output, &[&build_root, &texmf]).unwrap();
+    mirror_project_directories(project.path(), &output).unwrap();
 
     assert!(output.join("Sources/chapters").is_dir());
     assert!(output.join("nested/chapters").is_dir());
@@ -79,14 +77,13 @@ fn directory_mirror_rejects_a_symlink_without_touching_its_target() {
     let outside = tempfile::tempdir().unwrap();
     let build_root = project.path().join(".texe/build");
     let output = build_root.join("output");
-    let texmf = project.path().join(".texe/texmf");
     fs::create_dir_all(project.path().join("Sources/chapters")).unwrap();
     fs::create_dir_all(&output).unwrap();
     fs::write(outside.path().join("research.tex"), b"outside research").unwrap();
     fs::write(outside.path().join("research.pdf"), b"outside last PDF").unwrap();
     std::os::unix::fs::symlink(outside.path(), output.join("Sources")).unwrap();
 
-    assert!(mirror_project_directories(project.path(), &output, &[&build_root, &texmf]).is_err());
+    assert!(mirror_project_directories(project.path(), &output).is_err());
 
     assert_eq!(
         fs::read(outside.path().join("research.tex")).unwrap(),
@@ -198,20 +195,6 @@ fn discovery_collects_multiple_errors_while_final_passes_fail_fast() {
 }
 
 #[test]
-fn package_retries_do_not_consume_the_auxiliary_pass_budget() {
-    let mut budget = AuxiliaryPassBudget::new(2);
-
-    assert_eq!(budget.next(), Some(1));
-    // A package convergence retry does not record a stable-environment pass.
-    assert_eq!(budget.next(), Some(1));
-
-    budget.record_stable_environment_pass();
-    assert_eq!(budget.next(), Some(2));
-    budget.record_stable_environment_pass();
-    assert_eq!(budget.next(), None);
-}
-
-#[test]
 fn generated_inputs_are_private_and_stale_files_are_removed() {
     let directory = tempfile::tempdir().expect("temporary output");
     let output = directory.path().join("output");
@@ -253,10 +236,28 @@ fn system_toolchain() -> ResolvedToolchain {
     }
 }
 
+fn environment_map(
+    toolchain: &ResolvedToolchain,
+    context: &EngineEnvironmentContext<'_>,
+) -> BTreeMap<String, String> {
+    let text = |value: OsString| value.to_string_lossy().into_owned();
+    let environment = engine_environment(toolchain, context).into_iter();
+    environment
+        .map(|(name, value)| (text(name), text(value)))
+        .collect()
+}
+
+fn manifest(entry: &str) -> ProjectManifest {
+    toml::from_str(&format!(
+        "schema='texe.project/v1'\n[project]\nentry='{entry}'\n[toolchain]\nengine='pdflatex'\n"
+    ))
+    .unwrap()
+}
+
 #[test]
 fn engine_environment_pins_every_observable_clock() {
     let toolchain = system_toolchain();
-    let environment = engine_environment(
+    let environment = environment_map(
         &toolchain,
         &EngineEnvironmentContext {
             working_directory: Path::new("/tmp/project"),
@@ -268,15 +269,7 @@ fn engine_environment_pins_every_observable_clock() {
             source_date_epoch: 1_700_000_000,
             shell_escape: false,
         },
-    )
-    .into_iter()
-    .map(|(name, value)| {
-        (
-            name.to_string_lossy().to_string(),
-            value.to_string_lossy().to_string(),
-        )
-    })
-    .collect::<BTreeMap<_, _>>();
+    );
 
     assert_eq!(
         environment.get("SOURCE_DATE_EPOCH").map(String::as_str),
@@ -313,9 +306,8 @@ fn managed_lualatex_environment_confines_font_inputs_and_cache() {
     });
     let format = ManagedFormat {
         root: PathBuf::from("/data/texe/formats/lualatex"),
-        formats: PathBuf::from("/data/texe/formats/lualatex/formats"),
     };
-    let environment = engine_environment(
+    let environment = environment_map(
         &toolchain,
         &EngineEnvironmentContext {
             working_directory: Path::new("/work/project"),
@@ -327,15 +319,7 @@ fn managed_lualatex_environment_confines_font_inputs_and_cache() {
             source_date_epoch: 1_700_000_000,
             shell_escape: false,
         },
-    )
-    .into_iter()
-    .map(|(name, value)| {
-        (
-            name.to_string_lossy().to_string(),
-            value.to_string_lossy().to_string(),
-        )
-    })
-    .collect::<BTreeMap<_, _>>();
+    );
 
     let expected_osfontdir = Path::new("/work/project/.texe/texmf")
         .join("fonts")
@@ -364,11 +348,13 @@ fn managed_lualatex_environment_confines_font_inputs_and_cache() {
 fn locked_system_format_uses_generated_inputs_without_host_tex_fallback() {
     let mut toolchain = system_toolchain();
     toolchain.engine = "xelatex".to_string();
+    toolchain.engine_roots = ["/usr/share/fonts", "/home/ada/.fonts", "/etc/texmf"]
+        .map(PathBuf::from)
+        .to_vec();
     let format = ManagedFormat {
         root: PathBuf::from("/work/project/.texe/build/formats/xelatex"),
-        formats: PathBuf::from("/work/project/.texe/build/formats/xelatex/formats"),
     };
-    let environment = engine_environment(
+    let environment = environment_map(
         &toolchain,
         &EngineEnvironmentContext {
             working_directory: Path::new("/work/project"),
@@ -380,26 +366,18 @@ fn locked_system_format_uses_generated_inputs_without_host_tex_fallback() {
             source_date_epoch: 1_700_000_000,
             shell_escape: false,
         },
-    )
-    .into_iter()
-    .map(|(name, value)| {
-        (
-            name.to_string_lossy().to_string(),
-            value.to_string_lossy().to_string(),
-        )
-    })
-    .collect::<BTreeMap<_, _>>();
+    );
 
     let texinputs = environment.get("TEXINPUTS").expect("TEXINPUTS");
     assert!(texinputs.starts_with("/work/project/.texe/build/output/.texe-generated//"));
     assert!(texinputs.contains("colorthemes//"));
     assert!(texinputs.contains("/work/project/.texe/texmf//"));
     assert!(!texinputs.ends_with(if cfg!(windows) { ';' } else { ':' }));
-    assert!(
-        environment
-            .get("OSFONTDIR")
-            .is_some_and(|value| value.contains("/work/project/.texe/texmf/fonts//"))
-    );
+    let font_roots = environment.get("OSFONTDIR").expect("OSFONTDIR");
+    assert!(font_roots.contains("/work/project/.texe/texmf/fonts//"));
+    assert!(font_roots.contains("/usr/share/fonts//"));
+    assert!(font_roots.contains("/home/ada/.fonts//"));
+    assert!(!font_roots.contains("/etc/texmf"));
     let expected_fontconfig = Path::new("/work/project/.texe/build/output")
         .join("fontconfig.conf")
         .to_string_lossy()
@@ -478,8 +456,13 @@ fn publishes_only_the_final_artifact_at_the_project_root() {
     let sync = encoder.finish().unwrap();
     fs::write(internal.with_extension("synctex.gz"), &sync).expect("internal SyncTeX");
 
-    let published =
-        publish_artifact(directory.path(), &internal, b"new lock").expect("artifact is published");
+    let published = publish_artifact(
+        directory.path(),
+        Path::new("main.tex"),
+        &internal,
+        b"new lock",
+    )
+    .expect("artifact is published");
 
     assert_eq!(published.artifact, directory.path().join("main.pdf"));
     assert_eq!(
@@ -509,7 +492,7 @@ fn publication_failure_preserves_the_previous_pdf_and_lock() {
     fs::write(root.join("main.pdf"), b"old PDF").expect("previous PDF");
     fs::write(root.join("texe.lock"), b"old lock").expect("previous lock");
     fs::create_dir(root.join("main.synctex.gz")).expect("blocked SyncTeX destination");
-    assert!(publish_artifact(root, &internal, b"new lock").is_err());
+    assert!(publish_artifact(root, Path::new("main.tex"), &internal, b"new lock").is_err());
     assert_eq!(fs::read(root.join("main.pdf")).expect("PDF"), b"old PDF");
     assert_eq!(fs::read(root.join("texe.lock")).expect("lock"), b"old lock");
     assert!(internal.is_file());
@@ -527,29 +510,12 @@ fn publication_removes_stale_synctex_when_the_engine_did_not_produce_it() {
     )
     .expect("PDF");
     fs::write(root.join("main.synctex.gz"), b"stale sync").expect("old SyncTeX");
-    let published = publish_artifact(root, &internal, b"new lock").expect("publish");
+    let published =
+        publish_artifact(root, Path::new("main.tex"), &internal, b"new lock").expect("publish");
     assert!(published.synctex.is_none());
     assert!(!root.join("main.synctex.gz").exists());
     assert_eq!(fs::read(root.join("texe.lock")).expect("lock"), b"new lock");
 }
-
-use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use crate::build::AuxiliaryPassBudget;
-use crate::build::artifact::{BuildTimestamp, build_timestamp, publish_artifact};
-use crate::build::engine::{
-    engine_interaction_arguments, write_generated_inputs, write_system_fontconfig,
-};
-use crate::build::environment::{EngineEnvironmentContext, engine_environment};
-use crate::build::filesystem::{
-    auxiliary_settled, auxiliary_snapshot, mirror_project_directories, package_search_path_value,
-};
-use crate::build::format::ManagedFormat;
-use crate::config::GeneratedInput;
-use crate::toolchain::ResolvedToolchain;
 
 #[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 #[test]
@@ -564,8 +530,7 @@ fn protected_local_validation_rejects_source_aliases_before_any_parent_write() {
         fs::write(root.join("main.tex"), original).unwrap();
         fs::write(root.join("main.pdf"), b"last good PDF").unwrap();
         fs::write(outside.join("notes.tex"), original).unwrap();
-        let mut manifest: crate::config::ProjectManifest =
-            toml::from_str("schema='texe.project/v1'\n[project]\nentry='main.tex'\n[toolchain]\nengine='pdflatex'\n").unwrap();
+        let mut manifest = manifest("main.tex");
         if matches!(fault, "entry" | "inputs" | "bibliography") {
             let output = root.join(".texe/build/output");
             fs::create_dir_all(&output).unwrap();
@@ -688,9 +653,7 @@ fn changing_sources_between_render_and_cache_record_forces_the_next_render() {
         let root = directory.path();
         fs::write(root.join("paper.v2.tex"), b"\\input{chapter one.tex}").unwrap();
         fs::write(root.join("chapter one.tex"), b"original research").unwrap();
-        let manifest: crate::ProjectManifest = toml::from_str(
-            "schema='texe.project/v1'\n[project]\nentry='paper.v2.tex'\n[toolchain]\nengine='pdflatex'\n",
-        ).unwrap();
+        let manifest = manifest("paper.v2.tex");
         let state_path = root.join(".texe/build").join(crate::state::STATE_NAME);
         let pdf = root.join("paper.v2.pdf");
         fs::write(&pdf, b"derived from original research").unwrap();
@@ -779,10 +742,7 @@ fn edit_and_revert_during_cache_record_is_detected_even_with_the_original_mtime(
     let source = root.join("main.tex");
     fs::write(&source, b"original source").unwrap();
     let original_mtime = fs::metadata(&source).unwrap().modified().unwrap();
-    let manifest: crate::ProjectManifest = toml::from_str(
-        "schema='texe.project/v1'\n[project]\nentry='main.tex'\n[toolchain]\nengine='pdflatex'\n",
-    )
-    .unwrap();
+    let manifest = manifest("main.tex");
     let pdf = root.join("main.pdf");
     fs::write(&pdf, b"PDF from transient source").unwrap();
     let state_path = root.join(".texe/build").join(crate::state::STATE_NAME);
@@ -826,10 +786,7 @@ fn an_unavailable_render_source_snapshot_disables_and_removes_the_no_op_cache() 
     fs::write(root.join("main.tex"), b"research source").unwrap();
     let pdf = root.join("main.pdf");
     fs::write(&pdf, b"last PDF").unwrap();
-    let manifest: crate::ProjectManifest = toml::from_str(
-        "schema='texe.project/v1'\n[project]\nentry='main.tex'\n[toolchain]\nengine='pdflatex'\n",
-    )
-    .unwrap();
+    let manifest = manifest("main.tex");
     let state_path = root.join(".texe/build").join(crate::state::STATE_NAME);
     crate::state::write(
         &state_path,
@@ -855,10 +812,7 @@ fn changed_and_reverted_render_inputs_keep_the_previous_pdf_and_retry_publicatio
     let root = directory.path();
     let source = root.join("main.tex");
     fs::write(&source, b"original researcher source").unwrap();
-    let manifest: crate::ProjectManifest = toml::from_str(
-        "schema='texe.project/v1'\n[project]\nentry='main.tex'\n[toolchain]\nengine='pdflatex'\n",
-    )
-    .unwrap();
+    let manifest = manifest("main.tex");
     let last_pdf = crate::build::artifact::pdf_fixture("previous complete research");
     fs::write(root.join("main.pdf"), &last_pdf).unwrap();
     fs::write(root.join("texe.lock"), b"researcher-owned lock").unwrap();
@@ -885,7 +839,13 @@ fn changed_and_reverted_render_inputs_keep_the_previous_pdf_and_retry_publicatio
     let lock = root.join(".texe/build/texe.lock");
     let error = super::publish_if_sources_unchanged(root, &manifest, &rendered, || {
         called.set(true);
-        super::artifact::publish_artifact_at(root, &internal, b"execution lock", &lock)
+        super::artifact::publish_artifact_at(
+            root,
+            Path::new("main.tex"),
+            &internal,
+            b"execution lock",
+            &lock,
+        )
     })
     .unwrap_err();
     assert!(matches!(error, crate::TexeError::SourcesChanged));
@@ -911,7 +871,13 @@ fn changed_and_reverted_render_inputs_keep_the_previous_pdf_and_retry_publicatio
     let retry_pdf = super::artifact::pdf_fixture("fresh original source render");
     fs::write(&internal, &retry_pdf).unwrap();
     super::publish_if_sources_unchanged(root, &manifest, &stable, || {
-        super::artifact::publish_artifact_at(root, &internal, b"execution lock", &lock)
+        super::artifact::publish_artifact_at(
+            root,
+            Path::new("main.tex"),
+            &internal,
+            b"execution lock",
+            &lock,
+        )
     })
     .unwrap();
     assert_eq!(fs::read(root.join("main.pdf")).unwrap(), retry_pdf);

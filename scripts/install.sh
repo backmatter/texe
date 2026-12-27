@@ -39,22 +39,16 @@ done
 
 system="$(uname -s)"
 machine="$(uname -m)"
-translated=0
-if [[ "$system:$machine" == "Darwin:x86_64" ]] \
-    && [[ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" == "1" ]]; then
-  translated=1
-fi
 case "$system:$machine" in
   Linux:x86_64)
     bundle_name="texe-x86_64-linux"
     profile="${HOME:-}/.profile"
     ;;
-  Darwin:arm64)
-    bundle_name="texe-aarch64-macos"
-    profile="${HOME:-}/.zprofile"
-    ;;
-  Darwin:x86_64)
-    [[ "$translated" == "1" ]] || fail "texe supports Apple Silicon Macs, not Intel Macs" 2
+  Darwin:arm64|Darwin:x86_64)
+    # A shell that Rosetta translates says x86_64 on an Apple Silicon Mac.
+    [[ "$machine" == "arm64" \
+        || "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" == "1" ]] \
+      || fail "texe supports Apple Silicon Macs, not Intel Macs" 2
     bundle_name="texe-aarch64-macos"
     profile="${HOME:-}/.zprofile"
     ;;
@@ -75,13 +69,7 @@ else
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/texe-install.XXXXXX")"
-cleanup() {
-  case "$work" in
-    "${TMPDIR:-/tmp}"/texe-install.*) rm -rf -- "$work" ;;
-    *) echo "install.sh: refusing to clean unexpected path: $work" >&2 ;;
-  esac
-}
-trap cleanup EXIT
+trap 'rm -rf -- "$work"' EXIT
 
 if [[ -z "$archive" ]]; then
   command -v curl >/dev/null 2>&1 || fail "curl is required to download texe"

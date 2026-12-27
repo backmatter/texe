@@ -9,6 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 pub(crate) const ACTIVE: &str = ".texe/environment.json";
@@ -22,18 +23,15 @@ fn read(path: &Path) -> Result<Vec<u8>, TexeError> {
     })
 }
 fn parse(path: &Path) -> Result<Value, TexeError> {
-    if fs::metadata(path)
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
         .map_err(|source| TexeError::Io {
             path: path.to_owned(),
             source,
-        })?
-        .len()
-        > 64 * 1024 * 1024
-    {
-        return Err(error("Environment metadata is too large"));
-    }
-    let bytes = read(path)?;
-    if bytes.len() > 64 * 1024 * 1024 {
+        })?;
+    if bytes.len() as u64 > LIMIT {
         return Err(error("Environment metadata is too large"));
     }
     serde_json::from_slice(&bytes).map_err(|source| TexeError::Json {
@@ -153,13 +151,21 @@ pub(crate) fn entry_for_build(
 }
 
 fn inject_managed_bibliography(source: &str) -> String {
+    // Comments become spaces, so a match keeps its place in the source.
+    let code = source
+        .split_inclusive('\n')
+        .map(|line| {
+            let code = crate::config::source::code(line);
+            code.to_string() + &" ".repeat(line.len() - code.len())
+        })
+        .collect::<String>();
     let has_biblatex = regex::Regex::new(r"\\usepackage(?:\s*\[[^\]]*\])?\s*\{[^}]*\bbiblatex\b[^}]*\}|\\(?:addbibresource|printbibliography)\b").unwrap();
-    if has_biblatex.is_match(source) {
+    if has_biblatex.is_match(&code) {
         return source.into();
     }
     let bibliography = regex::Regex::new(r"\\bibliography\s*\{([^}]*)\}").unwrap();
     let style = regex::Regex::new(r"\\bibliographystyle\s*\{[^}]+\}").unwrap();
-    if let Some(found) = bibliography.captures(source) {
+    if let Some(found) = bibliography.captures(&code) {
         let sources = found[1]
             .split(',')
             .map(str::trim)
@@ -170,7 +176,7 @@ fn inject_managed_bibliography(source: &str) -> String {
         }
         let command = found.get(0).unwrap();
         let mut replacement = String::new();
-        if !style.is_match(source) {
+        if !style.is_match(&code) {
             replacement.push_str(r"\bibliographystyle{plain}");
         }
         write!(
@@ -181,8 +187,8 @@ fn inject_managed_bibliography(source: &str) -> String {
         .expect("write to String");
         // Retain any newlines in the old command so following source locations
         // continue to point to the researcher's original document.
-        replacement
-            .push_str(&"\n".repeat(command.as_str().bytes().filter(|b| *b == b'\n').count()));
+        let lines = source[command.range()].matches('\n').count();
+        replacement.push_str(&"\n".repeat(lines));
         return format!(
             "{}{}{}",
             &source[..command.start()],
@@ -191,15 +197,8 @@ fn inject_managed_bibliography(source: &str) -> String {
         );
     }
     let injection = r"\bibliographystyle{plain}\bibliography{citet-citations}";
-    if source.contains(r"\end{document}") {
-        source.replacen(
-            r"\end{document}",
-            &format!("{injection}\\end{{document}}"),
-            1,
-        )
-    } else {
-        format!("{source}{injection}")
-    }
+    let end = code.find(r"\end{document}").unwrap_or(source.len());
+    format!("{}{injection}{}", &source[..end], &source[end..])
 }
 pub(crate) fn active(root: &Path) -> Result<Option<Value>, TexeError> {
     if root.join(crate::config::MANIFEST_NAME).is_file() {
@@ -223,6 +222,13 @@ pub(crate) fn cached(root: &Path) -> Result<Option<Value>, TexeError> {
             Ok(Some(value))
         }
     }
+}
+/// The cached environment, when it brings a runtime of the native engine.
+pub(crate) fn native_runtime(root: &Path) -> Result<Option<Value>, TexeError> {
+    Ok(
+        cached(root)?
+            .filter(|value| value["engine"] == "shipout" && value.get("runtime").is_some()),
+    )
 }
 pub(crate) fn directory(value: &Value) -> Result<PathBuf, TexeError> {
     let id = text(value, "id")?
@@ -652,7 +658,7 @@ manager = "custom-pqty"
             caches: Vec::new(),
             freed_bytes: 0,
         };
-        crate::clean::clean_project(root, &manifest, &mut report).unwrap();
+        crate::clean::clean_project(root, &manifest, true, &mut report).unwrap();
         assert!(!lock.exists());
         let active = super::active(root)
             .unwrap()
@@ -713,6 +719,27 @@ manager = "custom-pqty"
         value["profile"]["engines"]["pdflatex"]["version"] = "test engine version".into();
         super::verify_engine(&value, &executable).expect("retry the transient busy state");
         closing.join().unwrap();
+    }
+
+    #[test]
+    fn commented_out_commands_neither_receive_nor_block_managed_citations() {
+        let source = "\\documentclass{article}\n\
+            % \\usepackage{biblatex} fr\u{fc}her\n\
+            100\\% % \\bibliographystyle{unsrt}\r\n\
+            % \\bibliography{old}\n\
+            \\bibliography{local, % \\bibliography{older}\n  other}\n\
+            \\end{document}\n";
+        assert_eq!(
+            inject_managed_bibliography(source),
+            source.replace(
+                "\\bibliography{local, % \\bibliography{older}\n  other}",
+                "\\bibliographystyle{plain}\\bibliography{local,other,citet-citations}\n"
+            )
+        );
+        assert_eq!(
+            inject_managed_bibliography("% \\end{document}\n\\end{document}\n"),
+            "% \\end{document}\n\\bibliographystyle{plain}\\bibliography{citet-citations}\\end{document}\n"
+        );
     }
 
     #[test]

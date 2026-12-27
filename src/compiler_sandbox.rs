@@ -433,24 +433,15 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
     // owned private files through kernel metadata, without reading contents.
     if let Some(group) = group {
         let mut handles = 0;
-        let processes = |source| failed("list processes in /proc", source);
-        for process in fs::read_dir("/proc").map_err(processes)? {
-            let process = process.map_err(processes)?;
-            if !process
-                .file_name()
-                .as_encoded_bytes()
-                .iter()
-                .all(u8::is_ascii_digit)
-            {
-                continue;
-            }
-            let Ok(stat) = fs::read_to_string(process.path().join("stat")) else {
+        for process in processes()? {
+            let process = process?;
+            let Ok(stat) = fs::read_to_string(process.join("stat")) else {
                 continue;
             };
             if process_group_of(&stat) != Some(group) {
                 continue;
             }
-            let fd = process.path().join("fd");
+            let fd = process.join("fd");
             let open_files = |source| {
                 failed(
                     format_args!("list the open files in {}", fd.display()),
@@ -468,7 +459,7 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
                 // the budget, so that still stops the build.
                 Err(source)
                     if source.kind() == std::io::ErrorKind::PermissionDenied
-                        && has_left_group(&process.path(), group) =>
+                        && has_left_group(&process, group) =>
                 {
                     continue;
                 }
@@ -515,13 +506,33 @@ fn private_output_usage(policy: &Policy, group: Option<u32>) -> Result<(u64, u64
     Ok((bytes, free))
 }
 
-/// The process group in a /proc/<pid>/stat line. The command name may itself
-/// contain spaces or parentheses, so fields are split after its final ')'.
+/// The directories of all processes in /proc.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn processes() -> Result<impl Iterator<Item = Result<PathBuf, TexeError>>, TexeError> {
+    let unlisted = |source| failed("list processes in /proc", source);
+    let entries = fs::read_dir("/proc").map_err(unlisted)?;
+    Ok(entries.filter_map(move |entry| match entry {
+        Ok(entry) => {
+            let name = entry.file_name();
+            let is_process = name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
+            is_process.then(|| Ok(entry.path()))
+        }
+        Err(source) => Some(Err(unlisted(source))),
+    }))
+}
+
+/// The fields of a /proc/<pid>/stat line from the state (field 3) on. The
+/// command name may itself contain spaces or parentheses, so fields are split
+/// after its final ')'.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn stat_fields(stat: &str) -> Option<Vec<&str>> {
+    let (_, fields) = stat.rsplit_once(") ")?;
+    Some(fields.split_whitespace().collect())
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn process_group_of(stat: &str) -> Option<u32> {
-    stat.rsplit_once(") ")
-        .and_then(|(_, fields)| fields.split_whitespace().nth(2))
-        .and_then(|field| field.parse().ok())
+    stat_fields(stat)?.get(2)?.parse().ok()
 }
 
 /// A process vanished while /proc was read about it.
@@ -545,11 +556,9 @@ fn has_left_group(process: &Path, group: u32) -> bool {
 /// a compiler group, otherwise report no virtual memory (field 23).
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn has_exited(stat: &str) -> bool {
-    let Some((_, fields)) = stat.rsplit_once(") ") else {
-        return false;
-    };
-    let fields = fields.split_whitespace().collect::<Vec<_>>();
-    matches!(fields.first(), Some(&("Z" | "X" | "x"))) || fields.get(20) == Some(&"0")
+    stat_fields(stat).is_some_and(|fields| {
+        matches!(fields.first(), Some(&("Z" | "X" | "x"))) || fields.get(20) == Some(&"0")
+    })
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -572,39 +581,27 @@ fn budget_for_space(limit: u64, used: u64, free: u64) -> Result<u64, TexeError> 
 
 #[cfg(unix)]
 fn reject_hardlinks(root: &Path) -> Result<(), TexeError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let mut pending = vec![root.to_owned()];
-        let mut count = 0usize;
-        while let Some(path) = pending.pop() {
-            count += 1;
-            if count > 100_000 {
-                return Err(error("the private build directory has too many files"));
-            }
-            let meta = fs::symlink_metadata(&path).map_err(|source| TexeError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            if meta.is_file() && meta.nlink() > 1 {
-                return Err(error(
-                    "the private build directory contains a linked outside file",
-                ));
-            }
-            if meta.is_dir() {
-                for child in fs::read_dir(&path).map_err(|source| TexeError::Io {
-                    path: path.clone(),
-                    source,
-                })? {
-                    pending.push(
-                        child
-                            .map_err(|source| TexeError::Io {
-                                path: path.clone(),
-                                source,
-                            })?
-                            .path(),
-                    );
-                }
+    use std::os::unix::fs::MetadataExt;
+    let mut pending = vec![root.to_owned()];
+    let mut count = 0;
+    while let Some(path) = pending.pop() {
+        count += 1;
+        if count > PRIVATE_ENTRY_LIMIT {
+            return Err(error("the private build directory has too many files"));
+        }
+        let io = |source| TexeError::Io {
+            path: path.clone(),
+            source,
+        };
+        let meta = fs::symlink_metadata(&path).map_err(io)?;
+        if meta.is_file() && meta.nlink() > 1 {
+            return Err(error(
+                "the private build directory contains a linked outside file",
+            ));
+        }
+        if meta.is_dir() {
+            for child in fs::read_dir(&path).map_err(io)? {
+                pending.push(child.map_err(io)?.path());
             }
         }
     }
@@ -737,29 +734,16 @@ fn collect(mut pipe: impl Read, total: &AtomicUsize, overflow: &AtomicBool) -> V
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn process_group_resident_bytes(group: u32) -> Result<u64, TexeError> {
     let mut total = 0u64;
-    for entry in
-        fs::read_dir("/proc").map_err(|source| failed("list processes in /proc", source))?
-    {
-        let entry = entry.map_err(|source| failed("list processes in /proc", source))?;
-        if !entry
-            .file_name()
-            .as_encoded_bytes()
-            .iter()
-            .all(u8::is_ascii_digit)
-        {
-            continue;
-        }
-        let path = entry.path().join("stat");
+    for process in processes()? {
+        let path = process?.join("stat");
         let stat = match fs::read_to_string(&path) {
             Ok(stat) => stat,
             // Unrelated users' processes can be hidden, and exited processes
             // disappear during enumeration, which reads as ESRCH once the file
             // is open. Our group retains the caller's UID.
             Err(source)
-                if matches!(
-                    source.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-                ) || source.raw_os_error() == Some(libc::ESRCH) =>
+                if source.kind() == std::io::ErrorKind::PermissionDenied
+                    || process_gone(&source) =>
             {
                 continue;
             }
@@ -772,14 +756,8 @@ fn process_group_resident_bytes(group: u32) -> Result<u64, TexeError> {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn resident_bytes_in_group(stat: &str, group: u32) -> Result<u64, TexeError> {
-    // Linux stat fields 5/24 are process group/resident pages. The command name
-    // may itself contain spaces or parentheses, so split after its final ')'.
-    let fields = stat
-        .rsplit_once(") ")
-        .map(|(_, fields)| fields)
-        .ok_or_else(|| error("could not read compiler memory usage"))?
-        .split_whitespace()
-        .collect::<Vec<_>>();
+    // Linux stat fields 5/24 are process group/resident pages.
+    let fields = stat_fields(stat).ok_or_else(|| error("could not read compiler memory usage"))?;
     // Linux reports -1 for a process that has just been reaped.
     let process_group = fields
         .get(2)
@@ -794,6 +772,18 @@ fn resident_bytes_in_group(stat: &str, group: u32) -> Result<u64, TexeError> {
         .ok_or_else(|| error("could not read compiler resident memory"))?;
     // The protected launcher supports Linux x86_64, whose base pages are 4 KiB.
     Ok(resident_pages.saturating_mul(4096))
+}
+
+/// How many seconds the operator gives one compiler run.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn compiler_timeout() -> Result<u64, TexeError> {
+    let Some(value) = std::env::var_os("TEXE_COMPILER_TIMEOUT_SECONDS") else {
+        return Ok(120);
+    };
+    let seconds = value.to_str().and_then(|value| value.parse::<u64>().ok());
+    seconds
+        .map(|seconds| seconds.clamp(1, 1800))
+        .ok_or_else(|| error("TEXE_COMPILER_TIMEOUT_SECONDS must be a number of seconds"))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -815,6 +805,7 @@ pub(crate) fn run(
     {
         use std::os::unix::process::CommandExt;
         policy.validate()?;
+        let timeout = compiler_timeout()?;
         let mut bounded = policy.clone();
         bounded.private_output_bytes = initial_output_budget(policy)?;
         let policy = &bounded;
@@ -864,11 +855,6 @@ pub(crate) fn run(
         let out = std::thread::spawn(move || collect(stdout, &out_total, &out_overflow));
         let err_overflow = Arc::clone(&overflow);
         let err = std::thread::spawn(move || collect(stderr, &total, &err_overflow));
-        let timeout = std::env::var("TEXE_COMPILER_TIMEOUT_SECONDS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(120)
-            .clamp(1, 1800);
         let start = Instant::now();
         let mut next_memory_check = Instant::now();
         let mut failure = None;
@@ -1768,7 +1754,7 @@ mod tests {
         assert_eq!(environment[0].0, "FONTCONFIG_FILE");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn system_read_rules_do_not_regrant_ambient_fonts() {
         let rules = super::system_read_paths().unwrap();

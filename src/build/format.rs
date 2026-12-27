@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::TexeError;
 use crate::atomic::write as atomic_write;
+use crate::build::environment::texmf_environment;
+use crate::build::languages::defined_names;
 use crate::build::process::{
     engine_input_environment, engine_path_from, is_portable_build, managed_path, portable_output,
     raw_engine_output, search_path_from, source_date_environment,
@@ -22,7 +24,6 @@ const FORMAT_SOURCE_DATE_EPOCH: &str = "0";
 #[derive(Debug, Clone)]
 pub(super) struct ManagedFormat {
     pub(super) root: PathBuf,
-    pub(super) formats: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -34,12 +35,21 @@ struct ManagedFormatRecipe {
     extended_mode: bool,
 }
 
+impl ManagedFormatRecipe {
+    /// The format file in a cache entry or a staging directory.
+    fn file(&self, root: &Path) -> PathBuf {
+        root.join("formats").join(format!("{}.fmt", self.name))
+    }
+}
+
 struct FormatBuild<'a> {
     project_root: &'a Path,
     toolchain: &'a ResolvedToolchain,
     texmf: &'a Path,
     package_environment: &'a PackageEnvironment,
     recipe: &'static ManagedFormatRecipe,
+    /// Whether the paper owns the format, which then is made in the sandbox.
+    private: bool,
     target: PathBuf,
     staging: PathBuf,
     formats: PathBuf,
@@ -104,30 +114,23 @@ pub(super) fn ensure(
     }
     let recipe = format_recipe(&toolchain.engine)?;
     let environment_key = environment_cache_key(&package_environment.fingerprint)?;
-    let format_cache = if is_portable_build(project_root, build_root) {
+    let private = is_portable_build(project_root, build_root);
+    let format_cache = match managed {
+        // The user-selected runtime cache can have OS aliases such as macOS /var.
+        // Resolve that trusted cache root before adding compiler-controlled paths;
+        // generated paths below it still reject links through the bounded reader.
+        Some(runtime) if !private => {
+            let cache = &runtime.format_cache;
+            fs::create_dir_all(cache)
+                .and_then(|()| fs::canonicalize(cache))
+                .map_err(|source| TexeError::Io {
+                    path: cache.clone(),
+                    source,
+                })?
+        }
         // A document must never write executable format state shared with other
         // papers. Project-private formats also retire with their environment.
-        build_root.join("formats")
-    } else {
-        managed.map_or_else(
-            || build_root.join("formats"),
-            |runtime| runtime.format_cache.clone(),
-        )
-    };
-    // The user-selected runtime cache can have OS aliases such as macOS /var.
-    // Resolve that trusted cache root before adding compiler-controlled paths;
-    // generated paths below it still reject links through the bounded reader.
-    let format_cache = if !is_portable_build(project_root, build_root) && managed.is_some() {
-        fs::create_dir_all(&format_cache).map_err(|source| TexeError::Io {
-            path: format_cache.clone(),
-            source,
-        })?;
-        fs::canonicalize(&format_cache).map_err(|source| TexeError::Io {
-            path: format_cache,
-            source,
-        })?
-    } else {
-        format_cache
+        _ => build_root.join("formats"),
     };
     let target = format_cache.join(format_cache_key(
         &toolchain.identity.fingerprint,
@@ -136,11 +139,11 @@ pub(super) fn ensure(
     ));
     let format = ManagedFormat {
         root: target.clone(),
-        formats: target.join("formats"),
     };
-    let format_file = format.formats.join(format!("{}.fmt", recipe.name));
-    if is_portable_build(project_root, build_root) {
-        validate_private_format_paths(project_root, &target, &format.formats)?;
+    let formats = target.join("formats");
+    let format_file = recipe.file(&target);
+    if private {
+        validate_private_format_paths(project_root, &target, &formats)?;
         if fs::symlink_metadata(&format_file)
             .is_ok_and(|metadata| metadata.file_type().is_symlink())
         {
@@ -150,10 +153,10 @@ pub(super) fn ensure(
         }
     }
     if format_file.is_file() {
-        if is_portable_build(project_root, build_root) {
+        if private {
             super::generated::read(
                 project_root,
-                &format.formats,
+                &formats,
                 &format_file,
                 super::generated::MAX_ARTIFACT,
             )?;
@@ -168,6 +171,7 @@ pub(super) fn ensure(
         package_environment,
         recipe,
         target,
+        private,
     )?;
     let result = progress.phase(
         PhaseKind::Format,
@@ -213,6 +217,7 @@ fn prepare_format_build<'a>(
     package_environment: &'a PackageEnvironment,
     recipe: &'static ManagedFormatRecipe,
     target: PathBuf,
+    private: bool,
 ) -> Result<FormatBuild<'a>, TexeError> {
     let parent = target.parent().ok_or_else(|| {
         TexeError::Build(format!(
@@ -225,9 +230,7 @@ fn prepare_format_build<'a>(
         source,
     })?;
     let staging = format_staging_path(&target, recipe.name);
-    if target.starts_with(project_root.join(".texe/environments"))
-        || super::process::protection_requested()
-    {
+    if private {
         crate::portable::private_directory(
             project_root,
             parent.strip_prefix(project_root).map_err(|_| {
@@ -262,6 +265,7 @@ fn prepare_format_build<'a>(
         texmf,
         package_environment,
         recipe,
+        private,
         target,
         staging,
         formats,
@@ -306,7 +310,7 @@ fn validate_private_format_paths(
 fn generate_format(build: &FormatBuild<'_>) -> Result<(), TexeError> {
     prepare_format_configuration(build)?;
     if let Some((format, inputs)) = reusable_format(build) {
-        let target = build.formats.join(format!("{}.fmt", build.recipe.name));
+        let target = build.recipe.file(&build.staging);
         fs::copy(&format, &target).map_err(|source| TexeError::Io {
             path: target.clone(),
             source,
@@ -316,11 +320,7 @@ fn generate_format(build: &FormatBuild<'_>) -> Result<(), TexeError> {
     }
     let arguments = format_arguments(build);
     let environment = format_environment(build);
-    let output = if build
-        .target
-        .starts_with(build.project_root.join(".texe/environments"))
-        || super::process::protection_requested()
-    {
+    let output = if build.private {
         portable_output(
             build.project_root,
             build.toolchain,
@@ -346,8 +346,10 @@ fn generate_format(build: &FormatBuild<'_>) -> Result<(), TexeError> {
         write_format_inputs(&build.staging, inputs)?;
     }
     publish_generated_format(build)?;
-    if let Some(inputs) = &inputs {
-        share_format(build, inputs)?;
+    if let Some(inputs) = &inputs
+        && let Err(error) = share_format(build, inputs)
+    {
+        eprintln!("texe: warning: could not share the format: {error}");
     }
     Ok(())
 }
@@ -625,9 +627,7 @@ fn reusable_format(build: &FormatBuild<'_>) -> Option<(PathBuf, FormatInputs)> {
         .take(MAX_FORMAT_CANDIDATES)
         .find_map(|(_, candidate)| {
             let inputs = read_format_inputs(&candidate)?;
-            let format = candidate
-                .join("formats")
-                .join(format!("{}.fmt", build.recipe.name));
+            let format = build.recipe.file(&candidate);
             (fs::symlink_metadata(&format).is_ok_and(|metadata| metadata.is_file())
                 && inputs_match(&inputs, build, &roots, &mut digests))
             .then_some((format, inputs))
@@ -663,13 +663,9 @@ fn share_format(build: &FormatBuild<'_>, inputs: &FormatInputs) -> Result<(), Te
             path: formats.clone(),
             source,
         })?;
-        let file = format!("{}.fmt", build.recipe.name);
-        fs::copy(
-            build.target.join("formats").join(&file),
-            formats.join(&file),
-        )
-        .map_err(|source| TexeError::Io {
-            path: formats.join(&file),
+        let shared = build.recipe.file(&staging);
+        fs::copy(build.recipe.file(&build.target), &shared).map_err(|source| TexeError::Io {
+            path: shared,
             source,
         })?;
         write_format_inputs(&staging, inputs)?;
@@ -784,60 +780,14 @@ fn format_environment(build: &FormatBuild<'_>) -> Vec<(OsString, OsString)> {
     if let Some(texmf_dist) = &managed_texmf_dist {
         tex_search_roots.push(texmf_dist);
     }
-    let system_var = managed.map_or_else(
-        || build.staging.join("var"),
-        |runtime| runtime.root.join("texmf-var"),
-    );
-    let system_config = managed.map_or_else(
-        || build.staging.join("user-config"),
-        |runtime| runtime.root.join("texmf-config"),
-    );
-    let mut font_map_roots = vec![
-        build.staging.join("user-config/fonts/map"),
-        build.texmf.join("fonts/map"),
-    ];
-    if let Some(texmf_dist) = &managed_texmf_dist {
-        font_map_roots.push(texmf_dist.join("fonts/map"));
-    }
-    let font_map_root_refs = font_map_roots
-        .iter()
-        .map(PathBuf::as_path)
-        .collect::<Vec<_>>();
     let search = search_path_from(&tex_search_roots, build.project_root);
-    let mut environment = vec![
-        (
-            OsString::from("TEXMFHOME"),
-            engine_path_from(build.texmf, build.project_root),
-        ),
-        (
-            OsString::from("TEXMFVAR"),
-            engine_path_from(&build.staging.join("var"), build.project_root),
-        ),
-        (
-            OsString::from("TEXMFCACHE"),
-            engine_path_from(&build.staging.join("var"), build.project_root),
-        ),
-        (
-            OsString::from("TEXMFCONFIG"),
-            engine_path_from(&build.staging.join("user-config"), build.project_root),
-        ),
-        (
-            OsString::from("TEXMFSYSVAR"),
-            engine_path_from(&system_var, build.project_root),
-        ),
-        (
-            OsString::from("TEXMFSYSCONFIG"),
-            engine_path_from(&system_config, build.project_root),
-        ),
-        (
-            OsString::from("TEXFORMATS"),
-            engine_path_from(&build.formats, build.project_root),
-        ),
-        (
-            OsString::from("TEXFONTMAPS"),
-            search_path_from(&font_map_root_refs, build.project_root),
-        ),
-    ];
+    let mut environment = Vec::from(texmf_environment(
+        managed,
+        build.texmf,
+        &build.staging,
+        &build.staging.join("var"),
+        build.project_root,
+    ));
     environment.extend(engine_input_environment(build.recipe.name, search));
     if let Some(managed) = managed {
         environment.extend([
@@ -856,17 +806,15 @@ fn validate_generated_format(
     build: &FormatBuild<'_>,
     output: &std::process::Output,
 ) -> Result<(), TexeError> {
-    let format = build.formats.join(format!("{}.fmt", build.recipe.name));
+    let format = build.recipe.file(&build.staging);
     if output.status.success()
         && super::generated::read_local(&format, super::generated::MAX_ARTIFACT).is_ok()
     {
         return Ok(());
     }
-    let log = super::generated::text_local(
-        &build.formats.join(format!("{}.log", build.recipe.name)),
-        super::generated::MAX_METADATA,
-    )
-    .unwrap_or_default();
+    let log =
+        super::generated::log_local(&build.formats.join(format!("{}.log", build.recipe.name)))
+            .unwrap_or_default();
     let detail = if log.is_empty() {
         format!(
             "{}\n{}",
@@ -898,13 +846,7 @@ fn validate_generated_format(
 fn publish_generated_format(build: &FormatBuild<'_>) -> Result<(), TexeError> {
     match fs::rename(&build.staging, &build.target) {
         Ok(()) => Ok(()),
-        Err(_)
-            if build
-                .target
-                .join("formats")
-                .join(format!("{}.fmt", build.recipe.name))
-                .is_file() =>
-        {
+        Err(_) if build.recipe.file(&build.target).is_file() => {
             remove_format_staging(&build.staging, build.recipe.name)
         }
         Err(source) => Err(TexeError::Io {
@@ -931,11 +873,7 @@ fn write_language_configuration(
     } else {
         String::new()
     };
-    let mut names = dat
-        .lines()
-        .filter_map(|line| line.split('%').next()?.split_whitespace().next())
-        .map(|name| name.trim_start_matches('=').to_string())
-        .collect::<std::collections::BTreeSet<_>>();
+    let mut names = defined_names(&dat).collect::<std::collections::BTreeSet<_>>();
     dat.push('\n');
     def.push('\n');
     for language in languages {
@@ -1236,6 +1174,47 @@ mod tests {
         PDFLATEX_FORMAT, format_ini_argument, locked_format_ini, write_luaotfload_config,
         write_pdftex_map,
     };
+    #[cfg(unix)]
+    use crate::package::PackageEnvironment;
+    #[cfg(unix)]
+    use crate::toolchain::{
+        ManagedRuntime, ResolvedToolchain, ToolchainIdentity, VerificationPolicy,
+    };
+
+    #[cfg(unix)]
+    fn managed_toolchain(root: &Path, managed: Option<ManagedRuntime>) -> ResolvedToolchain {
+        ResolvedToolchain {
+            provider: "managed".into(),
+            engine: "pdflatex".into(),
+            engine_executable: "/usr/bin/true".into(),
+            kpsewhich_executable: root.join("kpsewhich-must-not-run"),
+            texmf_dist: root.join("texmf"),
+            engine_roots: Vec::new(),
+            identity: ToolchainIdentity {
+                provider: "managed".into(),
+                engine: "pdflatex".into(),
+                channel: "test".into(),
+                target: "test".into(),
+                fingerprint: "test-toolchain".into(),
+                registry_url: None,
+                registry_metadata_digest: None,
+                artifacts: Vec::new(),
+            },
+            managed,
+            verification: VerificationPolicy::Deep,
+            offline: true,
+        }
+    }
+
+    #[cfg(unix)]
+    fn locked_packages() -> PackageEnvironment {
+        PackageEnvironment {
+            schema: "pqty.environment/v1".into(),
+            fingerprint: "sha256:test-packages".into(),
+            font_maps: Vec::new(),
+            languages: Vec::new(),
+        }
+    }
 
     #[test]
     fn format_bootstrap_uses_the_exact_locked_ini() {
@@ -1291,9 +1270,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn portable_format_creation_rejects_links_before_changing_research() {
-        use crate::package::PackageEnvironment;
         use crate::progress::{Progress, ProgressLayout};
-        use crate::toolchain::{ResolvedToolchain, ToolchainIdentity, VerificationPolicy};
 
         for alias in ["cache", "target", "formats", "format-file", "staging"] {
             let fixture = tempfile::tempdir().unwrap();
@@ -1331,33 +1308,6 @@ mod tests {
                 &link,
             )
             .unwrap();
-            let toolchain = ResolvedToolchain {
-                provider: "managed".into(),
-                engine: "pdflatex".into(),
-                engine_executable: root.join("engine-must-not-run"),
-                kpsewhich_executable: root.join("kpsewhich-must-not-run"),
-                texmf_dist: root.join("texmf"),
-                engine_roots: Vec::new(),
-                identity: ToolchainIdentity {
-                    provider: "managed".into(),
-                    engine: "pdflatex".into(),
-                    channel: "test".into(),
-                    target: "test".into(),
-                    fingerprint: "test-toolchain".into(),
-                    registry_url: None,
-                    registry_metadata_digest: None,
-                    artifacts: Vec::new(),
-                },
-                managed: None,
-                verification: VerificationPolicy::Deep,
-                offline: true,
-            };
-            let packages = PackageEnvironment {
-                schema: "pqty.environment/v1".into(),
-                fingerprint: "sha256:test-packages".into(),
-                font_maps: Vec::new(),
-                languages: Vec::new(),
-            };
             let progress = Progress::new(
                 root.join("timing.json"),
                 "pdflatex",
@@ -1369,9 +1319,9 @@ mod tests {
             );
             let error = super::ensure(
                 &root,
-                &toolchain,
+                &managed_toolchain(&root, None),
                 &root.join("texmf"),
-                &packages,
+                &locked_packages(),
                 &build,
                 true,
                 &progress,
@@ -1385,6 +1335,67 @@ mod tests {
             assert_eq!(fs::read(&source).unwrap(), b"research source", "{alias}");
             assert_eq!(fs::read_dir(&research).unwrap().count(), 1, "{alias}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_format_that_cannot_be_shared_is_still_used() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let texmf = root.join("texmf");
+        for (path, contents) in [
+            ("texmf/tex/latex/tex-ini-files/pdflatex.ini", ""),
+            (
+                "texmf/tex/generic/config/language.us",
+                "english hyphen.tex\n",
+            ),
+            ("texmf/tex/generic/config/language.us.def", ""),
+            ("texmf/fonts/map/ps2pk35.map", ""),
+            ("formats", "a file, where no directory can be made"),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        let toolchain = managed_toolchain(
+            &root,
+            Some(ManagedRuntime {
+                snapshot: "test".into(),
+                root: root.join("runtime"),
+                binary_dir: root.join("runtime/bin"),
+                format_cache: root.join("formats"),
+                component_cache: root.join("components"),
+                downloads: root.join("downloads"),
+                registry_url: String::new(),
+                registry_metadata_sha256: String::new(),
+                bootstrap_providers: Vec::new(),
+                verification: VerificationPolicy::Deep,
+                offline: true,
+            }),
+        );
+        let packages = locked_packages();
+        let build = super::prepare_format_build(
+            &root,
+            &toolchain,
+            &texmf,
+            &packages,
+            &PDFLATEX_FORMAT,
+            root.join("build/formats/key"),
+            false,
+        )
+        .unwrap();
+        // What the engine makes; `true` stands in for it.
+        fs::write(build.formats.join("pdflatex.fmt"), "format").unwrap();
+        fs::write(
+            build.formats.join("pdflatex.fls"),
+            format!("INPUT {}\n", build.config.join("language.dat").display()),
+        )
+        .unwrap();
+
+        super::generate_format(&build).unwrap();
+
+        assert!(build.target.join("formats/pdflatex.fmt").is_file());
+        assert!(build.target.join("inputs.json").is_file());
     }
 
     #[test]

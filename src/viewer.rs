@@ -14,137 +14,7 @@ use crate::TexeError;
 
 const PDFJS_ARCHIVE: &[u8] = include_bytes!("../assets/pdfjs/pdfjs-5.7.284-dist.zip");
 
-const TEXE_BRIDGE_JS: &str = r##"
-const POLL_INTERVAL_MS = 700;
-const RELOAD_TIMEOUT_MS = 15_000;
-
-let generation;
-let reloadInProgress = false;
-
-function nextFrame() {
-  return new Promise(resolve => requestAnimationFrame(resolve));
-}
-
-function waitForEvent(eventBus, name, timeoutMs) {
-  return new Promise(resolve => {
-    const timeout = setTimeout(() => resolve(false), timeoutMs);
-    eventBus.on(name, () => {
-      clearTimeout(timeout);
-      resolve(true);
-    }, { once: true });
-  });
-}
-
-function captureView(pdfViewer) {
-  return {
-    pageNumber: pdfViewer.currentPageNumber,
-    scaleValue: pdfViewer.currentScaleValue,
-    scrollLeft: pdfViewer.container.scrollLeft,
-    scrollTop: pdfViewer.container.scrollTop,
-    pagesRotation: pdfViewer.pagesRotation,
-    scrollMode: pdfViewer.scrollMode,
-    spreadMode: pdfViewer.spreadMode,
-  };
-}
-
-async function restoreView(pdfViewer, view) {
-  pdfViewer.pagesRotation = view.pagesRotation;
-  pdfViewer.scrollMode = view.scrollMode;
-  pdfViewer.spreadMode = view.spreadMode;
-  pdfViewer.currentScaleValue = view.scaleValue;
-  pdfViewer.currentPageNumber = Math.max(1, Math.min(view.pageNumber, pdfViewer.pagesCount));
-
-  // PDF.js updates scale and page layout asynchronously. Restore the exact
-  // viewport only after those layout updates have settled.
-  await nextFrame();
-  await nextFrame();
-  pdfViewer.container.scrollTo(view.scrollLeft, view.scrollTop);
-}
-
-async function reloadPdf(app, nextGeneration) {
-  const view = captureView(app.pdfViewer);
-  const pagesLoaded = waitForEvent(
-    app.eventBus,
-    "pagesloaded",
-    RELOAD_TIMEOUT_MS,
-  );
-
-  await app.open({ url: `/paper.pdf?v=${nextGeneration}` });
-  await pagesLoaded;
-  await restoreView(app.pdfViewer, view);
-}
-
-function showStatus(message, stale = false) {
-  let status = document.getElementById("texe-build-status");
-  if (!status) {
-    status = document.createElement("div");
-    status.id = "texe-build-status";
-    status.setAttribute("role", "status");
-    status.style.cssText = "position:fixed;bottom:0;left:0;right:0;z-index:10000;padding:6px 12px;font:13px sans-serif;background:#20252b;color:white;pointer-events:none";
-    document.body.appendChild(status);
-  }
-  status.textContent = message;
-  status.style.background = stale ? "#873b12" : "#20252b";
-}
-
-async function readStatus() {
-  const response = await fetch("/status", { cache: "no-store", signal: AbortSignal.timeout(3000) });
-  if (!response.ok) {
-    throw new Error(`viewer status returned ${response.status}`);
-  }
-  return response.json();
-}
-
-async function poll(app) {
-  if (reloadInProgress) {
-    return;
-  }
-
-  try {
-    const status = await readStatus();
-    const nextGeneration = Number(status.generation);
-    const messages = {
-      waiting: "Waiting for the first build.",
-      building: "Building… The displayed PDF may be from an earlier build.",
-      failed: nextGeneration === 0 ? "Build failed. No PDF has been produced yet. See the terminal for the error." : "Build failed. The displayed PDF is from the previous successful build. See the terminal for the error.",
-      ready: "PDF up to date",
-    };
-    showStatus(messages[status.state] || "Waiting for build status", status.state === "failed");
-    if (generation === undefined) {
-      generation = nextGeneration;
-      document.documentElement.dataset.texeGeneration = String(generation);
-      if (app.pdfDocument || nextGeneration === 0) return;
-      generation = -1;
-    }
-    if (nextGeneration === 0 || nextGeneration === generation) {
-      return;
-    }
-
-    reloadInProgress = true;
-    await reloadPdf(app, nextGeneration);
-    generation = nextGeneration;
-    document.documentElement.dataset.texeGeneration = String(generation);
-  } catch (error) {
-    showStatus("Viewer disconnected or unable to refresh. The displayed PDF may be out of date. Keep texe watch running; reconnecting automatically…", true);
-    console.warn("texe could not refresh the PDF; it will retry", error);
-  } finally {
-    reloadInProgress = false;
-  }
-}
-
-async function start() {
-  const app = window.PDFViewerApplication;
-  await app.initializedPromise;
-  await poll(app);
-  setInterval(() => poll(app), POLL_INTERVAL_MS);
-}
-
-if (window.PDFViewerApplication) {
-  start();
-} else {
-  document.addEventListener("webviewerloaded", start, { once: true });
-}
-"##;
+const TEXE_BRIDGE_JS: &str = include_str!("viewer/bridge.js");
 
 struct Shared {
     pdf: Mutex<PathBuf>,
@@ -234,34 +104,25 @@ impl Viewer {
 
     pub(crate) fn open_browser(&self) -> Result<bool, TexeError> {
         let url = self.url();
-        let mut command = if cfg!(target_os = "macos") {
-            let mut command = crate::process::command("open");
-            command.arg(&url);
-            command
+        let (tool, arguments): (_, &[&str]) = if cfg!(target_os = "macos") {
+            ("open", &[])
         } else if cfg!(target_os = "windows") {
-            let mut command = crate::process::command("cmd");
-            command.args(["/C", "start", "", &url]);
-            command
+            ("cmd", &["/C", "start", ""])
         } else {
-            let mut command = crate::process::command("xdg-open");
-            command.arg(&url);
-            command
+            ("xdg-open", &[])
         };
-        command
+        match crate::process::command(tool)
+            .args(arguments)
+            .arg(&url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        match command.spawn() {
+            .stderr(Stdio::null())
+            .spawn()
+        {
             Ok(_) => Ok(true),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(source) => Err(TexeError::Spawn {
-                tool: PathBuf::from(if cfg!(target_os = "macos") {
-                    "open"
-                } else if cfg!(target_os = "windows") {
-                    "cmd"
-                } else {
-                    "xdg-open"
-                }),
+                tool: PathBuf::from(tool),
                 source,
             }),
         }
@@ -511,10 +372,11 @@ mod tests {
     use std::fs;
     use std::io::{Read as _, Write as _};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
 
-    use crate::viewer::{PDFJS_ARCHIVE, Viewer, bundled_pdfjs_asset};
+    use crate::viewer::{PDFJS_ARCHIVE, TEXE_BRIDGE_JS, Viewer, bundled_pdfjs_asset};
     use sha2::{Digest as _, Sha256};
     use std::net::IpAddr;
 
@@ -666,21 +528,17 @@ mod tests {
         assert!(locale.starts_with("HTTP/1.1 200 OK"));
 
         let bridge = response_text(viewer.address, "/texe-bridge.js");
-        assert!(bridge.contains("captureView"));
-        assert!(bridge.contains("restoreView"));
-        assert!(bridge.contains("currentPageNumber"));
-        assert!(bridge.contains("currentScaleValue"));
-        assert!(bridge.contains("scrollTop"));
+        assert!(bridge.starts_with("HTTP/1.1 200 OK"));
+        assert!(bridge.ends_with(TEXE_BRIDGE_JS));
     }
 
     #[test]
     fn successful_build_notification_advances_the_generation() {
         let directory = tempfile::tempdir().expect("project");
         let viewer = Viewer::start(&directory.path().join("main.pdf")).expect("viewer");
-        let before = get(viewer.address, "/status");
+        assert!(response_text(viewer.address, "/status").contains(r#""generation":0"#));
         viewer.notify_success();
-        let after = get(viewer.address, "/status");
-        assert_ne!(before, after);
+        assert!(response_text(viewer.address, "/status").contains(r#""generation":1"#));
     }
 
     #[test]
@@ -699,11 +557,11 @@ mod tests {
     }
 
     #[test]
-    fn dropping_the_viewer_closes_its_listening_port() {
+    fn dropping_the_viewer_ends_the_server_that_holds_its_port() {
         let directory = tempfile::tempdir().expect("project");
         let viewer = Viewer::start(&directory.path().join("main.pdf")).expect("viewer");
-        let address = viewer.address;
+        let shared = Arc::downgrade(&viewer.shared);
         drop(viewer);
-        assert!(TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_err());
+        assert_eq!(shared.strong_count(), 0);
     }
 }

@@ -92,6 +92,15 @@ fn a_command_of_a_package_comes_with_a_fix_that_loads_it() {
 }
 
 #[test]
+fn a_quantity_with_a_unit_needs_siunitx_and_not_physics() {
+    let found = diagnose(
+        "./main.tex:3: Undefined control sequence.\nl.3 \\qty\n        {3}{\\metre}\n",
+        "\\documentclass{article}\n\\begin{document}\n\\qty{3}{\\metre}\n",
+    );
+    assert_eq!(found.fixes[0].replacement, "\\usepackage{siunitx}\n");
+}
+
+#[test]
 fn a_missing_package_is_shown_where_it_is_loaded() {
     // TeX stops reading on the line after the one that asked for the file.
     let found = diagnose(

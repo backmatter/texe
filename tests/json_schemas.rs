@@ -1,10 +1,8 @@
-use std::collections::BTreeSet;
-
 #[path = "support/schemas.rs"]
 mod schemas;
 
 #[test]
-fn machine_protocol_schemas_are_closed_and_validate_v1_golden_artifacts() {
+fn golden_artifacts_follow_their_schemas() {
     let cases = [
         (
             include_str!("../schemas/texe.build-progress.schema.json"),
@@ -63,20 +61,16 @@ fn machine_protocol_schemas_are_closed_and_validate_v1_golden_artifacts() {
             include_str!("golden/v1/diagnostics.json"),
         ),
         (
+            include_str!("../schemas/texe.fetch-report.schema.json"),
+            include_str!("golden/v1/fetch-report.json"),
+        ),
+        (
             include_str!("../schemas/texe.viewer-status.schema.json"),
             include_str!("golden/v1/viewer-status.json"),
         ),
     ];
 
-    let mut checked_schemas = BTreeSet::new();
     for (schema_text, artifact_text) in cases {
-        let schema: serde_json::Value =
-            serde_json::from_str(schema_text).expect("schema is valid JSON");
-        if checked_schemas.insert(schema["$id"].as_str().expect("schema ID").to_string()) {
-            jsonschema::draft202012::meta::validate(&schema)
-                .unwrap_or_else(|error| panic!("invalid JSON Schema: {error}"));
-            assert_closed_objects(&schema, "#");
-        }
         let artifact: serde_json::Value =
             serde_json::from_str(artifact_text).expect("golden artifact is valid JSON");
         schemas::check(schema_text, &artifact)
@@ -85,82 +79,23 @@ fn machine_protocol_schemas_are_closed_and_validate_v1_golden_artifacts() {
 }
 
 #[test]
-fn every_public_schema_has_a_canonical_raw_github_id() {
-    for (filename, text) in [
-        (
-            "texe.build-safety.schema.json",
-            include_str!("../schemas/texe.build-safety.schema.json"),
-        ),
-        (
-            "texe.build-progress.schema.json",
-            include_str!("../schemas/texe.build-progress.schema.json"),
-        ),
-        (
-            "texe.bare-report.schema.json",
-            include_str!("../schemas/texe.bare-report.schema.json"),
-        ),
-        (
-            "texe.build-report.schema.json",
-            include_str!("../schemas/texe.build-report.schema.json"),
-        ),
-        (
-            "texe.clean.schema.json",
-            include_str!("../schemas/texe.clean.schema.json"),
-        ),
-        (
-            "texe.diagnostic.schema.json",
-            include_str!("../schemas/texe.diagnostic.schema.json"),
-        ),
-        (
-            "texe.diagnostics.schema.json",
-            include_str!("../schemas/texe.diagnostics.schema.json"),
-        ),
-        (
-            "texe.doctor-report.schema.json",
-            include_str!("../schemas/texe.doctor-report.schema.json"),
-        ),
-        (
-            "texe.editor-report.schema.json",
-            include_str!("../schemas/texe.editor-report.schema.json"),
-        ),
-        (
-            "texe.error.schema.json",
-            include_str!("../schemas/texe.error.schema.json"),
-        ),
-        (
-            "texe.init-report.schema.json",
-            include_str!("../schemas/texe.init-report.schema.json"),
-        ),
-        (
-            "texe.lock.schema.json",
-            include_str!("../schemas/texe.lock.schema.json"),
-        ),
-        (
-            "texe.project.schema.json",
-            include_str!("../schemas/texe.project.schema.json"),
-        ),
-        (
-            "texe.storage-report.schema.json",
-            include_str!("../schemas/texe.storage-report.schema.json"),
-        ),
-        (
-            "texe.viewer-status.schema.json",
-            include_str!("../schemas/texe.viewer-status.schema.json"),
-        ),
-        (
-            "texe.watch-event.schema.json",
-            include_str!("../schemas/texe.watch-event.schema.json"),
-        ),
-    ] {
-        let schema: serde_json::Value = serde_json::from_str(text).expect("schema is valid JSON");
+fn every_public_schema_is_closed_and_has_a_canonical_raw_github_id() {
+    let mut schemas = 0;
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/schemas")).unwrap() {
+        let path = entry.unwrap().path();
+        let filename = path.file_name().unwrap().to_str().unwrap();
+        let schema: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).expect("schema is valid JSON");
         assert_eq!(
             schema["$id"],
             format!("https://raw.githubusercontent.com/backmatter/texe/main/schemas/{filename}")
         );
         jsonschema::draft202012::meta::validate(&schema)
             .unwrap_or_else(|error| panic!("{filename} is not valid JSON Schema: {error}"));
-        assert_closed_objects(&schema, "#");
+        assert_closed_objects(&schema, filename);
+        schemas += 1;
     }
+    assert_ne!(schemas, 0);
 }
 
 #[test]

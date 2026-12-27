@@ -16,12 +16,13 @@
 //!
 //! The worker installs texe, pqty and pqty-fls in `/usr/local/bin`, inside its
 //! read-only `/usr`; here the directory holding the suite binaries stands in
-//! for it with the same rights. The worker's operator seccomp filter and its
-//! Paths that only the native engine needs are not part of this policy.
+//! for it with the same rights. The worker's operator seccomp filter and the
+//! paths that only its native engine needs are not part of this policy.
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use clap::ValueEnum;
 use landlock::{
     ABI, Access, AccessFs, BitFlags, CompatLevel, Compatible as _, PathBeneath, PathFd, Ruleset,
     RulesetAttr as _, RulesetCreated, RulesetCreatedAttr as _, RulesetStatus,
@@ -64,27 +65,10 @@ const EXTERNAL_FONT_DIRECTORIES: &[&str] = &[
 const FETCH_FILES: &[&str] = &["/etc/resolv.conf", "/etc/hosts", "/etc/gai.conf"];
 
 /// A worker stage, as `texeStage` names it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum Stage {
     Fetch,
     Compile,
-}
-
-impl Stage {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Fetch => "fetch",
-            Self::Compile => "compile",
-        }
-    }
-
-    fn parse(value: &str) -> Result<Self> {
-        match value {
-            "fetch" => Ok(Self::Fetch),
-            "compile" => Ok(Self::Compile),
-            _ => Err(message(format!("unknown worker stage `{value}`"))),
-        }
-    }
 }
 
 /// `READ_ACCESS`: read-file, read-dir, execute.
@@ -213,14 +197,13 @@ pub(crate) fn enforceable() -> bool {
 
 /// Apply the policy to this process and replace it with `command`.
 pub(crate) fn launch(
-    stage: &str,
+    stage: Stage,
     texe_home: &Path,
     job: &Path,
     binaries: &Path,
     command: &[OsString],
 ) -> Result<()> {
     use std::os::unix::process::CommandExt as _;
-    let stage = Stage::parse(stage)?;
     let (program, arguments) = command
         .split_first()
         .ok_or_else(|| message("the worker sandbox needs a command"))?;
@@ -258,11 +241,12 @@ pub(crate) fn command(
     binaries: &Path,
     command: &[OsString],
 ) -> Result<std::process::Command> {
+    let stage = stage.to_possible_value().expect("no stage is hidden");
     let mut launcher = std::process::Command::new(std::env::current_exe()?);
     launcher
         .arg(LAUNCHER)
         .arg("--stage")
-        .arg(stage.as_str())
+        .arg(stage.get_name())
         .arg("--texe-home")
         .arg(texe_home)
         .arg("--job")

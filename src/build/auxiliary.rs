@@ -23,26 +23,20 @@ pub(super) struct CachedOutput {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct OutputCache {
+struct OutputCache {
     entries: BTreeMap<String, CachedOutput>,
     seen: BTreeSet<String>,
 }
 
 impl OutputCache {
-    pub(super) fn from_entries(entries: BTreeMap<String, CachedOutput>) -> Self {
+    fn from_entries(entries: BTreeMap<String, CachedOutput>) -> Self {
         Self {
             entries,
             seen: BTreeSet::new(),
         }
     }
 
-    pub(super) fn retain(&mut self, key: Option<&str>) {
-        if let Some(key) = key {
-            self.seen.insert(key.to_string());
-        }
-    }
-
-    pub(super) fn restore(
+    fn restore(
         &mut self,
         key: Option<&str>,
         input_digest: &str,
@@ -58,7 +52,7 @@ impl OutputCache {
             .is_some_and(|cached| cached_output_matches(cached, input_digest, output_root, output))
     }
 
-    pub(super) fn record(
+    fn record(
         &mut self,
         key: Option<String>,
         input_digest: &str,
@@ -85,13 +79,99 @@ impl OutputCache {
         );
     }
 
-    pub(super) fn retained_entries(&self) -> BTreeMap<String, CachedOutput> {
+    fn retained_entries(&self) -> BTreeMap<String, CachedOutput> {
         self.entries
             .iter()
             .filter(|(key, _)| self.seen.contains(*key))
             .map(|(key, entry)| (key.clone(), entry.clone()))
             .collect()
     }
+}
+
+/// The runs of a processor between the engine passes of one build.
+#[derive(Debug, Default)]
+pub(super) struct ProcessorState {
+    /// The digest that each control file was last processed with.
+    pub(super) processed: BTreeMap<PathBuf, String>,
+    cache: OutputCache,
+    runs: usize,
+}
+
+impl ProcessorState {
+    pub(super) fn from_cache(cache: BTreeMap<String, CachedOutput>) -> Self {
+        Self {
+            cache: OutputCache::from_entries(cache),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn runs(&self) -> usize {
+        self.runs
+    }
+
+    pub(super) fn cache_entries(&self) -> BTreeMap<String, CachedOutput> {
+        self.cache.retained_entries()
+    }
+
+    /// Whether this build or an earlier one has made `output` from these inputs.
+    pub(super) fn up_to_date(
+        &mut self,
+        control: &Path,
+        digest: &str,
+        key: Option<&str>,
+        output_root: &Path,
+        output: &Path,
+    ) -> bool {
+        if self.processed.get(control).is_some_and(|old| old == digest) {
+            return true;
+        }
+        let restored = self.cache.restore(key, digest, output_root, output);
+        if restored {
+            self.processed
+                .insert(control.to_path_buf(), digest.to_string());
+        }
+        restored
+    }
+
+    /// Note a run that has made `output`.
+    pub(super) fn finished(
+        &mut self,
+        control: PathBuf,
+        digest: String,
+        key: Option<String>,
+        output_root: &Path,
+        output: &Path,
+    ) {
+        self.cache.record(key, &digest, output_root, output);
+        self.processed.insert(control, digest);
+        self.runs += 1;
+    }
+}
+
+/// The files below `root` that `keep` accepts. It does not enter linked folders,
+/// and gives `keep` a link as such.
+pub(super) fn files_below(
+    root: &Path,
+    keep: impl Fn(&Path, fs::FileType) -> bool,
+) -> Result<Vec<PathBuf>, TexeError> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let io = |source| TexeError::Io {
+            path: directory.clone(),
+            source,
+        };
+        for entry in fs::read_dir(&directory).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let file_type = entry.file_type().map_err(io)?;
+            if file_type.is_dir() {
+                pending.push(entry.path());
+            } else if keep(&entry.path(), file_type) {
+                files.push(entry.path());
+            }
+        }
+    }
+    Ok(files)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -135,17 +215,11 @@ pub(super) fn cache_key(
 }
 
 pub(super) fn read(path: &Path, expected_key: &str) -> AuxiliaryCache {
-    let Ok(bytes) = generated::read_local(path, generated::MAX_METADATA) else {
-        return AuxiliaryCache::empty(expected_key);
-    };
-    let Ok(cache) = serde_json::from_slice::<AuxiliaryCache>(&bytes) else {
-        return AuxiliaryCache::empty(expected_key);
-    };
-    if cache.schema == CACHE_SCHEMA && cache.key == expected_key {
-        cache
-    } else {
-        AuxiliaryCache::empty(expected_key)
-    }
+    generated::read_local(path, generated::MAX_METADATA)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<AuxiliaryCache>(&bytes).ok())
+        .filter(|cache| cache.schema == CACHE_SCHEMA && cache.key == expected_key)
+        .unwrap_or_else(|| AuxiliaryCache::empty(expected_key))
 }
 
 pub(super) fn write(path: &Path, cache: &AuxiliaryCache) -> Result<(), TexeError> {
@@ -167,12 +241,7 @@ pub(super) fn write(path: &Path, cache: &AuxiliaryCache) -> Result<(), TexeError
 
 impl AuxiliaryCache {
     fn empty(key: &str) -> Self {
-        Self {
-            schema: CACHE_SCHEMA.to_string(),
-            key: key.to_string(),
-            bibliography: BTreeMap::new(),
-            index: BTreeMap::new(),
-        }
+        Self::from_entries(key, BTreeMap::new(), BTreeMap::new())
     }
 
     pub(super) fn from_entries(
@@ -212,33 +281,26 @@ pub(super) fn file_digest(path: &Path) -> Option<String> {
     Some(bytes_digest(&bytes))
 }
 
+/// The digest of a trusted tool, or of a bibliography of the paper. Both can be
+/// links, or lie outside the project; compiler output may not.
 pub(super) fn required_file_digest(path: &Path) -> Result<String, TexeError> {
-    // This is a resolved, trusted tool executable. System installations may
-    // legitimately use symbolic or hard links; compiler output may not.
-    let file = fs::File::open(path).map_err(|source| TexeError::Io {
+    let io = |source| TexeError::Io {
         path: path.to_path_buf(),
         source,
-    })?;
-    let metadata = file.metadata().map_err(|source| TexeError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    if !metadata.is_file() || metadata.len() > generated::MAX_ARTIFACT {
-        return Err(TexeError::Build(
-            "The auxiliary executable must be a bounded regular file".into(),
-        ));
-    }
+    };
+    let file = fs::File::open(path).map_err(io)?;
+    let regular = file.metadata().map_err(io)?.is_file();
     let mut bytes = Vec::new();
-    file.take(generated::MAX_ARTIFACT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|source| TexeError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if bytes.len() as u64 > generated::MAX_ARTIFACT {
-        return Err(TexeError::Build(
-            "The auxiliary executable exceeds its size limit".into(),
-        ));
+    if regular {
+        file.take(generated::MAX_ARTIFACT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io)?;
+    }
+    if !regular || bytes.len() as u64 > generated::MAX_ARTIFACT {
+        return Err(TexeError::Build(format!(
+            "{} must be a regular file of at most 128 MiB",
+            path.display()
+        )));
     }
     Ok(bytes_digest(&bytes))
 }
@@ -249,7 +311,7 @@ fn bytes_digest(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(hasher.finalize()))
 }
 
-pub(super) fn cached_output_matches(
+fn cached_output_matches(
     cached: &CachedOutput,
     input_digest: &str,
     output_root: &Path,
@@ -354,8 +416,11 @@ mod tests {
 
         let mut restored = OutputCache::from_entries(cache.retained_entries());
         assert!(!restored.restore(Some("main.aux"), "input-b", directory.path(), &output));
-        restored.retain(Some("empty.idx"));
         assert!(restored.retained_entries().contains_key("main.aux"));
+
+        // What this build did not ask for is gone.
+        let unasked = OutputCache::from_entries(cache.retained_entries());
+        assert!(unasked.retained_entries().is_empty());
     }
 
     #[test]

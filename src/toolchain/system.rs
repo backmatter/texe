@@ -11,88 +11,75 @@ use crate::config::ToolchainConfig;
 use crate::toolchain::catalog;
 use crate::toolchain::component::biber_artifact_identities;
 use crate::toolchain::{
-    ResolvedToolchain, ToolchainArtifactIdentity, ToolchainIdentity, ToolchainProvider,
-    VerificationPolicy,
+    ResolvedToolchain, ToolchainArtifactIdentity, ToolchainIdentity, VerificationPolicy,
 };
 
-#[derive(Debug, Default)]
-pub struct SystemToolchainProvider;
-
-impl ToolchainProvider for SystemToolchainProvider {
-    fn resolve(
-        &self,
-        project_root: &Path,
-        request: &ToolchainConfig,
-        verification: VerificationPolicy,
-        offline: bool,
-    ) -> Result<ResolvedToolchain, TexeError> {
-        if request.provider != "system" {
-            return Err(TexeError::Toolchain(format!(
-                "system provider cannot resolve provider {}",
-                request.provider
-            )));
-        }
-        if request.adapter != "kpathsea" {
-            return Err(TexeError::Toolchain(format!(
-                "engine adapter {} is not installed; this release provides `kpathsea`",
-                request.adapter
-            )));
-        }
-        if request.engine == "shipout" {
-            return resolve_native_engine(project_root, request, verification, offline);
-        }
-        let mut engine_executable = resolve_executable(project_root, &request.engine)?;
-        let mut kpsewhich_executable = resolve_executable(project_root, &request.kpsewhich)?;
-        if crate::build::process::protection_requested() {
-            engine_executable = protected_executable(project_root, &engine_executable, &[])?;
-            kpsewhich_executable = protected_executable(project_root, &kpsewhich_executable, &[])?;
-        }
-        let (texmf_dist, configuration_roots) = query_directories(&kpsewhich_executable)?;
-
-        let mut roots = Vec::new();
-        for root in [texmf_dist.join("fonts"), texmf_dist.join("web2c")] {
-            if root.is_dir() {
-                roots.push(root);
-            }
-        }
-        roots.extend(configuration_roots);
-        roots.extend(system_font_roots());
-        let mut seen = BTreeSet::new();
-        roots.retain(|root| seen.insert(root.clone()));
-
-        let version = executable_version(&engine_executable)?;
-        let mut hasher = Sha256::new();
-        hasher.update(request.engine.as_bytes());
-        hasher.update(engine_executable.as_os_str().as_encoded_bytes());
-        hasher.update(version.as_bytes());
-        let biber_selection = catalog::select_platform("stable")?;
-        let biber = &biber_selection.platform.biber;
-        hasher.update(biber.provider.as_bytes());
-        hasher.update(biber.sha512.as_bytes());
-        hasher.update(biber_selection.snapshot.biber.component_recipe.as_bytes());
-        let target = format!("{}-{}", env::consts::ARCH, env::consts::OS);
-        Ok(ResolvedToolchain {
-            provider: request.provider.clone(),
-            engine: request.engine.clone(),
-            engine_executable,
-            kpsewhich_executable,
-            texmf_dist,
-            engine_roots: roots,
-            identity: ToolchainIdentity {
-                provider: "system".to_string(),
-                engine: request.engine.clone(),
-                channel: "system".to_string(),
-                target,
-                fingerprint: hex::encode(hasher.finalize()),
-                registry_url: None,
-                registry_metadata_digest: None,
-                artifacts: biber_artifact_identities(biber_selection),
-            },
-            managed: None,
-            verification,
-            offline,
-        })
+pub(crate) fn resolve_system(
+    project_root: &Path,
+    request: &ToolchainConfig,
+    verification: VerificationPolicy,
+    offline: bool,
+) -> Result<ResolvedToolchain, TexeError> {
+    if request.adapter != "kpathsea" {
+        return Err(TexeError::Toolchain(format!(
+            "engine adapter {} is not installed; this release provides `kpathsea`",
+            request.adapter
+        )));
     }
+    if request.engine == "shipout" {
+        return resolve_native_engine(project_root, request, verification, offline);
+    }
+    let mut engine_executable = resolve_executable(project_root, &request.engine)?;
+    let mut kpsewhich_executable = resolve_executable(project_root, &request.kpsewhich)?;
+    if crate::build::process::protection_requested() {
+        engine_executable = protected_executable(project_root, &engine_executable, &[])?;
+        kpsewhich_executable = protected_executable(project_root, &kpsewhich_executable, &[])?;
+    }
+    let (texmf_dist, configuration_roots) = query_directories(&kpsewhich_executable)?;
+
+    let mut roots = Vec::new();
+    for root in [texmf_dist.join("fonts"), texmf_dist.join("web2c")] {
+        if root.is_dir() {
+            roots.push(root);
+        }
+    }
+    roots.extend(configuration_roots);
+    roots.extend(system_font_roots());
+    let mut seen = BTreeSet::new();
+    roots.retain(|root| seen.insert(root.clone()));
+
+    let version = executable_version(&engine_executable)?;
+    let mut hasher = Sha256::new();
+    hasher.update(request.engine.as_bytes());
+    hasher.update(engine_executable.as_os_str().as_encoded_bytes());
+    hasher.update(version.as_bytes());
+    let biber_selection = catalog::select_platform("stable")?;
+    let biber = &biber_selection.platform.biber;
+    hasher.update(biber.provider.as_bytes());
+    hasher.update(biber.sha512.as_bytes());
+    hasher.update(biber_selection.snapshot.biber.component_recipe.as_bytes());
+    let target = format!("{}-{}", env::consts::ARCH, env::consts::OS);
+    Ok(ResolvedToolchain {
+        provider: request.provider.clone(),
+        engine: request.engine.clone(),
+        engine_executable,
+        kpsewhich_executable,
+        texmf_dist,
+        engine_roots: roots,
+        identity: ToolchainIdentity {
+            provider: "system".to_string(),
+            engine: request.engine.clone(),
+            channel: "system".to_string(),
+            target,
+            fingerprint: hex::encode(hasher.finalize()),
+            registry_url: None,
+            registry_metadata_digest: None,
+            artifacts: biber_artifact_identities(biber_selection),
+        },
+        managed: None,
+        verification,
+        offline,
+    })
 }
 
 /// The native engine carries its own kernel, fonts, and format, so unlike a TeX Live
@@ -103,8 +90,7 @@ fn resolve_native_engine(
     verification: VerificationPolicy,
     offline: bool,
 ) -> Result<ResolvedToolchain, TexeError> {
-    let cached = crate::portable::cached(project_root)?
-        .filter(|value| value["engine"] == "shipout" && value.get("runtime").is_some());
+    let cached = crate::portable::native_runtime(project_root)?;
     let native = cached
         .as_ref()
         .map(|value| {
@@ -434,7 +420,6 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn protected_tool_probes_reject_source_executables_before_running_either_probe() {
-        use crate::toolchain::ToolchainProvider as _;
         use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         let scratch = tempfile::tempdir().unwrap();
@@ -509,14 +494,13 @@ roots = ["shared"]
         manifest.toolchain.engine = paper_tool.to_string_lossy().into_owned();
         manifest.toolchain.kpsewhich = installed_tool.to_string_lossy().into_owned();
         assert!(
-            super::SystemToolchainProvider
-                .resolve(
-                    &root,
-                    &manifest.toolchain,
-                    crate::toolchain::VerificationPolicy::Interval,
-                    true,
-                )
-                .is_err()
+            super::resolve_system(
+                &root,
+                &manifest.toolchain,
+                crate::toolchain::VerificationPolicy::Interval,
+                true,
+            )
+            .is_err()
         );
         assert!(
             !marker.exists(),

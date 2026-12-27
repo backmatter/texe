@@ -196,19 +196,15 @@ pub(super) fn estimate_total(inner: &ProgressInner, now: Instant) -> Option<Tota
     }
 }
 
-pub(super) fn live_total_status(inner: &ProgressInner, now: Instant) -> String {
-    let Some(estimate) = estimate_total(inner, now) else {
-        return "total estimate after first LaTeX pass".to_string();
-    };
-    if !useful_estimate(estimate.lower_millis, estimate.upper_millis) {
-        return "total estimate after first LaTeX pass".to_string();
-    }
-    format!(
+pub(super) fn live_total_status(inner: &ProgressInner, now: Instant) -> Option<String> {
+    let estimate = estimate_total(inner, now)
+        .filter(|estimate| useful_estimate(estimate.lower_millis, estimate.upper_millis))?;
+    Some(format!(
         "{} total {}–{}",
         if estimate.rough { "rough" } else { "estimated" },
         format_duration(Duration::from_millis(estimate.lower_millis)),
         format_duration(Duration::from_millis(estimate.upper_millis))
-    )
+    ))
 }
 
 pub(super) fn live_remaining_status(inner: &ProgressInner, now: Instant) -> String {

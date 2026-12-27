@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::TexeError;
-#[cfg(test)]
-use crate::atomic::write as atomic_write;
 use crate::build::generated;
 use crate::toolchain::ToolchainIdentity;
 
@@ -128,21 +126,6 @@ pub fn restore_package_lock(
     generated::write(project_root, package_lock, &package_bytes)
 }
 
-#[cfg(test)]
-fn write_project_lock(
-    project_root: &Path,
-    package_lock: &Path,
-    toolchain: &ToolchainIdentity,
-    source_date_epoch: u64,
-) -> Result<PathBuf, TexeError> {
-    let path = project_root.join(LOCK_NAME);
-    atomic_write(
-        &path,
-        &project_lock_bytes(project_root, package_lock, toolchain, source_date_epoch)?,
-    )?;
-    Ok(path)
-}
-
 pub(crate) fn project_lock_bytes(
     project_root: &Path,
     package_lock: &Path,
@@ -249,12 +232,25 @@ fn validate_package_lock(packages: &serde_json::Value) -> Result<(), TexeError> 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
+    use crate::TexeError;
     use crate::lockfile::{
-        LOCK_NAME, LOCK_SCHEMA, read_source_date_epoch, restore_package_lock, write_project_lock,
+        LOCK_NAME, LOCK_SCHEMA, project_lock_bytes, read_source_date_epoch, restore_package_lock,
     };
     use crate::toolchain::ToolchainArtifactIdentity;
     use crate::toolchain::ToolchainIdentity;
+
+    fn write_project_lock(
+        root: &Path,
+        package_lock: &Path,
+        toolchain: &ToolchainIdentity,
+        source_date_epoch: u64,
+    ) -> Result<(), TexeError> {
+        let bytes = project_lock_bytes(root, package_lock, toolchain, source_date_epoch)?;
+        fs::write(root.join(LOCK_NAME), bytes).expect("write the project lock");
+        Ok(())
+    }
 
     fn identity() -> ToolchainIdentity {
         ToolchainIdentity {

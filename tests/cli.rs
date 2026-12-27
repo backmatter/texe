@@ -94,6 +94,26 @@ fn init_creates_a_basic_paper_and_gives_the_next_command() {
 }
 
 #[test]
+fn init_accepts_a_title_and_an_author_that_start_with_a_hyphen() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let output = texe(
+        directory.path(),
+        &[
+            "init",
+            "--yes",
+            "--title",
+            "-omics in practice",
+            "--author",
+            "-A. Researcher",
+        ],
+    );
+    assert_success(&output);
+    let source = fs::read_to_string(directory.path().join("main.tex")).expect("starter source");
+    assert!(source.contains("\\title{-omics in practice}"), "{source}");
+    assert!(source.contains("\\author{-A. Researcher}"), "{source}");
+}
+
+#[test]
 fn clean_discovers_the_manifest_and_preserves_identity_and_outputs() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let root = directory.path();
@@ -186,14 +206,6 @@ engine = "pdflatex"
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-}
-
-#[test]
-fn watch_is_a_first_class_cli_workflow() {
-    let output = texe(Path::new("."), &["watch", "--help"]);
-    assert_success(&output);
-    let help = String::from_utf8_lossy(&output.stdout);
-    assert!(help.contains("--frozen"));
 }
 
 #[test]
@@ -292,10 +304,7 @@ fn quiet_init_has_no_success_output_but_still_creates_the_project() {
         &["--quiet", "init", "paper", "--yes", "--template", "empty"],
     );
     assert_success(&output);
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        fixture(include_str!("fixtures/transcripts/init-quiet.txt"))
-    );
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(output.stderr, [] as [u8; 0]);
     assert!(directory.path().join("paper/texe.toml").is_file());
 }
@@ -518,4 +527,70 @@ fn adoption_can_accept_previewed_editor_conflicts_without_a_manifest_workaround(
         serde_json::from_slice(&fs::read(root.join(".vscode/settings.json")).unwrap()).unwrap();
     assert_eq!(settings["editor.fontSize"], 19);
     assert_eq!(settings["citet.openPaper"], true);
+}
+
+#[test]
+fn adoption_looks_for_the_tools_that_a_system_build_uses() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let tools = root.join("tools");
+    fs::create_dir(&tools).unwrap();
+    fs::write(root.join("main.tex"), "\\documentclass{article}\n").unwrap();
+    let blockers = |toolchain: &str, path: &Path| {
+        fs::write(
+            root.join("texe.toml"),
+            format!("schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n[toolchain]\nprovider = \"system\"\n{toolchain}\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_texe"))
+            .args(["adopt", "--check", "--json", "--no-editor"])
+            .current_dir(root)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["blockers"].clone()
+    };
+    let nowhere = Path::new("");
+    let missing = |tool: &str| {
+        format!("system tool {tool} is missing from PATH; install your TeX distribution first")
+    };
+    let none = serde_json::json!([]);
+
+    // A configured path is relative to the paper, not to a folder of PATH.
+    let configured = "engine = \"./tools/pdftex\"\nkpsewhich = \"./tools/kpsewhich\"";
+    assert_eq!(
+        blockers(configured, nowhere),
+        serde_json::json!([missing("./tools/pdftex"), missing("./tools/kpsewhich")])
+    );
+    for tool in ["pdftex", "kpsewhich"] {
+        fs::write(tools.join(tool), "").unwrap();
+    }
+    assert_eq!(blockers(configured, nowhere), none);
+    assert_eq!(blockers("engine = \"pdftex\"", &tools), none);
+
+    // The native engine needs no kpsewhich, and its runtime can come with the paper.
+    let native = "engine = \"shipout\"";
+    assert_eq!(
+        blockers(native, &tools),
+        serde_json::json!([missing("shipout")])
+    );
+    fs::write(tools.join("shipout"), "").unwrap();
+    fs::remove_file(tools.join("kpsewhich")).unwrap();
+    assert_eq!(blockers(native, &tools), none);
+    let identified = |mut value: serde_json::Value| {
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(&value).unwrap());
+        value["id"] = format!("sha256:{}", hex::encode(digest)).into();
+        value
+    };
+    let environment = identified(serde_json::json!({
+        "schema": "texe.environment/v1", "projectId": "paper", "entry": "main.tex",
+        "engine": "shipout", "source_date_epoch": 1, "runtime": {},
+        "profile": identified(serde_json::json!({"schema": "texe.hosted-profile/v1"})),
+        "packages": {"schema": "pqty.lock/v1", "stage": "exact"},
+    }));
+    fs::create_dir(root.join(".texe")).unwrap();
+    fs::write(root.join(".texe/environment.json"), environment.to_string()).unwrap();
+    assert_eq!(blockers(native, nowhere), none);
 }

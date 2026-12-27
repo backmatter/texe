@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::TexeError;
-use crate::config::validation::validate_relative_path;
+use crate::config::source::code;
+use crate::config::validation::{slash_path, validate_relative_path};
 use crate::config::{DEFAULT_ENGINE, DEFAULT_ENTRY, InitRequest, InitSettings, MANIFEST_NAME};
 
 /// Find the nearest `texe.toml` at or above `start`.
@@ -71,10 +72,9 @@ where
         }
         None => select_entry(directory, request, select)?,
     };
-    let hinted_engine = detect_engine_hint(&directory.join(&entry));
     let engine = match request.engine.as_deref() {
         Some(engine) => validate_engine(engine)?,
-        None => hinted_engine.unwrap_or_else(|| {
+        None => detect_engine_hint(&directory.join(&entry)).unwrap_or_else(|| {
             let root = directory
                 .canonicalize()
                 .unwrap_or_else(|_| directory.to_path_buf());
@@ -97,11 +97,7 @@ fn cliclack_select(message: &str, options: &[String], default: usize) -> Result<
     for (index, option) in options.iter().enumerate() {
         prompt = prompt.item(index, option, "");
     }
-    crate::ux::prompt(
-        prompt
-            .initial_value(default.min(options.len().saturating_sub(1)))
-            .interact(),
-    )
+    crate::ux::prompt(prompt.initial_value(default).interact())
 }
 
 fn select_entry<F>(
@@ -206,7 +202,7 @@ fn collect_tex_files(
                     path.display()
                 ))
             })?;
-            candidates.push(relative.to_path_buf());
+            candidates.push(PathBuf::from(slash_path(relative)));
         }
     }
     Ok(())
@@ -218,24 +214,7 @@ fn is_document_root(path: &Path) -> bool {
 }
 
 pub(crate) fn uncommented_source(source: &str) -> String {
-    source
-        .lines()
-        .map(|line| {
-            let mut backslashes = 0;
-            for (index, character) in line.char_indices() {
-                if character == '%' && backslashes % 2 == 0 {
-                    return &line[..index];
-                }
-                if character == '\\' {
-                    backslashes += 1;
-                } else {
-                    backslashes = 0;
-                }
-            }
-            line
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    source.lines().map(code).collect::<Vec<_>>().join("\n")
 }
 
 fn preferred_entry(entries: &[PathBuf]) -> usize {

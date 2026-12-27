@@ -30,39 +30,11 @@ use crate::package::{
 use crate::progress::{PhaseKind, Progress};
 use crate::state;
 use crate::toolchain::ResolvedToolchain;
-use bibliography::BibliographyState;
+use auxiliary::ProcessorState;
 use fidelity::RegistryMisses;
 use format::ManagedFormat;
-use index::IndexState;
 
 const MAX_CONVERGENCE_ROUNDS: usize = 16;
-
-#[derive(Debug, Clone, Copy)]
-struct AuxiliaryPassBudget {
-    completed: usize,
-    maximum: usize,
-}
-
-impl AuxiliaryPassBudget {
-    const fn new(maximum: usize) -> Self {
-        Self {
-            completed: 0,
-            maximum,
-        }
-    }
-
-    const fn next(self) -> Option<usize> {
-        if self.completed < self.maximum {
-            Some(self.completed + 1)
-        } else {
-            None
-        }
-    }
-
-    fn record_stable_environment_pass(&mut self) {
-        self.completed += 1;
-    }
-}
 
 #[allow(clippy::struct_excessive_bools)] // These are independent public CLI flags.
 #[derive(Debug, Clone, Copy, Default)]
@@ -134,12 +106,29 @@ struct BuildState {
     /// Packages added from the pqty registry in this build.
     registry_packages: BTreeSet<String>,
     engine_passes: usize,
-    bibliography: BibliographyState,
-    index: IndexState,
+    bibliography: ProcessorState,
+    index: ProcessorState,
     auxiliary_cache_key: String,
     /// Font definition questions in the trace of the last engine run.
     probes: Vec<trace::Probe>,
     languages: LanguageState,
+}
+
+impl BuildState {
+    /// Count a change of the package environment, up to the limit.
+    fn next_convergence_round(&mut self) -> Result<(), TexeError> {
+        self.convergence_rounds += 1;
+        if self.convergence_rounds > MAX_CONVERGENCE_ROUNDS {
+            return Err(not_converged());
+        }
+        Ok(())
+    }
+}
+
+fn not_converged() -> TexeError {
+    TexeError::Build(format!(
+        "package environment did not converge after {MAX_CONVERGENCE_ROUNDS} rounds"
+    ))
 }
 
 #[derive(Debug, Default)]
@@ -265,7 +254,6 @@ pub(crate) fn protected_manifest(
     Ok(effective)
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn build_project(
     project_root: &Path,
     manifest: &ProjectManifest,
@@ -355,9 +343,14 @@ fn run_build(
         return Ok(report);
     }
     if toolchain.engine == "shipout"
-        && let Some((prepared, artifact, result)) = context.warm_edit()?
+        && let Some((prepared, artifact, result)) = context.warm_edit(original_project_lock)?
     {
-        let published = publish_artifact(project_root, &artifact, prepared.project_lock())?;
+        let published = publish_artifact(
+            project_root,
+            &manifest.project.entry,
+            &artifact,
+            prepared.project_lock(),
+        )?;
         let environment_fingerprint = prepared.environment_fingerprint().to_string();
         return Ok(BuildReport {
             schema: "texe.build-report/v1".to_string(),
@@ -432,12 +425,18 @@ fn run_build(
         if portable.is_some() {
             artifact::publish_artifact_at(
                 project_root,
+                &manifest.project.entry,
                 &internal_artifact,
                 &project_lock,
                 &context.build_root.join("texe.lock"),
             )
         } else {
-            publish_artifact(project_root, &internal_artifact, &project_lock)
+            publish_artifact(
+                project_root,
+                &manifest.project.entry,
+                &internal_artifact,
+                &project_lock,
+            )
         }
     };
     let published = if protected_publication {
@@ -573,7 +572,7 @@ impl<'a> BuildContext<'a> {
                 path: directory.clone(),
                 source,
             })?;
-            mirror_project_directories(project_root, directory, &[&build_root, &texmf])?;
+            mirror_project_directories(project_root, directory)?;
         }
         Ok(Self {
             project_root,
@@ -666,7 +665,7 @@ impl<'a> BuildContext<'a> {
         if !self.manages_languages() {
             return Vec::new();
         }
-        let log = generated::text_local(log_path, generated::MAX_METADATA).unwrap_or_default();
+        let log = generated::log_local(log_path).unwrap_or_default();
         let requests = state.languages.requests.iter().cloned().collect::<Vec<_>>();
         fidelity::warnings(
             &log,
@@ -744,35 +743,28 @@ impl<'a> BuildContext<'a> {
                 frozen,
             )?;
         }
-        if frozen_packages {
+        let ensure_lock = || {
             self.tools.ensure_lock(&EnsureLockRequest {
                 project_root: self.project_root,
                 manifest: self.manifest,
                 toolchain: self.toolchain,
                 entry: &self.entry,
                 lock: &self.lock,
-                frozen: true,
+                frozen: frozen_packages,
                 registry_packages: &[],
                 progress: &self.progress,
-            })?;
+            })
+        };
+        if frozen_packages {
+            ensure_lock()?;
         } else {
             let label = if self.lock.is_file() {
                 "refreshing package lock"
             } else {
                 "resolving package lock"
             };
-            self.progress.phase(PhaseKind::Package, label, || {
-                self.tools.ensure_lock(&EnsureLockRequest {
-                    project_root: self.project_root,
-                    manifest: self.manifest,
-                    toolchain: self.toolchain,
-                    entry: &self.entry,
-                    lock: &self.lock,
-                    frozen: false,
-                    registry_packages: &[],
-                    progress: &self.progress,
-                })
-            })?;
+            self.progress
+                .phase(PhaseKind::Package, label, ensure_lock)?;
         }
         let mut environment = self.progress.phase(
             PhaseKind::Package,
@@ -814,8 +806,8 @@ impl<'a> BuildContext<'a> {
             required_runtime_providers: BTreeSet::new(),
             registry_packages: BTreeSet::new(),
             engine_passes: 0,
-            bibliography: BibliographyState::from_cache(auxiliary_cache.bibliography),
-            index: IndexState::from_cache(auxiliary_cache.index),
+            bibliography: ProcessorState::from_cache(auxiliary_cache.bibliography),
+            index: ProcessorState::from_cache(auxiliary_cache.index),
             auxiliary_cache_key,
             probes: Vec::new(),
             languages,
@@ -949,73 +941,45 @@ impl<'a> BuildContext<'a> {
 
     fn discover_packages(&self, state: &mut BuildState) -> Result<(), TexeError> {
         for round in 1..=MAX_CONVERGENCE_ROUNDS {
-            let run = self.progress.phase(
-                PhaseKind::EngineDiscovery,
-                format!("discovering runtime packages ({round}/{MAX_CONVERGENCE_ROUNDS})"),
-                || {
+            // Nonstop discovery can leave LuaTeX in an invalid recovery state
+            // after collecting several independent missing inputs. Once the
+            // package environment is stable, verify it from a fresh fail-fast
+            // invocation before treating that recovery-only crash as a
+            // document error.
+            for verify in [false, true] {
+                let label = if verify {
+                    "verifying converged package discovery".to_string()
+                } else {
+                    format!("discovering runtime packages ({round}/{MAX_CONVERGENCE_ROUNDS})")
+                };
+                let run = self.progress.phase(PhaseKind::EngineDiscovery, label, || {
                     self.run_engine(
                         &self.discovery_dir,
                         state.managed_format.as_ref(),
                         true,
-                        false,
+                        verify,
                     )
-                },
-            )?;
-            state.engine_passes += 1;
-            let trace_path = self.build_root.join("discovery.trace.json");
-            self.create_run_trace(state, &run, &trace_path, true, false)?;
-            match self.reconcile_run(state, &run, &trace_path, false)? {
-                Convergence::Stable => {
-                    if self.require_runtime_providers(state, &run, false)? {
-                        continue;
-                    }
-                    if run.status.success() {
-                        return Ok(());
-                    }
-                    // Nonstop discovery can leave LuaTeX in an invalid
-                    // recovery state after collecting several independent
-                    // missing inputs. Once the package environment is stable,
-                    // verify it from a fresh fail-fast invocation before
-                    // treating that recovery-only crash as a document error.
-                    let verified = self.progress.phase(
-                        PhaseKind::EngineDiscovery,
-                        "verifying converged package discovery",
-                        || {
-                            self.run_engine(
-                                &self.discovery_dir,
-                                state.managed_format.as_ref(),
-                                true,
-                                true,
-                            )
-                        },
-                    )?;
-                    state.engine_passes += 1;
-                    self.create_run_trace(state, &verified, &trace_path, true, false)?;
-                    match self.reconcile_run(state, &verified, &trace_path, false)? {
-                        Convergence::Changed => {
-                            state.convergence_rounds += 1;
-                            self.refresh_environment(state)?;
-                        }
-                        Convergence::Stable => {
-                            if self.require_runtime_providers(state, &verified, false)? {
-                                continue;
-                            }
-                            if verified.status.success() {
-                                return Ok(());
-                            }
-                            return Err(self.engine_failure(&verified));
-                        }
-                    }
-                }
-                Convergence::Changed => {
-                    state.convergence_rounds += 1;
+                })?;
+                state.engine_passes += 1;
+                let trace_path = self.build_root.join("discovery.trace.json");
+                self.create_run_trace(state, &run, &trace_path, true, false)?;
+                if self.reconcile_run(state, &run, &trace_path, false)? == Convergence::Changed {
+                    state.next_convergence_round()?;
                     self.refresh_environment(state)?;
+                    break;
+                }
+                if self.require_runtime_providers(state, &run, false)? {
+                    break;
+                }
+                if run.status.success() {
+                    return Ok(());
+                }
+                if verify {
+                    return Err(self.engine_failure(&run));
                 }
             }
         }
-        Err(TexeError::Build(format!(
-            "package environment did not converge after {MAX_CONVERGENCE_ROUNDS} rounds"
-        )))
+        Err(not_converged())
     }
 
     /// Run engine passes until the auxiliary state stops moving.
@@ -1035,24 +999,15 @@ impl<'a> BuildContext<'a> {
     ) -> Result<(PathBuf, Vec<Diagnostic>), TexeError> {
         let mut previous_auxiliary = Some(auxiliary_snapshot(&self.output_dir)?);
         let mut artifact: Option<PathBuf> = None;
-        let mut pass_budget = AuxiliaryPassBudget::new(self.manifest.toolchain.max_passes);
-        loop {
-            let Some(pass) = pass_budget.next() else {
-                return Err(TexeError::Build(format!(
-                    "{} auxiliary state did not stabilize after {} frozen passes{}",
-                    self.toolchain.engine,
-                    self.manifest.toolchain.max_passes,
-                    artifact.as_ref().map_or_else(String::new, |path| format!(
-                        " (latest artifact: {})",
-                        path.display()
-                    ))
-                )));
-            };
+        let max_passes = self.manifest.toolchain.max_passes;
+        let mut stable_passes = 0;
+        while stable_passes < max_passes {
             let run = self.progress.phase(
                 PhaseKind::EngineFinal,
                 format!(
-                    "frozen {} pass {pass}/{}",
-                    self.toolchain.engine, self.manifest.toolchain.max_passes
+                    "frozen {} pass {}/{max_passes}",
+                    self.toolchain.engine,
+                    stable_passes + 1
                 ),
                 || self.run_engine(&self.output_dir, state.managed_format.as_ref(), false, true),
             )?;
@@ -1067,13 +1022,7 @@ impl<'a> BuildContext<'a> {
                     }
                 }
                 Convergence::Changed => {
-                    state.convergence_rounds += 1;
-                    if state.convergence_rounds > MAX_CONVERGENCE_ROUNDS {
-                        return Err(TexeError::Build(format!(
-                            "package environment did not converge after \
-                             {MAX_CONVERGENCE_ROUNDS} rounds"
-                        )));
-                    }
+                    state.next_convergence_round()?;
                     self.refresh_environment(state)?;
                     // The environment the last pass ran against is gone, so
                     // nothing it wrote is evidence of stability.
@@ -1084,7 +1033,7 @@ impl<'a> BuildContext<'a> {
             if !run.status.success() {
                 return Err(self.engine_failure(&run));
             }
-            pass_budget.record_stable_environment_pass();
+            stable_passes += 1;
             artifact = find_artifact(&self.output_dir, &self.manifest.project.entry);
             if self.process_auxiliary_tools(state, &run)? {
                 // A processor just rewrote derived state. Compare the next pass
@@ -1102,13 +1051,21 @@ impl<'a> BuildContext<'a> {
             }
             previous_auxiliary = Some(auxiliary);
         }
+        Err(TexeError::Build(format!(
+            "{} auxiliary state did not stabilize after {max_passes} frozen passes{}",
+            self.toolchain.engine,
+            artifact.map_or_else(String::new, |path| format!(
+                " (latest artifact: {})",
+                path.display()
+            ))
+        )))
     }
 
     /// Why a successful engine run left no PDF or DVI. An empty document is the
     /// usual cause.
     fn missing_artifact(&self, run: &EngineRun) -> TexeError {
-        let log = fs::read(&run.log_path).unwrap_or_default();
-        let empty = crate::diagnostics::log::says_no_pages(&String::from_utf8_lossy(&log));
+        let log = generated::log_local(&run.log_path).unwrap_or_default();
+        let empty = crate::diagnostics::log::says_no_pages(&log);
         if empty || has_no_pages(&run.diagnostics) {
             return self.no_pages(&run.log_path, &run.diagnostics);
         }
@@ -1243,8 +1200,8 @@ impl<'a> BuildContext<'a> {
             &state.environment.fingerprint,
         )?;
         if auxiliary_cache_key != state.auxiliary_cache_key {
-            state.bibliography = BibliographyState::default();
-            state.index = IndexState::default();
+            state.bibliography = ProcessorState::default();
+            state.index = ProcessorState::default();
             state.auxiliary_cache_key = auxiliary_cache_key;
         }
         state.managed_format = format::ensure(
@@ -1287,12 +1244,7 @@ impl<'a> BuildContext<'a> {
         if providers.is_empty() && !languages_changed {
             return Ok(false);
         }
-        state.convergence_rounds += 1;
-        if state.convergence_rounds > MAX_CONVERGENCE_ROUNDS {
-            return Err(TexeError::Build(format!(
-                "package environment did not converge after {MAX_CONVERGENCE_ROUNDS} rounds"
-            )));
-        }
+        state.next_convergence_round()?;
         if !providers.is_empty() {
             self.progress.phase(
                 PhaseKind::Package,

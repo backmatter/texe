@@ -212,7 +212,10 @@ impl TexeError {
                 "free disk space, or run `texe clean` to remove derived files, then build again",
             ),
             Self::Diagnostic(failure) => failure.action(),
-            Self::Io { .. } | Self::Json { .. } | Self::Spawn { .. } => {
+            Self::Json { .. } => {
+                Some("correct the named file or restore it, then run the command again")
+            }
+            Self::Io { .. } | Self::Spawn { .. } => {
                 Some("check the named path and permissions, then try again")
             }
         }
@@ -238,6 +241,17 @@ mod tests {
 
         let build = TexeError::Build("connection diagram is invalid".to_string());
         assert_eq!(build.category(), ErrorCategory::Build);
+    }
+
+    #[test]
+    fn invalid_json_is_not_answered_with_advice_about_permissions() {
+        let error = TexeError::Json {
+            path: "texe.lock".into(),
+            source: serde_json::from_str::<()>("{").unwrap_err(),
+        };
+        let action = error.action().unwrap();
+        assert!(!action.contains("permissions"), "{action}");
+        assert!(action.contains("restore"), "{action}");
     }
 
     #[test]
