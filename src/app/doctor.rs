@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::app::output::{human_bytes, human_count, print_json};
 use crate::app::project::{ProjectContext, load_project, resolve_components, verification_policy};
+use crate::cli::DoctorArgs;
 use crate::toolchain::{self, VerificationPolicy, executable_version};
 use crate::{TexeError, state, ux};
 
@@ -24,25 +25,23 @@ pub(super) struct DoctorReport {
     pub(super) engine_roots: Vec<PathBuf>,
     pub(super) toolchain_verification: VerificationPolicy,
 }
+
 pub(super) fn run_doctor(
-    project: Option<&Path>,
-    verify_toolchain: bool,
-    offline: bool,
-    accept_downloads: bool,
+    args: &DoctorArgs,
     presentation: ux::Presentation,
 ) -> Result<(), TexeError> {
-    let verification = verification_policy(verify_toolchain);
-    let context = load_project(project)?;
+    let verification = verification_policy(args.verify_toolchain);
+    let context = load_project(args.project.as_deref())?;
     let build_root = context.root.join(&context.manifest.project.build_dir);
     confirm_first_download(
         &context,
         &build_root,
-        offline,
-        accept_downloads,
+        args.offline,
+        args.yes,
         false,
         presentation,
     )?;
-    let (toolchain, tools) = resolve_components(&context, verification, offline)?;
+    let (toolchain, tools) = resolve_components(&context, verification, args.offline)?;
     let report = DoctorReport {
         schema: "texe.doctor-report/v1".to_string(),
         project_root: context.root,

@@ -209,14 +209,6 @@ engine = "pdflatex"
 }
 
 #[test]
-fn watch_is_a_first_class_cli_workflow() {
-    let output = texe(Path::new("."), &["watch", "--help"]);
-    assert_success(&output);
-    let help = String::from_utf8_lossy(&output.stdout);
-    assert!(help.contains("--frozen"));
-}
-
-#[test]
 fn redirected_bare_texe_never_prompts_and_fails_with_the_help() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let output = texe(directory.path(), &[]);
@@ -312,10 +304,7 @@ fn quiet_init_has_no_success_output_but_still_creates_the_project() {
         &["--quiet", "init", "paper", "--yes", "--template", "empty"],
     );
     assert_success(&output);
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        fixture(include_str!("fixtures/transcripts/init-quiet.txt"))
-    );
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(output.stderr, [] as [u8; 0]);
     assert!(directory.path().join("paper/texe.toml").is_file());
 }
@@ -561,25 +550,35 @@ fn adoption_looks_for_the_tools_that_a_system_build_uses() {
             .unwrap();
         assert_success(&output);
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        report["blockers"].as_array().unwrap().clone()
+        report["blockers"].clone()
     };
     let nowhere = Path::new("");
+    let missing = |tool: &str| {
+        format!("system tool {tool} is missing from PATH; install your TeX distribution first")
+    };
+    let none = serde_json::json!([]);
 
     // A configured path is relative to the paper, not to a folder of PATH.
     let configured = "engine = \"./tools/pdftex\"\nkpsewhich = \"./tools/kpsewhich\"";
-    assert_eq!(blockers(configured, nowhere).len(), 2);
+    assert_eq!(
+        blockers(configured, nowhere),
+        serde_json::json!([missing("./tools/pdftex"), missing("./tools/kpsewhich")])
+    );
     for tool in ["pdftex", "kpsewhich"] {
         fs::write(tools.join(tool), "").unwrap();
     }
-    assert!(blockers(configured, nowhere).is_empty());
-    assert!(blockers("engine = \"pdftex\"", &tools).is_empty());
+    assert_eq!(blockers(configured, nowhere), none);
+    assert_eq!(blockers("engine = \"pdftex\"", &tools), none);
 
     // The native engine needs no kpsewhich, and its runtime can come with the paper.
     let native = "engine = \"shipout\"";
-    assert_eq!(blockers(native, &tools).len(), 1);
+    assert_eq!(
+        blockers(native, &tools),
+        serde_json::json!([missing("shipout")])
+    );
     fs::write(tools.join("shipout"), "").unwrap();
     fs::remove_file(tools.join("kpsewhich")).unwrap();
-    assert!(blockers(native, &tools).is_empty());
+    assert_eq!(blockers(native, &tools), none);
     let identified = |mut value: serde_json::Value| {
         let digest = <sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(&value).unwrap());
         value["id"] = format!("sha256:{}", hex::encode(digest)).into();
@@ -593,5 +592,5 @@ fn adoption_looks_for_the_tools_that_a_system_build_uses() {
     }));
     fs::create_dir(root.join(".texe")).unwrap();
     fs::write(root.join(".texe/environment.json"), environment.to_string()).unwrap();
-    assert!(blockers(native, nowhere).is_empty());
+    assert_eq!(blockers(native, nowhere), none);
 }

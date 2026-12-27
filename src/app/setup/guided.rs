@@ -1,30 +1,12 @@
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use crate::app::build_command::run_build_in_flow;
-use crate::app::setup::init::{InitCommand, InitIntegrations, quoted_path, run_init};
+use crate::app::setup::init::{quoted_path, run_init};
 use crate::build::BuildOptions;
-use crate::cli::TemplateChoice;
+use crate::cli::{InitArgs, TemplateChoice};
 use crate::integrations;
 use crate::{TexeError, ux};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GuidedTemplate {
-    Basic,
-    Empty,
-}
-
-impl fmt::Display for GuidedTemplate {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Basic => {
-                "Basic scientific paper (Recommended) — sections, examples, and bibliography"
-            }
-            Self::Empty => "Empty document — only title, author, and a blank document",
-        })
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupReview {
@@ -34,23 +16,12 @@ enum SetupReview {
     Cancel,
 }
 
-impl fmt::Display for SetupReview {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::CreateAndBuild => "Create paper and build its first PDF (Recommended)",
-            Self::CreateOnly => "Create files without downloading or building",
-            Self::Back => "Go back and change answers",
-            Self::Cancel => "Cancel without creating files",
-        })
-    }
-}
-
 #[derive(Debug, Clone)]
 struct GuidedSetup {
     name: String,
     title: String,
     author: String,
-    template: GuidedTemplate,
+    template: TemplateChoice,
     git: bool,
     vscode: bool,
 }
@@ -105,16 +76,16 @@ fn prompt_guided_setup(current: &Path) -> Result<GuidedSetup, TexeError> {
     let template = ux::prompt(
         cliclack::select("Starting document")
             .item(
-                GuidedTemplate::Basic,
+                TemplateChoice::Basic,
                 "Basic scientific paper",
                 "Recommended",
             )
             .item(
-                GuidedTemplate::Empty,
+                TemplateChoice::Empty,
                 "Empty document",
                 "minimal starting point",
             )
-            .initial_value(GuidedTemplate::Basic)
+            .initial_value(TemplateChoice::Basic)
             .interact(),
     )?;
     let git = ux::prompt(
@@ -172,27 +143,24 @@ fn create_guided_project(
     let path = PathBuf::from(&setup.name);
     let create = cliclack::spinner().with_template("{msg} · {elapsed_precise}");
     create.start("Creating project files");
-    let result = run_init(InitCommand {
-        path: path.clone(),
-        entry: Some(PathBuf::from("main.tex")),
-        engine: Some("pdflatex".to_string()),
-        title: Some(setup.title),
-        author: Some(setup.author),
-        template: Some(match setup.template {
-            GuidedTemplate::Basic => TemplateChoice::Basic,
-            GuidedTemplate::Empty => TemplateChoice::Empty,
-        }),
-        yes: true,
-        integrations: InitIntegrations {
+    let result = run_init(
+        &InitArgs {
+            path: path.clone(),
+            entry: Some(PathBuf::from("main.tex")),
+            engine: Some("pdflatex".to_string()),
+            title: Some(setup.title),
+            author: Some(setup.author),
+            template: Some(setup.template),
+            yes: true,
             git: setup.git,
             vscode: setup.vscode,
-            open_vscode: false,
         },
-        presentation: ux::Presentation {
+        false,
+        ux::Presentation {
             quiet: true,
             ..presentation
         },
-    });
+    );
     let integration_messages = match result {
         Ok(messages) => messages,
         Err(error) => {
@@ -329,8 +297,8 @@ fn command_available(command: &str) -> bool {
 
 fn show_setup_review(current: &Path, setup: &GuidedSetup) -> Result<(), TexeError> {
     let template = match setup.template {
-        GuidedTemplate::Basic => "Basic scientific paper",
-        GuidedTemplate::Empty => "Empty document",
+        TemplateChoice::Basic => "Basic scientific paper",
+        TemplateChoice::Empty => "Empty document",
     };
     let author = if setup.author.trim().is_empty() {
         "add later"

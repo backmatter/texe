@@ -9,6 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 pub(crate) const ACTIVE: &str = ".texe/environment.json";
@@ -22,18 +23,15 @@ fn read(path: &Path) -> Result<Vec<u8>, TexeError> {
     })
 }
 fn parse(path: &Path) -> Result<Value, TexeError> {
-    if fs::metadata(path)
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
         .map_err(|source| TexeError::Io {
             path: path.to_owned(),
             source,
-        })?
-        .len()
-        > 64 * 1024 * 1024
-    {
-        return Err(error("Environment metadata is too large"));
-    }
-    let bytes = read(path)?;
-    if bytes.len() > 64 * 1024 * 1024 {
+        })?;
+    if bytes.len() as u64 > LIMIT {
         return Err(error("Environment metadata is too large"));
     }
     serde_json::from_slice(&bytes).map_err(|source| TexeError::Json {
@@ -660,7 +658,7 @@ manager = "custom-pqty"
             caches: Vec::new(),
             freed_bytes: 0,
         };
-        crate::clean::clean_project(root, &manifest, &mut report).unwrap();
+        crate::clean::clean_project(root, &manifest, true, &mut report).unwrap();
         assert!(!lock.exists());
         let active = super::active(root)
             .unwrap()

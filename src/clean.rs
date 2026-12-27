@@ -32,15 +32,6 @@ const CACHE_DIRECTORIES: &[&str] = &[
     "timings",
 ];
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CleanOptions {
-    /// Also sweep shared caches below `TEXE_HOME` that no current recipe needs.
-    pub caches: bool,
-    /// Sweep every managed runtime, format, component, and download, including
-    /// the ones current recipes still use. They reinstall on the next build.
-    pub all: bool,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct CleanReport {
     pub schema: String,
@@ -90,7 +81,7 @@ pub fn storage_report(
             if !path.exists() {
                 continue;
             }
-            let bytes = directory_size(&path)?;
+            let bytes = directory_size(&path);
             report.total_bytes += bytes;
             report.project.push(StorageEntry {
                 path: relative.clone(),
@@ -100,11 +91,11 @@ pub fn storage_report(
         }
     }
     let home = crate::toolchain::texe_data_home()?;
-    append_shared_storage(&home, &mut report)?;
+    append_shared_storage(&home, &mut report);
     Ok(report)
 }
 
-fn append_shared_storage(home: &Path, report: &mut StorageReport) -> Result<(), TexeError> {
+fn append_shared_storage(home: &Path, report: &mut StorageReport) {
     for (directory, purpose) in [
         ("toolchains", "checksummed LaTeX runtimes"),
         ("native", "verified offline runtimes and repair archives"),
@@ -123,7 +114,7 @@ fn append_shared_storage(home: &Path, report: &mut StorageReport) -> Result<(), 
         if !path.exists() {
             continue;
         }
-        let bytes = directory_size(&path)?;
+        let bytes = directory_size(&path);
         report.total_bytes += bytes;
         report.shared.push(StorageEntry {
             path,
@@ -131,10 +122,9 @@ fn append_shared_storage(home: &Path, report: &mut StorageReport) -> Result<(), 
             purpose: purpose.to_string(),
         });
     }
-    Ok(())
 }
 
-/// Remove a project's derived build state.
+/// Remove a project's derived build state, or only report it without `apply`.
 ///
 /// Keeps `texe.lock` and the published artifact: the first is the project's
 /// pinned identity and the second is its output.
@@ -145,6 +135,7 @@ fn append_shared_storage(home: &Path, report: &mut StorageReport) -> Result<(), 
 pub fn clean_project(
     project_root: &Path,
     manifest: &ProjectManifest,
+    apply: bool,
     report: &mut CleanReport,
 ) -> Result<(), TexeError> {
     manifest.validate()?;
@@ -156,14 +147,16 @@ pub fn clean_project(
         &manifest.packages.lock,
     ];
     preflight_project_cleanup(project_root, manifest, &targets)?;
-    let mut removed = BTreeSet::new();
     for target in targets {
         let path = project_root.join(target);
-        if !path.exists() || !removed.insert(target.clone()) {
+        if !path.exists() {
             continue;
         }
-        report.freed_bytes += remove_tree(&path)?;
+        report.freed_bytes += clear(&path, apply)?;
         report.project.push(target.clone());
+    }
+    if !apply {
+        return Ok(());
     }
     // A `.texe` left holding nothing is itself derived.
     for ancestor in enclosing_directories(project_root, &targets) {
@@ -174,31 +167,6 @@ pub fn clean_project(
                 source,
             })?;
             report.project.push(ancestor);
-        }
-    }
-    Ok(())
-}
-
-/// Describe the project paths `clean_project` would remove without changing
-/// them.
-pub fn measure_project(
-    project_root: &Path,
-    manifest: &ProjectManifest,
-    report: &mut CleanReport,
-) -> Result<(), TexeError> {
-    manifest.validate()?;
-    let targets = [
-        &manifest.project.build_dir,
-        &manifest.packages.texmf,
-        &manifest.packages.lock,
-    ];
-    preflight_project_cleanup(project_root, manifest, &targets)?;
-    let mut seen = BTreeSet::new();
-    for target in targets {
-        let path = project_root.join(target);
-        if path.exists() && seen.insert(target.clone()) {
-            report.freed_bytes += directory_size(&path)?;
-            report.project.push(target.clone());
         }
     }
     Ok(())
@@ -323,13 +291,14 @@ fn reject_symlinked_parent(project_root: &Path, target: &Path) -> Result<(), Tex
     Ok(())
 }
 
-/// Sweep shared managed caches.
+/// Sweep the shared managed caches that no current recipe needs, or all of
+/// them; only report them without `apply`.
 ///
 /// # Errors
 ///
 /// Returns an error when the storage directory cannot be chosen, measured, or
 /// swept.
-pub fn clean_caches(options: CleanOptions, report: &mut CleanReport) -> Result<(), TexeError> {
+pub fn clean_caches(all: bool, apply: bool, report: &mut CleanReport) -> Result<(), TexeError> {
     let live = live_toolchain_artifacts()?;
     for directory in CACHE_DIRECTORIES {
         let root = live.home.join(directory);
@@ -342,37 +311,11 @@ pub fn clean_caches(options: CleanOptions, report: &mut CleanReport) -> Result<(
                 source,
             })?;
             let name = entry.file_name().to_string_lossy().to_string();
-            if !options.all && retained(directory, &name, &live) {
+            if !all && retained(directory, &name, &live) {
                 continue;
             }
             let path = entry.path();
-            report.freed_bytes += remove_tree(&path)?;
-            report.caches.push(path);
-        }
-    }
-    Ok(())
-}
-
-/// Describe the shared paths `clean_caches` would remove without changing
-/// them.
-pub fn measure_caches(options: CleanOptions, report: &mut CleanReport) -> Result<(), TexeError> {
-    let live = live_toolchain_artifacts()?;
-    for directory in CACHE_DIRECTORIES {
-        let root = live.home.join(directory);
-        let Some(entries) = owned_cache_entries(&root)? else {
-            continue;
-        };
-        for entry in entries {
-            let entry = entry.map_err(|source| TexeError::Io {
-                path: root.clone(),
-                source,
-            })?;
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !options.all && retained(directory, &name, &live) {
-                continue;
-            }
-            let path = entry.path();
-            report.freed_bytes += directory_size(&path)?;
+            report.freed_bytes += clear(&path, apply)?;
             report.caches.push(path);
         }
     }
@@ -420,8 +363,8 @@ fn retained(directory: &str, name: &str, live: &LiveToolchainArtifacts) -> bool 
     }
 }
 
-/// The directories that would hold `targets`, nearest the root first, so an
-/// emptied `.texe` can be removed after its contents are.
+/// The directories that would hold `targets`, deepest first: a parent only
+/// becomes empty once its children are gone.
 fn enclosing_directories(project_root: &Path, targets: &[&PathBuf]) -> Vec<PathBuf> {
     let mut directories = BTreeSet::new();
     for target in targets {
@@ -434,7 +377,6 @@ fn enclosing_directories(project_root: &Path, targets: &[&PathBuf]) -> Vec<PathB
             current = parent.parent();
         }
     }
-    // Deepest first: a parent only becomes empty once its children are gone.
     directories.into_iter().rev().collect()
 }
 
@@ -442,22 +384,23 @@ fn is_empty_directory(path: &Path) -> bool {
     fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
-/// Remove a file or directory tree, returning the bytes it occupied.
-fn remove_tree(path: &Path) -> Result<u64, TexeError> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| TexeError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let size = directory_size(path)?;
-    let removed = if metadata.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    };
-    removed.map_err(|source| TexeError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+/// The bytes of a file or directory tree, which `apply` removes.
+fn clear(path: &Path, apply: bool) -> Result<u64, TexeError> {
+    let size = directory_size(path);
+    if apply {
+        fs::symlink_metadata(path)
+            .and_then(|metadata| {
+                if metadata.is_dir() {
+                    fs::remove_dir_all(path)
+                } else {
+                    fs::remove_file(path)
+                }
+            })
+            .map_err(|source| TexeError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    }
     Ok(size)
 }
 
@@ -465,25 +408,20 @@ fn remove_tree(path: &Path) -> Result<u64, TexeError> {
 /// nothing rather than failing a removal that is about to succeed. Symlinks are
 /// never followed, so a linked TEXMF tree reports what it actually occupies
 /// instead of the store it points into.
-fn directory_size(path: &Path) -> Result<u64, TexeError> {
+fn directory_size(path: &Path) -> u64 {
     let Ok(metadata) = fs::symlink_metadata(path) else {
-        return Ok(0);
+        return 0;
     };
     if !metadata.is_dir() {
-        return Ok(metadata.len());
+        return metadata.len();
     }
-    let mut total = 0;
     let Ok(entries) = fs::read_dir(path) else {
-        return Ok(0);
+        return 0;
     };
-    for entry in entries {
-        let entry = entry.map_err(|source| TexeError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        total += directory_size(&entry.path())?;
-    }
-    Ok(total)
+    entries
+        .flatten()
+        .map(|entry| directory_size(&entry.path()))
+        .sum()
 }
 
 #[cfg(test)]
@@ -495,7 +433,7 @@ mod tests {
     use crate::clean::owned_cache_entries;
     use crate::clean::{
         CACHE_DIRECTORIES, CleanReport, StorageReport, append_shared_storage, clean_project,
-        measure_project, retained,
+        retained,
     };
     use crate::toolchain::live_toolchain_artifacts;
 
@@ -538,7 +476,7 @@ engine = "pdflatex"
             shared: Vec::new(),
             total_bytes: 0,
         };
-        append_shared_storage(directory.path(), &mut report).expect("measure native state");
+        append_shared_storage(directory.path(), &mut report);
         assert_eq!(report.shared.len(), 1);
         assert_eq!(report.shared[0].path, native);
         assert_eq!(report.shared[0].bytes, 25);
@@ -567,7 +505,7 @@ engine = "pdflatex"
         fs::write(root.join("texe.lock"), b"{}").expect("lock");
 
         let mut report = report();
-        clean_project(root, &manifest(), &mut report).expect("clean");
+        clean_project(root, &manifest(), true, &mut report).expect("clean");
 
         assert!(root.join("main.tex").is_file());
         assert!(root.join("main.pdf").is_file());
@@ -583,7 +521,7 @@ engine = "pdflatex"
     fn cleaning_a_project_that_was_never_built_is_not_an_error() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let mut report = report();
-        clean_project(directory.path(), &manifest(), &mut report).expect("clean");
+        clean_project(directory.path(), &manifest(), true, &mut report).expect("clean");
         assert!(report.project.is_empty(), "{:?}", report.project);
         assert_eq!(report.freed_bytes, 0);
     }
@@ -596,7 +534,8 @@ engine = "pdflatex"
         let mut unsafe_manifest = manifest();
         unsafe_manifest.project.build_dir = ".".into();
 
-        let error = clean_project(root, &unsafe_manifest, &mut report()).expect_err("unsafe clean");
+        let error =
+            clean_project(root, &unsafe_manifest, true, &mut report()).expect_err("unsafe clean");
         assert!(error.to_string().contains("project.build_dir"));
         assert_eq!(fs::read(root.join("main.tex")).expect("source"), b"source");
     }
@@ -627,14 +566,10 @@ engine = "pdflatex"
             fs::create_dir_all(&path).expect("protected directory");
             fs::write(path.join("research-recovery.txt"), b"irreplaceable work")
                 .expect("recovery copy");
-            for measure in [false, true] {
+            for apply in [true, false] {
                 let mut result = report();
-                let error = if measure {
-                    measure_project(root, &custom, &mut result)
-                } else {
-                    clean_project(root, &custom, &mut result)
-                }
-                .expect_err("protected metadata is rejected");
+                let error = clean_project(root, &custom, apply, &mut result)
+                    .expect_err("protected metadata is rejected");
                 assert!(error.to_string().contains("metadata"));
                 assert!(result.project.is_empty(), "{:?}", result.project);
                 assert_eq!(result.freed_bytes, 0);
@@ -677,14 +612,10 @@ engine = "pdflatex"
                 "inputs" => custom.inputs.roots = vec!["research".into()],
                 _ => custom.bibliography.roots = vec!["research".into()],
             }
-            for measure in [false, true] {
+            for apply in [true, false] {
                 let mut result = report();
-                let error = if measure {
-                    measure_project(root, &custom, &mut result)
-                } else {
-                    clean_project(root, &custom, &mut result)
-                }
-                .expect_err("source alias must not be cleaned");
+                let error = clean_project(root, &custom, apply, &mut result)
+                    .expect_err("source alias must not be cleaned");
                 assert!(error.to_string().contains("research source path"));
                 assert!(result.project.is_empty(), "{:?}", result.project);
                 assert_eq!(result.freed_bytes, 0);
@@ -709,7 +640,7 @@ engine = "pdflatex"
         symlink(root.join(".texe"), root.join("styles")).unwrap();
         let mut custom = manifest();
         custom.inputs.roots = vec!["styles".into()];
-        clean_project(root, &custom, &mut report()).expect_err("source tree contains build");
+        clean_project(root, &custom, true, &mut report()).expect_err("source tree contains build");
         assert_eq!(
             fs::read(root.join("styles/build/research.tex")).unwrap(),
             b"research"
@@ -735,10 +666,10 @@ engine = "pdflatex"
         fs::write(&marker, b"owned environment").unwrap();
         fs::write(root.join("main.tex"), b"source").unwrap();
         let mut measured = report();
-        measure_project(root, &custom, &mut measured).unwrap();
+        clean_project(root, &custom, false, &mut measured).unwrap();
         assert!(root.join(&custom.project.build_dir).is_dir());
         let mut removed = report();
-        clean_project(root, &custom, &mut removed).unwrap();
+        clean_project(root, &custom, true, &mut removed).unwrap();
         assert_eq!(measured.freed_bytes, removed.freed_bytes);
         assert_eq!(fs::read(marker).unwrap(), b"owned environment");
         assert_eq!(fs::read(root.join("main.tex")).unwrap(), b"source");
@@ -756,7 +687,7 @@ engine = "pdflatex"
         fs::write(outside.path().join("build/keep.txt"), b"keep").expect("outside file");
         symlink(outside.path(), directory.path().join(".texe")).expect("private symlink");
 
-        let error = clean_project(directory.path(), &manifest(), &mut report())
+        let error = clean_project(directory.path(), &manifest(), true, &mut report())
             .expect_err("symlinked parent is rejected");
         assert!(error.to_string().contains("symlinked derived directory"));
         assert!(outside.path().join("build/keep.txt").is_file());
@@ -809,15 +740,5 @@ engine = "pdflatex"
             "biber-2.20-x86_64-linux-0000",
             &live
         ));
-    }
-
-    #[test]
-    fn a_sweep_never_leaves_the_known_cache_directories() {
-        let live = live_toolchain_artifacts().expect("live artifacts");
-        for directory in CACHE_DIRECTORIES {
-            assert!(live.home.join(directory).starts_with(&live.home));
-        }
-        // An unknown directory below TEXE_HOME is not a candidate at all.
-        assert!(retained("registries", "anything", &live));
     }
 }

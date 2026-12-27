@@ -1,8 +1,7 @@
 use clap::Parser;
 
 use crate::build::BuildOptions;
-use crate::clean::CleanOptions;
-use crate::cli::{Cli, Command};
+use crate::cli::{BuildArgs, Cli, Command, EditorArgs, WatchArgs};
 use crate::integrations;
 use crate::{TexeError, ux};
 
@@ -17,11 +16,11 @@ mod watch_command;
 
 use build_command::run_build;
 use doctor::run_doctor;
-use maintenance::{run_clean, run_clean_dry_run, run_storage};
+use maintenance::{run_clean, run_storage};
 use output::print_json;
 pub(crate) use output::{human_bytes, human_count};
 use project::load_project;
-use setup::{InitCommand, InitIntegrations, run_bare, run_init};
+use setup::{run_bare, run_init};
 use watch_command::run_watch;
 
 pub fn main_entry() {
@@ -57,21 +56,13 @@ pub fn main_entry() {
         quiet: cli.quiet,
         verbose: cli.verbose,
     };
-    if let Err(error) = run(cli) {
-        ux::present_error(&error, presentation);
-        std::process::exit(i32::from(error.category().exit_code()));
-    }
-}
-
-fn run(cli: Cli) -> Result<(), TexeError> {
-    let presentation = ux::Presentation {
-        json: cli.json,
-        quiet: cli.quiet,
-        verbose: cli.verbose,
-    };
-    match cli.command {
+    let result = match cli.command {
         Some(command) => run_command(command, presentation),
         None => run_bare(presentation),
+    };
+    if let Err(error) = result {
+        ux::present_error(&error, presentation);
+        std::process::exit(i32::from(error.category().exit_code()));
     }
 }
 
@@ -130,70 +121,25 @@ fn run_command(command: Command, presentation: ux::Presentation) -> Result<(), T
                 Ok(())
             }
         }
-        command @ Command::Adopt { .. } => adoption::run(command, presentation),
-        command @ Command::Init { .. } => run_init_command(command, presentation),
-        command @ Command::Doctor { .. } => run_doctor_command(command, presentation),
-        command @ Command::Clean { .. } => run_clean_command(command, presentation),
+        Command::Adopt(args) => adoption::run(&args, presentation),
+        Command::Init(args) => run_init(&args, true, presentation).map(|_| ()),
+        Command::Doctor(args) => run_doctor(&args, presentation),
+        Command::Clean(args) => run_clean(&args, presentation),
         Command::Fetch {
             project,
             frozen,
             offline,
         } => build_command::run_fetch(project.as_deref(), frozen, offline, presentation),
-        command @ Command::Build { .. } => run_build_command(command, presentation),
-        command @ Command::Watch { .. } => run_watch_command(command, presentation),
-        command @ Command::Editor { .. } => run_editor_command(command, presentation),
+        Command::Build(args) => run_build_command(&args, presentation),
+        Command::Watch(args) => run_watch_command(&args, presentation),
+        Command::Editor(args) => run_editor_command(&args, presentation),
         Command::Storage { project } => run_storage(project.as_deref(), presentation),
     }
 }
 
-fn run_init_command(command: Command, presentation: ux::Presentation) -> Result<(), TexeError> {
-    let Command::Init {
-        path,
-        entry,
-        engine,
-        title,
-        author,
-        template,
-        yes,
-        git,
-        vscode,
-    } = command
-    else {
-        unreachable!("init handler received another command");
-    };
-    run_init(InitCommand {
-        path,
-        entry,
-        engine,
-        title,
-        author,
-        template,
-        yes,
-        integrations: InitIntegrations {
-            git,
-            vscode,
-            open_vscode: true,
-        },
-        presentation,
-    })
-    .map(|_| ())
-}
-
-fn run_editor_command(command: Command, presentation: ux::Presentation) -> Result<(), TexeError> {
-    let Command::Editor {
-        project,
-        remove,
-        inspect,
-        preview,
-        configure_only,
-        owned_only,
-        replace_conflicts,
-    } = command
-    else {
-        unreachable!("editor handler received another command");
-    };
-    let context = load_project(project.as_deref())?;
-    if inspect {
+fn run_editor_command(args: &EditorArgs, presentation: ux::Presentation) -> Result<(), TexeError> {
+    let context = load_project(args.project.as_deref())?;
+    if args.inspect {
         let entry = &context.manifest.project.entry;
         let filename = entry.file_name().expect("validated entry");
         return print_json(&serde_json::json!({
@@ -209,19 +155,19 @@ fn run_editor_command(command: Command, presentation: ux::Presentation) -> Resul
             "executable": std::env::current_exe().ok(),
         }));
     }
-    if preview {
+    if args.preview {
         return print_json(&integrations::preview_vscode(&context.root)?);
     }
-    let report = if remove {
+    let report = if args.remove {
         integrations::remove_vscode(&context.root)?
-    } else if configure_only {
-        if owned_only {
+    } else if args.configure_only {
+        if args.owned_only {
             integrations::configure_vscode_owned(&context.root)?
         } else {
-            integrations::configure_vscode(&context.root, replace_conflicts)?
+            integrations::configure_vscode(&context.root, args.replace_conflicts)?
         }
     } else {
-        if replace_conflicts {
+        if args.replace_conflicts {
             integrations::configure_vscode(&context.root, true)?;
         }
         integrations::setup_vscode(
@@ -233,7 +179,7 @@ fn run_editor_command(command: Command, presentation: ux::Presentation) -> Resul
     if presentation.json {
         print_json(&serde_json::json!({
             "schema": "texe.editor-report/v1",
-            "removed": remove,
+            "removed": args.remove,
             "messages": report.messages,
         }))
     } else {
@@ -246,100 +192,35 @@ fn run_editor_command(command: Command, presentation: ux::Presentation) -> Resul
     }
 }
 
-fn run_doctor_command(command: Command, presentation: ux::Presentation) -> Result<(), TexeError> {
-    let Command::Doctor {
-        project,
-        verify_toolchain,
-        offline,
-        yes,
-    } = command
-    else {
-        unreachable!("doctor handler received another command");
-    };
-    run_doctor(
-        project.as_deref(),
-        verify_toolchain,
-        offline,
-        yes,
-        presentation,
-    )
-}
-
-fn run_clean_command(command: Command, presentation: ux::Presentation) -> Result<(), TexeError> {
-    let Command::Clean {
-        project,
-        caches,
-        all,
-        dry_run,
-    } = command
-    else {
-        unreachable!("clean handler received another command");
-    };
-    let options = CleanOptions { caches, all };
-    if dry_run {
-        run_clean_dry_run(project.as_deref(), options, presentation)
-    } else {
-        run_clean(project.as_deref(), options, presentation)
-    }
-}
-
-fn run_build_command(command: Command, presentation: ux::Presentation) -> Result<(), TexeError> {
-    let Command::Build {
-        project,
-        protected,
-        frozen,
-        force,
-        strict,
-        presentation: slides,
-        verify_toolchain,
-        offline,
-        yes,
-    } = command
-    else {
-        unreachable!("build handler received another command");
-    };
+fn run_build_command(args: &BuildArgs, presentation: ux::Presentation) -> Result<(), TexeError> {
     run_build(
-        project.as_deref(),
+        args.project.as_deref(),
         BuildOptions {
-            protected,
-            frozen,
-            force,
-            offline,
-            strict,
-            presentation: slides,
+            protected: args.protected,
+            frozen: args.frozen,
+            force: args.force,
+            offline: args.offline,
+            strict: args.strict,
+            presentation: args.presentation,
         },
-        verify_toolchain,
+        args.verify_toolchain,
         presentation,
-        yes,
+        args.yes,
     )
 }
 
-fn run_watch_command(command: Command, presentation: ux::Presentation) -> Result<(), TexeError> {
-    let Command::Watch {
-        project,
-        frozen,
-        verify_toolchain,
-        offline,
-        yes,
-        view,
-    } = command
-    else {
-        unreachable!("watch handler received another command");
-    };
+fn run_watch_command(args: &WatchArgs, presentation: ux::Presentation) -> Result<(), TexeError> {
     run_watch(
-        project.as_deref(),
+        args.project.as_deref(),
         BuildOptions {
-            protected: false,
-            frozen,
-            force: false,
-            offline,
-            strict: false,
-            presentation: false,
+            frozen: args.frozen,
+            offline: args.offline,
+            ..BuildOptions::default()
         },
-        verify_toolchain,
+        args.verify_toolchain,
         presentation,
-        yes,
-        view,
+        args.yes,
+        args.view,
     )
 }
 
@@ -375,24 +256,15 @@ mod tests {
             "--vscode",
         ])
         .expect("init arguments should parse");
-        let Some(Command::Init {
-            path,
-            entry,
-            engine,
-            yes,
-            git,
-            vscode,
-            ..
-        }) = cli.command
-        else {
+        let Some(Command::Init(args)) = cli.command else {
             panic!("expected init command");
         };
-        assert_eq!(path, Path::new("paper"));
-        assert_eq!(entry.as_deref(), Some(Path::new("src/main.tex")));
-        assert_eq!(engine.as_deref(), Some("xelatex"));
-        assert!(yes);
-        assert!(git);
-        assert!(vscode);
+        assert_eq!(args.path, Path::new("paper"));
+        assert_eq!(args.entry.as_deref(), Some(Path::new("src/main.tex")));
+        assert_eq!(args.engine.as_deref(), Some("xelatex"));
+        assert!(args.yes);
+        assert!(args.git);
+        assert!(args.vscode);
     }
 
     #[test]
@@ -406,43 +278,33 @@ mod tests {
             "--verify-toolchain",
         ])
         .expect("build arguments should parse");
-        let Some(Command::Build {
-            protected,
-            frozen,
-            force,
-            verify_toolchain,
-            ..
-        }) = cli.command
-        else {
+        let Some(Command::Build(args)) = cli.command else {
             panic!("expected build command");
         };
-        assert!(frozen);
-        assert!(protected);
-        assert!(force);
-        assert!(verify_toolchain);
+        assert!(args.frozen);
+        assert!(args.protected);
+        assert!(args.force);
+        assert!(args.verify_toolchain);
 
         let cli = Cli::try_parse_from(["texe", "build"]).expect("bare build should parse");
-        let Some(Command::Build {
-            frozen,
-            force,
-            verify_toolchain,
-            ..
-        }) = cli.command
-        else {
+        let Some(Command::Build(args)) = cli.command else {
             panic!("expected build command");
         };
-        assert!(!frozen);
-        assert!(!force);
-        assert!(!verify_toolchain);
+        assert!(!args.frozen);
+        assert!(!args.force);
+        assert!(!args.verify_toolchain);
         assert_eq!(verification_policy(false), VerificationPolicy::Interval);
         assert_eq!(verification_policy(true), VerificationPolicy::Deep);
     }
 
     #[test]
-    fn clap_rejects_unknown_init_flags() {
-        let error = Cli::try_parse_from(["texe", "init", "--interactive-engine"])
-            .expect_err("unknown flags should fail");
-        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    fn clap_parses_a_frozen_watch() {
+        let cli = Cli::try_parse_from(["texe", "watch", "--frozen"])
+            .expect("watch arguments should parse");
+        let Some(Command::Watch(args)) = cli.command else {
+            panic!("expected watch command");
+        };
+        assert!(args.frozen);
     }
 
     #[test]

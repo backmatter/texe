@@ -2,31 +2,35 @@ use std::path::Path;
 
 use crate::app::output::{human_bytes, print_json};
 use crate::app::project::{ProjectContext, load_project};
-use crate::clean::{self, CleanOptions, CleanReport};
+use crate::clean::{self, CleanReport};
+use crate::cli::CleanArgs;
 use crate::{TexeError, ux};
 
-pub(super) fn run_clean(
-    project: Option<&Path>,
-    options: CleanOptions,
-    presentation: ux::Presentation,
-) -> Result<(), TexeError> {
+pub(super) fn run_clean(args: &CleanArgs, presentation: ux::Presentation) -> Result<(), TexeError> {
     let mut report = CleanReport {
-        schema: "texe.clean-report/v1".to_string(),
+        schema: if args.dry_run {
+            "texe.clean-dry-run/v1"
+        } else {
+            "texe.clean-report/v1"
+        }
+        .to_string(),
         project: Vec::new(),
         caches: Vec::new(),
         freed_bytes: 0,
     };
-    let sweeping_caches = options.caches || options.all;
+    let project = args.project.as_deref();
+    let sweeping_caches = args.caches || args.all;
     let context = if sweeping_caches {
         load_optional_project(project)?
     } else {
         Some(load_project(project)?)
     };
+    let apply = !args.dry_run;
     if let Some(context) = context {
-        clean::clean_project(&context.root, &context.manifest, &mut report)?;
+        clean::clean_project(&context.root, &context.manifest, apply, &mut report)?;
     }
     if sweeping_caches {
-        clean::clean_caches(options, &mut report)?;
+        clean::clean_caches(args.all, apply, &mut report)?;
     }
     if presentation.json {
         return print_json(&report);
@@ -34,64 +38,23 @@ pub(super) fn run_clean(
     if presentation.quiet {
         return Ok(());
     }
-    for path in &report.project {
-        println!("removed {}", path.display());
+    let empty = report.project.is_empty() && report.caches.is_empty();
+    let verb = if apply { "removed" } else { "would remove" };
+    for path in report.project.iter().chain(&report.caches) {
+        println!("{verb} {}", path.display());
     }
-    for path in &report.caches {
-        println!("removed {}", path.display());
+    match (apply, empty) {
+        (true, true) => println!("nothing to remove"),
+        (true, false) => println!("freed {}", human_bytes(report.freed_bytes)),
+        (false, true) => println!("nothing would be removed"),
+        (false, false) => {
+            println!("would free about {}", human_bytes(report.freed_bytes));
+            println!("nothing was removed");
+        }
     }
-    if report.project.is_empty() && report.caches.is_empty() {
-        println!("nothing to remove");
-    } else {
-        println!("freed {}", human_bytes(report.freed_bytes));
-    }
-    if !report.project.is_empty() {
+    if apply && !report.project.is_empty() {
         println!("kept texe.lock and the published artifact");
     }
-    Ok(())
-}
-
-pub(super) fn run_clean_dry_run(
-    project: Option<&Path>,
-    options: CleanOptions,
-    presentation: ux::Presentation,
-) -> Result<(), TexeError> {
-    let mut report = CleanReport {
-        schema: "texe.clean-dry-run/v1".to_string(),
-        project: Vec::new(),
-        caches: Vec::new(),
-        freed_bytes: 0,
-    };
-    let sweeping_caches = options.caches || options.all;
-    let context = if sweeping_caches {
-        load_optional_project(project)?
-    } else {
-        Some(load_project(project)?)
-    };
-    if let Some(context) = context {
-        clean::measure_project(&context.root, &context.manifest, &mut report)?;
-    }
-    if sweeping_caches {
-        clean::measure_caches(options, &mut report)?;
-    }
-    if presentation.json {
-        return print_json(&report);
-    }
-    if presentation.quiet {
-        return Ok(());
-    }
-    if report.project.is_empty() && report.caches.is_empty() {
-        println!("nothing would be removed");
-        return Ok(());
-    }
-    for path in &report.project {
-        println!("would remove {}", path.display());
-    }
-    for path in &report.caches {
-        println!("would remove {}", path.display());
-    }
-    println!("would free about {}", human_bytes(report.freed_bytes));
-    println!("nothing was removed");
     Ok(())
 }
 

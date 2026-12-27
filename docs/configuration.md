@@ -89,6 +89,8 @@ isolation for links into the shared store.
 
 Registry data, downloads, and the shared store live below `TEXE_HOME/pqty`, so
 `texe storage` and `texe clean --all` cover the same storage on every platform.
+The one exception is `TEXE_HOME/native`, the runtimes of the native engine:
+`texe storage` counts it, and `texe clean --all` keeps it.
 Set a project-local store when the package bytes must live with the project:
 
 ```toml

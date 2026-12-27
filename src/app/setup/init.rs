@@ -1,7 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::app::output::print_json;
-use crate::cli::TemplateChoice;
+use crate::cli::InitArgs;
 use crate::config::{
     InitRequest, ProjectManifest, StarterDocument, StarterTemplate, configure_init,
     init_project_with_starter,
@@ -9,58 +9,37 @@ use crate::config::{
 use crate::integrations;
 use crate::{TexeError, ux};
 
-pub(crate) struct InitCommand {
-    pub(crate) path: PathBuf,
-    pub(crate) entry: Option<PathBuf>,
-    pub(crate) engine: Option<String>,
-    pub(crate) title: Option<String>,
-    pub(crate) author: Option<String>,
-    pub(crate) template: Option<TemplateChoice>,
-    pub(crate) yes: bool,
-    pub(crate) integrations: InitIntegrations,
-    pub(crate) presentation: ux::Presentation,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct InitIntegrations {
-    pub(crate) git: bool,
-    pub(crate) vscode: bool,
-    pub(crate) open_vscode: bool,
-}
-
-pub(crate) fn run_init(command: InitCommand) -> Result<Vec<String>, TexeError> {
-    let InitCommand {
-        path,
-        entry,
-        engine,
-        title,
-        author,
-        template,
-        yes,
-        integrations: requested_integrations,
-        presentation,
-    } = command;
-    let path = path.as_path();
+pub(crate) fn run_init(
+    args: &InitArgs,
+    open_vscode: bool,
+    presentation: ux::Presentation,
+) -> Result<Vec<String>, TexeError> {
+    let path = args.path.as_path();
     let terminals = ux::TerminalCapabilities::detect();
     let request = InitRequest {
-        entry,
-        engine,
-        interactive: !yes && !presentation.json && terminals.can_prompt(),
-        accept_defaults: yes,
+        entry: args.entry.clone(),
+        engine: args.engine.clone(),
+        interactive: !args.yes && !presentation.json && terminals.can_prompt(),
+        accept_defaults: args.yes,
     };
     let settings = configure_init(path, &request)?;
     let starter = StarterDocument {
-        title: title.unwrap_or_else(|| default_paper_title(path)),
-        author: author.unwrap_or_default(),
-        template: template.map_or_else(StarterTemplate::default, Into::into),
+        title: args
+            .title
+            .clone()
+            .unwrap_or_else(|| default_paper_title(path)),
+        author: args.author.clone().unwrap_or_default(),
+        template: args
+            .template
+            .map_or_else(StarterTemplate::default, Into::into),
     };
     let outcome = init_project_with_starter(path, &settings.entry, &settings.engine, &starter)?;
     let manifest = ProjectManifest::load(&outcome.manifest)?;
     let integration_messages = configure_integrations(
-        path,
+        args,
         &manifest,
-        requested_integrations,
-        !yes && !presentation.json && !presentation.quiet,
+        open_vscode,
+        !args.yes && !presentation.json && !presentation.quiet,
     );
     if presentation.json {
         print_json(&serde_json::json!({
@@ -68,8 +47,8 @@ pub(crate) fn run_init(command: InitCommand) -> Result<Vec<String>, TexeError> {
             "manifest": outcome.manifest,
             "created_files": outcome.created_files,
             "engine": settings.engine,
-            "git": requested_integrations.git,
-            "vscode": requested_integrations.vscode,
+            "git": args.git,
+            "vscode": args.vscode,
             "integration_messages": &integration_messages,
         }))?;
         return Ok(integration_messages);
@@ -95,22 +74,22 @@ pub(crate) fn run_init(command: InitCommand) -> Result<Vec<String>, TexeError> {
 }
 
 fn configure_integrations(
-    path: &Path,
+    args: &InitArgs,
     manifest: &ProjectManifest,
-    requested: InitIntegrations,
+    open_vscode: bool,
     allow_prompts: bool,
 ) -> Vec<String> {
     let mut messages = Vec::new();
-    if requested.git {
-        match integrations::setup_git(path, manifest) {
+    if args.git {
+        match integrations::setup_git(&args.path, manifest) {
             Ok(report) => messages.extend(report.messages),
             Err(error) => messages.push(format!(
                 "Git setup could not be completed ({error}); the paper is still ready"
             )),
         }
     }
-    if requested.vscode {
-        match integrations::setup_vscode(path, requested.open_vscode, allow_prompts) {
+    if args.vscode {
+        match integrations::setup_vscode(&args.path, open_vscode, allow_prompts) {
             Ok(report) => messages.extend(report.messages),
             Err(error) => messages.push(format!(
                 "VS Code setup could not be completed ({error}); the paper is still ready and can be opened manually"
