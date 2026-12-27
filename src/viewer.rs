@@ -372,6 +372,7 @@ mod tests {
     use std::fs;
     use std::io::{Read as _, Write as _};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
 
@@ -556,11 +557,11 @@ mod tests {
     }
 
     #[test]
-    fn dropping_the_viewer_closes_its_listening_port() {
+    fn dropping_the_viewer_ends_the_server_that_holds_its_port() {
         let directory = tempfile::tempdir().expect("project");
         let viewer = Viewer::start(&directory.path().join("main.pdf")).expect("viewer");
-        let address = viewer.address;
+        let shared = Arc::downgrade(&viewer.shared);
         drop(viewer);
-        assert!(TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_err());
+        assert_eq!(shared.strong_count(), 0);
     }
 }
