@@ -11,6 +11,7 @@ mod verify;
 mod worker_sandbox;
 
 use std::error::Error;
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
@@ -52,16 +53,16 @@ enum XtaskCommand {
     Snapshot(SnapshotArgs),
     /// Apply the Citet latex-worker's Landlock policy, then run a command.
     #[cfg(target_os = "linux")]
-    #[command(name = "__worker-sandbox", hide = true)]
+    #[command(name = worker_sandbox::LAUNCHER, hide = true)]
     WorkerSandbox(WorkerSandboxArgs),
 }
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Args)]
 struct WorkerSandboxArgs {
-    /// Worker stage: fetch or compile.
+    /// Worker stage.
     #[arg(long)]
-    stage: String,
+    stage: worker_sandbox::Stage,
     /// TEXE_HOME, the worker's TEXE_CACHE.
     #[arg(long)]
     texe_home: PathBuf,
@@ -99,19 +100,10 @@ enum VerifyCase {
     Hosted,
 }
 
-impl VerifyCase {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Contracts => "contracts",
-            Self::Platform => "platform",
-            Self::Managed => "managed",
-            Self::Luatex => "luatex",
-            Self::Common => "common",
-            Self::Bibliography => "bibliography",
-            Self::Index => "index",
-            Self::Local => "local",
-            Self::Hosted => "hosted",
-        }
+impl fmt::Display for VerifyCase {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let value = self.to_possible_value().expect("no case is hidden");
+        formatter.write_str(value.get_name())
     }
 }
 
@@ -206,19 +198,14 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         XtaskCommand::Verify(options) if options.cases.is_empty() => verify::all(),
         XtaskCommand::Verify(options) => {
-            let cases = options
-                .cases
-                .iter()
-                .map(|case| case.as_str())
-                .collect::<Vec<_>>();
-            verify::cases(&cases, options.suite_bin.as_deref())
+            verify::cases(&options.cases, options.suite_bin.as_deref())
         }
         XtaskCommand::Pqty { command } => match command {
             PqtyCommand::Revision => {
                 println!("{}", pqty::revision()?);
                 Ok(())
             }
-            PqtyCommand::Check { checkout } => pqty::verify(checkout.as_deref()),
+            PqtyCommand::Check { checkout } => pqty::verify(checkout.as_deref()).map(drop),
             PqtyCommand::Update {
                 reference,
                 checkout,
@@ -244,7 +231,7 @@ fn run(cli: Cli) -> Result<()> {
         },
         #[cfg(target_os = "linux")]
         XtaskCommand::WorkerSandbox(options) => worker_sandbox::launch(
-            &options.stage,
+            options.stage,
             &options.texe_home,
             &options.job,
             &options.binaries,
