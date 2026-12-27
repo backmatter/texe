@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::TexeError;
+use crate::config::source::code;
 use crate::config::validation::validate_relative_path;
 use crate::config::{DEFAULT_ENGINE, DEFAULT_ENTRY, InitRequest, InitSettings, MANIFEST_NAME};
 
@@ -218,24 +219,7 @@ fn is_document_root(path: &Path) -> bool {
 }
 
 pub(crate) fn uncommented_source(source: &str) -> String {
-    source
-        .lines()
-        .map(|line| {
-            let mut backslashes = 0;
-            for (index, character) in line.char_indices() {
-                if character == '%' && backslashes % 2 == 0 {
-                    return &line[..index];
-                }
-                if character == '\\' {
-                    backslashes += 1;
-                } else {
-                    backslashes = 0;
-                }
-            }
-            line
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    source.lines().map(code).collect::<Vec<_>>().join("\n")
 }
 
 fn preferred_entry(entries: &[PathBuf]) -> usize {

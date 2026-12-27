@@ -3,6 +3,22 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The part of a line before its comment.
+pub(crate) fn code(line: &str) -> &str {
+    let mut backslashes = 0;
+    for (index, character) in line.char_indices() {
+        if character == '%' && backslashes % 2 == 0 {
+            return &line[..index];
+        }
+        if character == '\\' {
+            backslashes += 1;
+        } else {
+            backslashes = 0;
+        }
+    }
+    line
+}
+
 /// Commands with their first braced argument, excluding comments and verbatim text.
 pub(crate) fn commands(source: &str) -> Vec<(String, String)> {
     let source = super::uncommented_source(source);
