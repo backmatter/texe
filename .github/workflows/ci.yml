@@ -29,67 +29,94 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
-    name: Rust package (${{ matrix.platform }})
+  checks:
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: Linux x86-64
+          - name: Rust package (Linux x86-64)
             os: ubuntu-latest
-          - platform: Windows x86-64
+            rust: true
+          - name: Rust package (Windows x86-64)
             os: windows-2025
-          - platform: macOS Apple Silicon
-            os: macos-15
-    # Preserve check contexts while avoiding the exhausted macOS 15 arm64 pool.
-    runs-on: ${{ matrix.os == 'macos-15' && 'macos-26' || matrix.os }}
+            rust: true
+          - name: Managed user journey (Linux x86-64)
+            os: ubuntu-latest
+            suite: dev
+            journey: true
+          - name: Managed user journey (Windows x86-64)
+            os: windows-2025
+            suite: dev
+            journey: true
+          # The image of the Linux release, which restores the caches of this job.
+          - name: Real VS Code paper workflow (ubuntu-latest)
+            os: ubuntu-24.04
+            suite: release
+            vscode: true
+          - name: Real VS Code paper workflow (windows-2025)
+            os: windows-2025
+            suite: release
+            vscode: true
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-
-    steps:
+    steps: &checks
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       # No users yet: every release stays on 0.1.x, even for breaking changes.
       - name: Keep releases on 0.1.x
+        shell: bash
         run: grep -Eq '^version = "0\.1\.[0-9]+"' Cargo.toml || { echo "::error::The version must stay on 0.1.x"; exit 1; }
+
+      - name: Verify release architecture
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) [[ "$(uname -s):$(uname -m)" == "Linux:x86_64" ]] ;;
+            Windows) [[ "$PROCESSOR_ARCHITECTURE" == "AMD64" ]] ;;
+            macOS) [[ "$(uname -s):$(uname -m)" == "Darwin:arm64" ]] ;;
+          esac
 
       - name: Show pinned toolchain
         run: rustup show active-toolchain
 
+      - name: Check formatting
+        if: matrix.rust
+        run: cargo fmt --all -- --check
+
+      - name: Build the command suite
+        if: matrix.suite
+        uses: ./.github/actions/suite
+        with:
+          profile: ${{ matrix.suite }}
+
       - name: Cache Rust dependencies and build artifacts
+        if: matrix.rust && !matrix.suite
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: ${{ matrix.os }}
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster' || github.ref == 'refs/heads/ci/faster' }}
 
-      - name: Verify release architecture
-        shell: bash
-        run: |
-          case "${{ matrix.platform }}" in
-            "Linux x86-64") [[ "$(uname -s):$(uname -m)" == "Linux:x86_64" ]] ;;
-            "Windows x86-64") [[ "$PROCESSOR_ARCHITECTURE" == "AMD64" ]] ;;
-            "macOS Apple Silicon") [[ "$(uname -s):$(uname -m)" == "Darwin:arm64" ]] ;;
-          esac
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
       - name: Lint all targets
+        if: matrix.rust
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run tests
+        if: matrix.rust
         run: cargo test --workspace --locked
 
       - name: Compile native macOS welcome app
-        if: runner.os == 'macOS'
+        if: matrix.rust && runner.os == 'macOS'
         run: >-
           xcrun swiftc -swift-version 5 -warnings-as-errors -target arm64-apple-macos12.0
           -framework AppKit desktop/macos/main.swift -o "${{ runner.temp }}/texe-desktop"
 
       - name: Compile and check native Windows welcome app
-        if: runner.os == 'Windows'
+        if: matrix.rust && runner.os == 'Windows'
         shell: pwsh
         run: |
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
@@ -108,9 +135,84 @@ jobs:
           if ($process.ExitCode -ne 0) { throw 'Welcome app argument tests failed' }
 
       - name: Build documentation
+        if: matrix.rust
         env:
           RUSTDOCFLAGS: -D warnings -D missing-docs
         run: cargo doc --workspace --no-deps --locked
+
+      # The hosted case runs under the Citet latex-worker's outer Landlock policy;
+      # it fails if the runner cannot enforce Landlock V3.
+      - name: Run contracts and the clean managed journey
+        if: matrix.journey
+        env:
+          KEEP_WORK: "1" # The runner is thrown away; do not delete the trees first.
+          TMP: ${{ runner.temp }} # On Windows a faster disk than the default.
+        run: >-
+          cargo xtask verify contracts platform ${{ runner.os == 'Linux' && 'hosted' || '' }}
+          --suite-bin suite
+
+      - name: Install test harness
+        if: matrix.vscode
+        run: npm ci --prefix tests/vscode --ignore-scripts
+
+      - name: Exercise real editor, PDF viewer and SyncTeX
+        if: matrix.vscode
+        shell: bash
+        env:
+          TEXE_TEST_MANAGED: "1"
+          TEXE_TEST_SUITE: ${{ github.workspace }}/suite
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a npm test --prefix tests/vscode
+          else
+            npm test --prefix tests/vscode
+          fi
+
+      - name: Retain editor screenshots and results
+        if: always() && matrix.vscode
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: vscode-workflow-evidence-${{ matrix.os }}
+          path: |
+            ${{ env.TEXE_EDITOR_EVIDENCE }}/*.png
+            ${{ env.TEXE_EDITOR_EVIDENCE }}/results.json
+            ${{ env.TEXE_EDITOR_EVIDENCE }}/pdf-render-failure.json
+            ${{ env.TEXE_EDITOR_EVIDENCE }}/*.synctex.gz
+            ${{ env.TEXE_EDITOR_EVIDENCE }}/profile/logs/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # GitHub has few macOS runners, and every job waits for one: do all checks in one job.
+  macos:
+    name: macOS Apple Silicon
+    strategy:
+      matrix:
+        include:
+          - os: macos-26
+            suite: release
+            rust: true
+            journey: true
+            vscode: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps: *checks
+
+  # The names that the ruleset of main requires.
+  macos-result:
+    name: ${{ matrix.name }}
+    needs: macos
+    if: always()
+    strategy:
+      matrix:
+        name:
+          - Rust package (macOS Apple Silicon)
+          - Managed user journey (macOS Apple Silicon)
+          - Real VS Code paper workflow (macos-15)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the macOS checks
+        run: test "${{ needs.macos.result }}" = success
 
   vscode-extension:
     name: VS Code companion
@@ -125,100 +227,6 @@ jobs:
 
       - name: Check browser viewer protocol
         run: node --test tests/*.test.js
-
-  vscode-real:
-    name: Real VS Code paper workflow (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-2025, macos-15]
-    # Preserve check contexts while avoiding the exhausted macOS 15 arm64 pool.
-    # Linux uses the image of the release, which restores the caches of this job.
-    runs-on: ${{ matrix.os == 'macos-15' && 'macos-26' || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-    env:
-      TEXE_TEST_MANAGED: "1"
-      TEXE_TEST_SUITE: ${{ github.workspace }}/suite
-    steps:
-      - name: Check out texe
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build the command suite
-        uses: ./.github/actions/suite
-        with:
-          profile: release
-      - name: Install test harness
-        run: npm ci --prefix tests/vscode --ignore-scripts
-      - name: Exercise real editor, PDF viewer and SyncTeX
-        run: |
-          if [[ "$RUNNER_OS" == "Linux" ]]; then
-            xvfb-run -a npm test --prefix tests/vscode
-          else
-            npm test --prefix tests/vscode
-          fi
-      - name: Retain editor screenshots and results
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: vscode-workflow-evidence-${{ matrix.os }}
-          path: |
-            ${{ env.TEXE_EDITOR_EVIDENCE }}/*.png
-            ${{ env.TEXE_EDITOR_EVIDENCE }}/results.json
-            ${{ env.TEXE_EDITOR_EVIDENCE }}/pdf-render-failure.json
-            ${{ env.TEXE_EDITOR_EVIDENCE }}/*.synctex.gz
-            ${{ env.TEXE_EDITOR_EVIDENCE }}/profile/logs/**
-          if-no-files-found: ignore
-          retention-days: 7
-
-  managed-journey:
-    name: Managed user journey (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: Linux x86-64
-            os: ubuntu-latest
-          - platform: Windows x86-64
-            os: windows-2025
-          - platform: macOS Apple Silicon
-            os: macos-15
-    # Preserve check contexts while avoiding the exhausted macOS 15 arm64 pool.
-    runs-on: ${{ matrix.os == 'macos-15' && 'macos-26' || matrix.os }}
-    timeout-minutes: 120
-
-    steps:
-      - name: Check out texe
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build the command suite
-        uses: ./.github/actions/suite
-        with:
-          profile: dev
-
-      - name: Verify release architecture
-        shell: bash
-        run: |
-          case "${{ matrix.platform }}" in
-            "Linux x86-64") [[ "$(uname -s):$(uname -m)" == "Linux:x86_64" ]] ;;
-            "Windows x86-64") [[ "$PROCESSOR_ARCHITECTURE" == "AMD64" ]] ;;
-            "macOS Apple Silicon") [[ "$(uname -s):$(uname -m)" == "Darwin:arm64" ]] ;;
-          esac
-
-      # The hosted case runs under the Citet latex-worker's outer Landlock policy;
-      # it fails if the runner cannot enforce Landlock V3.
-      - name: Run contracts and the clean managed journey
-        env:
-          KEEP_WORK: "1" # The runner is thrown away; do not delete the trees first.
-          TMP: ${{ runner.temp }} # On Windows a faster disk than the default.
-        run: >-
-          cargo xtask verify contracts platform ${{ runner.os == 'Linux' && 'hosted' || '' }}
-          --suite-bin suite
 
   dependency-policy:
     name: Dependency security, licenses, and sources
