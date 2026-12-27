@@ -306,7 +306,6 @@ fn managed_lualatex_environment_confines_font_inputs_and_cache() {
     });
     let format = ManagedFormat {
         root: PathBuf::from("/data/texe/formats/lualatex"),
-        formats: PathBuf::from("/data/texe/formats/lualatex/formats"),
     };
     let environment = environment_map(
         &toolchain,
@@ -354,7 +353,6 @@ fn locked_system_format_uses_generated_inputs_without_host_tex_fallback() {
         .to_vec();
     let format = ManagedFormat {
         root: PathBuf::from("/work/project/.texe/build/formats/xelatex"),
-        formats: PathBuf::from("/work/project/.texe/build/formats/xelatex/formats"),
     };
     let environment = environment_map(
         &toolchain,

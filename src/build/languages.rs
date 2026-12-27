@@ -188,16 +188,20 @@ pub(super) fn available(languages: &[LockedLanguage], texmf: &Path) -> BTreeSet<
         &texmf.join("tex/generic/config/language.us"),
         generated::MAX_METADATA,
     ) {
-        Ok(base) => names.extend(
-            base.lines()
-                .filter_map(|line| line.split('%').next()?.split_whitespace().next())
-                .map(|name| name.trim_start_matches('=').to_string()),
-        ),
+        Ok(base) => names.extend(defined_names(&base)),
         Err(_) => {
             names.extend(["english", "usenglish", "USenglish", "american"].map(str::to_string));
         }
     }
     names
+}
+
+/// The languages and synonyms in the text of a `language.dat`.
+pub(super) fn defined_names(language_dat: &str) -> impl Iterator<Item = String> {
+    language_dat
+        .lines()
+        .filter_map(|line| line.split('%').next()?.split_whitespace().next())
+        .map(|name| name.trim_start_matches('=').to_string())
 }
 
 fn request(origin: Origin, name: &str, texmf: &Path) -> LanguageRequest {
