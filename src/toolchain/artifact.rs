@@ -9,6 +9,7 @@ use xz2::read::XzDecoder;
 use xz2::stream::Stream;
 
 use crate::TexeError;
+use crate::atomic;
 use crate::toolchain::catalog::ManagedArtifact;
 use crate::toolchain::{CONNECT_TIMEOUT, DOWNLOAD_ATTEMPTS, READ_TIMEOUT, RETRY_BACKOFF};
 
@@ -122,29 +123,12 @@ pub(super) fn download_artifact(
     }
 
     let bytes = fetch_artifact(artifact, sources)?;
-
-    let temporary = downloads.join(format!(".{}.{}.tmp", artifact.sha512, std::process::id()));
-    let result = (|| {
-        write_new_file(&temporary, &bytes, None)?;
-        match fs::rename(&temporary, &path) {
-            Ok(()) => Ok(()),
-            Err(_) if path.is_file() => {
-                fs::remove_file(&temporary).map_err(|source| TexeError::Io {
-                    path: temporary.clone(),
-                    source,
-                })?;
-                verify_archive(&path, artifact)
-            }
-            Err(source) => Err(TexeError::Io {
-                path: path.clone(),
-                source,
-            }),
-        }
-    })();
-    if result.is_err() && temporary.is_file() {
-        let _ = fs::remove_file(&temporary);
+    match atomic::write(&path, &bytes) {
+        // Another process may have published the same file.
+        Err(error) if path.is_file() => verify_archive(&path, artifact).map_err(|_| error)?,
+        result => result?,
     }
-    result.map(|()| path)
+    Ok(path)
 }
 
 /// Fetch one container, trying every equivalent snapshot source in turn and,
@@ -210,9 +194,6 @@ fn exhausted_download_error(artifact: &ManagedArtifact, failures: Vec<FetchFailu
 /// Read at most one byte more than the recipe says the container holds. Read
 /// to end instead and a stalled or hostile mirror can exhaust memory long
 /// before the size check gets a chance to reject what it sent.
-///
-/// Failures come back as finished lines naming the source they describe, since
-/// the caller reports them together.
 fn fetch_verified(
     agent: &ureq::Agent,
     url: &str,
@@ -248,34 +229,17 @@ fn verify_archive(path: &Path, artifact: &ManagedArtifact) -> Result<(), TexeErr
         path: path.to_path_buf(),
         source,
     })?;
-    if metadata.len() != artifact.size {
-        return Err(TexeError::Toolchain(format!(
-            "runtime component {} has size {}, expected {}",
-            artifact.provider,
-            metadata.len(),
-            artifact.size
-        )));
-    }
-    let file = fs::File::open(path).map_err(|source| TexeError::Io {
+    verify_size(metadata.len(), artifact)?;
+    let bytes = fs::read(path).map_err(|source| TexeError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    let mut reader = BufReader::new(file).take(artifact.size.saturating_add(1));
-    let mut hasher = Sha512::new();
-    let mut observed = 0_u64;
-    let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        let read = reader.read(&mut buffer).map_err(|source| TexeError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if read == 0 {
-            break;
-        }
-        observed = observed.saturating_add(read as u64);
-        hasher.update(&buffer[..read]);
-    }
-    if observed != artifact.size || hex::encode(hasher.finalize()) != artifact.sha512 {
+    verify_archive_bytes(&bytes, artifact)
+}
+
+fn verify_archive_bytes(bytes: &[u8], artifact: &ManagedArtifact) -> Result<(), TexeError> {
+    verify_size(bytes.len() as u64, artifact)?;
+    if hex::encode(Sha512::digest(bytes)) != artifact.sha512 {
         return Err(TexeError::Toolchain(format!(
             "runtime component {} failed SHA-512 verification",
             artifact.provider
@@ -284,20 +248,11 @@ fn verify_archive(path: &Path, artifact: &ManagedArtifact) -> Result<(), TexeErr
     Ok(())
 }
 
-fn verify_archive_bytes(bytes: &[u8], artifact: &ManagedArtifact) -> Result<(), TexeError> {
-    if u64::try_from(bytes.len()).ok() != Some(artifact.size) {
+fn verify_size(size: u64, artifact: &ManagedArtifact) -> Result<(), TexeError> {
+    if size != artifact.size {
         return Err(TexeError::Toolchain(format!(
-            "runtime component {} has size {}, expected {}",
-            artifact.provider,
-            bytes.len(),
-            artifact.size
-        )));
-    }
-    let actual = hex::encode(Sha512::digest(bytes));
-    if actual != artifact.sha512 {
-        return Err(TexeError::Toolchain(format!(
-            "runtime component {} failed SHA-512 verification",
-            artifact.provider
+            "runtime component {} has size {size}, expected {}",
+            artifact.provider, artifact.size
         )));
     }
     Ok(())
@@ -484,33 +439,15 @@ fn apply_archive_mode(path: &Path, mode: Option<u32>) -> Result<(), TexeError> {
 #[cfg(not(unix))]
 fn apply_archive_mode(_path: &Path, _mode: Option<u32>) {}
 
-pub(super) fn remove_staging(path: &Path) -> Result<(), TexeError> {
+pub(super) fn remove_staging(path: &Path, prefix: &str) -> Result<(), TexeError> {
     let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
-    if !name.starts_with(".runtime-")
+    if !name.starts_with(prefix)
         || !Path::new(name)
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
     {
         return Err(TexeError::Toolchain(format!(
             "refusing to remove unexpected staging path: {}",
-            path.display()
-        )));
-    }
-    fs::remove_dir_all(path).map_err(|source| TexeError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-pub(super) fn remove_component_staging(path: &Path) -> Result<(), TexeError> {
-    let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
-    if !name.starts_with(".biber-")
-        || !Path::new(name)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
-    {
-        return Err(TexeError::Toolchain(format!(
-            "refusing to remove unexpected component staging path: {}",
             path.display()
         )));
     }

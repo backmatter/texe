@@ -89,6 +89,15 @@ pub(super) struct ManagedSelection<'a> {
     pub(super) platform: &'a PlatformRecipe,
 }
 
+impl<'a> ManagedSelection<'a> {
+    pub(super) fn artifacts(self) -> &'a [ManagedArtifact] {
+        self.platform
+            .artifacts
+            .get(self.engine_name)
+            .expect("catalog validation guarantees an artifact table")
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PlatformSelection<'a> {
     pub(super) snapshot: &'a SnapshotRecipe,
@@ -105,10 +114,10 @@ pub(super) fn catalog() -> Result<&'static ToolchainCatalog, TexeError> {
     }
 }
 
-pub(super) fn select(channel: &str, engine: &str) -> Result<ManagedSelection<'static>, TexeError> {
+fn select_snapshot(channel: &str) -> Result<&'static SnapshotRecipe, TexeError> {
     let catalog = catalog()?;
     let snapshot_name = catalog.aliases.get(channel).map_or(channel, String::as_str);
-    let snapshot = catalog.snapshots.get(snapshot_name).ok_or_else(|| {
+    catalog.snapshots.get(snapshot_name).ok_or_else(|| {
         let available = catalog
             .aliases
             .keys()
@@ -121,7 +130,11 @@ pub(super) fn select(channel: &str, engine: &str) -> Result<ManagedSelection<'st
         TexeError::Toolchain(format!(
             "managed channel `{channel}` is unavailable; choose one of `{available}`"
         ))
-    })?;
+    })
+}
+
+pub(super) fn select(channel: &str, engine: &str) -> Result<ManagedSelection<'static>, TexeError> {
+    let snapshot = select_snapshot(channel)?;
     let (engine_name, engine_recipe) = snapshot.engines.get_key_value(engine).ok_or_else(|| {
         TexeError::Toolchain(format!(
             "managed snapshot `{}` does not support engine `{engine}`; use provider = \
@@ -129,30 +142,20 @@ pub(super) fn select(channel: &str, engine: &str) -> Result<ManagedSelection<'st
             snapshot.snapshot
         ))
     })?;
-    let target = platform::current_target()?;
-    let platform_recipe = snapshot.platforms.get(target).ok_or_else(|| {
-        TexeError::Toolchain(format!(
-            "managed snapshot `{}` has no recipe for target `{target}`",
-            snapshot.snapshot
-        ))
-    })?;
+    let PlatformSelection {
+        target, platform, ..
+    } = select_platform(channel)?;
     Ok(ManagedSelection {
         snapshot,
         engine_name,
         engine: engine_recipe,
         target,
-        platform: platform_recipe,
+        platform,
     })
 }
 
 pub(super) fn select_platform(channel: &str) -> Result<PlatformSelection<'static>, TexeError> {
-    let catalog = catalog()?;
-    let snapshot_name = catalog.aliases.get(channel).map_or(channel, String::as_str);
-    let snapshot = catalog.snapshots.get(snapshot_name).ok_or_else(|| {
-        TexeError::Toolchain(format!(
-            "managed snapshot `{channel}` is not present in the embedded catalog"
-        ))
-    })?;
+    let snapshot = select_snapshot(channel)?;
     let target = platform::current_target()?;
     let platform_recipe = snapshot.platforms.get(target).ok_or_else(|| {
         TexeError::Toolchain(format!(

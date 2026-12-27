@@ -44,16 +44,6 @@ pub(crate) fn locked_format_bootstrap_providers(
     }
 }
 
-pub trait ToolchainProvider {
-    fn resolve(
-        &self,
-        project_root: &Path,
-        request: &ToolchainConfig,
-        verification: VerificationPolicy,
-        offline: bool,
-    ) -> Result<ResolvedToolchain, TexeError>;
-}
-
 /// How much of an already-installed managed runtime or component to reverify
 /// when it is resolved.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -116,7 +106,7 @@ pub struct ManagedBiber {
     pub cache_dir: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedToolchain {
     pub provider: String,
     pub engine: String,
@@ -125,11 +115,8 @@ pub struct ResolvedToolchain {
     pub texmf_dist: PathBuf,
     pub engine_roots: Vec<PathBuf>,
     pub identity: ToolchainIdentity,
-    #[serde(skip)]
     pub managed: Option<ManagedRuntime>,
-    #[serde(skip)]
     pub(crate) verification: VerificationPolicy,
-    #[serde(skip)]
     pub(crate) offline: bool,
 }
 
@@ -146,10 +133,9 @@ impl ResolvedToolchain {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadPreflight {
     pub engine: String,
-    pub runtime_ready: bool,
     pub missing_components: usize,
     pub missing_bytes: u64,
 }
@@ -184,9 +170,6 @@ struct ComponentMarker {
     files: Vec<RuntimeFileIdentity>,
 }
 
-#[derive(Debug, Default)]
-pub struct ManagedToolchainProvider;
-
 /// Describe editor package roots without resolving or downloading the runtime.
 pub(crate) fn editor_texmf_roots(
     project_root: &Path,
@@ -199,13 +182,7 @@ pub(crate) fn editor_texmf_roots(
         roots.push(
             texe_data_home()?
                 .join("toolchains")
-                .join(format!(
-                    "{}-{}-{}-{}",
-                    selection.snapshot.snapshot,
-                    selection.engine.runtime_name,
-                    selection.target,
-                    &identity.fingerprint[..16],
-                ))
+                .join(runtime_name(selection, &identity))
                 .join("texmf-dist"),
         );
     }
@@ -215,97 +192,79 @@ pub(crate) fn editor_texmf_roots(
         .collect()
 }
 
-impl ToolchainProvider for ManagedToolchainProvider {
-    fn resolve(
-        &self,
-        _project_root: &Path,
-        request: &ToolchainConfig,
-        verification: VerificationPolicy,
-        offline: bool,
-    ) -> Result<ResolvedToolchain, TexeError> {
-        if request.provider != "managed" {
-            return Err(TexeError::Toolchain(format!(
-                "managed provider cannot resolve provider {}",
-                request.provider
-            )));
-        }
-        if request.adapter != "kpathsea" {
-            return Err(TexeError::Toolchain(format!(
-                "managed engine adapter {} is unavailable; use `kpathsea`",
-                request.adapter
-            )));
-        }
-        let selection = catalog::select(&request.channel, &request.engine)?;
-        let artifacts = selection
-            .platform
-            .artifacts
-            .get(selection.engine_name)
-            .expect("catalog validation guarantees an artifact table");
-        let identity = managed_identity(selection);
-        let home = texe_data_home()?;
-        let short_fingerprint = &identity.fingerprint[..16];
-        let root = home.join("toolchains").join(format!(
-            "{}-{}-{}-{short_fingerprint}",
-            selection.snapshot.snapshot, selection.engine.runtime_name, selection.target
-        ));
-        install_managed_runtime(
-            &home,
-            &root,
-            &identity,
-            artifacts,
-            &selection.snapshot.sources,
-            verification,
-            offline,
-        )?;
-
-        let binary_dir = root.join("bin").join(selection.target);
-        let executable = |name: &str| {
-            binary_dir.join(format!("{}{}", name, selection.platform.executable_suffix))
-        };
-        let engine_executable = executable(&selection.engine.executable);
-        let kpsewhich_executable = executable("kpsewhich");
-        let bibtex_executable = executable("bibtex");
-        let makeindex_executable = executable("makeindex");
-        let texmf_dist = root.join("texmf-dist");
-        for required in [
-            &engine_executable,
-            &kpsewhich_executable,
-            &bibtex_executable,
-            &makeindex_executable,
-        ] {
-            if !required.is_file() {
-                return Err(TexeError::Toolchain(format!(
-                    "managed runtime is incomplete: {} is missing",
-                    required.display()
-                )));
-            }
-        }
-
-        Ok(ResolvedToolchain {
-            provider: "managed".to_string(),
-            engine: request.engine.clone(),
-            engine_executable,
-            kpsewhich_executable,
-            texmf_dist,
-            engine_roots: vec![root.clone()],
-            identity,
-            managed: Some(ManagedRuntime {
-                snapshot: selection.snapshot.snapshot.clone(),
-                binary_dir,
-                root,
-                format_cache: home.join("formats"),
-                component_cache: home.join("components"),
-                downloads: home.join("downloads"),
-                registry_url: format!("{}/tlpkg/texlive.tlpdb.xz", selection.snapshot.tlnet_base),
-                registry_metadata_sha256: selection.snapshot.registry_sha256.clone(),
-                bootstrap_providers: selection.engine.bootstrap_providers.clone(),
-                verification,
-                offline,
-            }),
-            verification,
-            offline,
-        })
+pub(crate) fn resolve_managed(
+    request: &ToolchainConfig,
+    verification: VerificationPolicy,
+    offline: bool,
+) -> Result<ResolvedToolchain, TexeError> {
+    if request.adapter != "kpathsea" {
+        return Err(TexeError::Toolchain(format!(
+            "managed engine adapter {} is unavailable; use `kpathsea`",
+            request.adapter
+        )));
     }
+    let selection = catalog::select(&request.channel, &request.engine)?;
+    let identity = managed_identity(selection);
+    let home = texe_data_home()?;
+    let root = home
+        .join("toolchains")
+        .join(runtime_name(selection, &identity));
+    install_managed_runtime(
+        &home,
+        &root,
+        &identity,
+        selection.artifacts(),
+        &selection.snapshot.sources,
+        verification,
+        offline,
+    )?;
+
+    let binary_dir = root.join("bin").join(selection.target);
+    let executable =
+        |name: &str| binary_dir.join(format!("{}{}", name, selection.platform.executable_suffix));
+    let engine_executable = executable(&selection.engine.executable);
+    let kpsewhich_executable = executable("kpsewhich");
+    let bibtex_executable = executable("bibtex");
+    let makeindex_executable = executable("makeindex");
+    let texmf_dist = root.join("texmf-dist");
+    for required in [
+        &engine_executable,
+        &kpsewhich_executable,
+        &bibtex_executable,
+        &makeindex_executable,
+    ] {
+        if !required.is_file() {
+            return Err(TexeError::Toolchain(format!(
+                "managed runtime is incomplete: {} is missing",
+                required.display()
+            )));
+        }
+    }
+
+    Ok(ResolvedToolchain {
+        provider: "managed".to_string(),
+        engine: request.engine.clone(),
+        engine_executable,
+        kpsewhich_executable,
+        texmf_dist,
+        engine_roots: vec![root.clone()],
+        identity,
+        managed: Some(ManagedRuntime {
+            snapshot: selection.snapshot.snapshot.clone(),
+            binary_dir,
+            root,
+            format_cache: home.join("formats"),
+            component_cache: home.join("components"),
+            downloads: home.join("downloads"),
+            registry_url: format!("{}/tlpkg/texlive.tlpdb.xz", selection.snapshot.tlnet_base),
+            registry_metadata_sha256: selection.snapshot.registry_sha256.clone(),
+            bootstrap_providers: selection.engine.bootstrap_providers.clone(),
+            verification,
+            offline,
+        }),
+        verification,
+        offline,
+    })
 }
 
 /// Inspect the immutable managed-runtime recipe and local cache without
@@ -317,25 +276,16 @@ pub fn download_preflight(
         return Ok(None);
     }
     let selection = catalog::select(&request.channel, &request.engine)?;
-    let artifacts = selection
-        .platform
-        .artifacts
-        .get(selection.engine_name)
-        .expect("catalog validation guarantees an artifact table");
     let identity = managed_identity(selection);
     let home = texe_data_home()?;
-    let root = home.join("toolchains").join(format!(
-        "{}-{}-{}-{}",
-        selection.snapshot.snapshot,
-        selection.engine.runtime_name,
-        selection.target,
-        &identity.fingerprint[..16]
-    ));
-    let runtime_ready = root.join(READY_MARKER).is_file();
-    let (missing_components, missing_bytes) = if runtime_ready {
+    let root = home
+        .join("toolchains")
+        .join(runtime_name(selection, &identity));
+    let (missing_components, missing_bytes) = if root.join(READY_MARKER).is_file() {
         (0, 0)
     } else {
-        artifacts
+        selection
+            .artifacts()
             .iter()
             .filter(|artifact| {
                 !home
@@ -349,7 +299,6 @@ pub fn download_preflight(
     };
     Ok(Some(DownloadPreflight {
         engine: request.engine.clone(),
-        runtime_ready,
         missing_components,
         missing_bytes,
     }))
@@ -409,24 +358,24 @@ pub fn live_toolchain_artifacts() -> Result<LiveToolchainArtifacts, TexeError> {
                 platform: platform_recipe,
             };
             let identity = managed_identity(selection);
-            live.runtimes.insert(format!(
-                "{}-{}-{}-{}",
-                snapshot.snapshot,
-                engine.runtime_name,
-                target,
-                &identity.fingerprint[..16]
-            ));
+            live.runtimes.insert(runtime_name(selection, &identity));
             live.fingerprints.insert(identity.fingerprint);
-            for artifact in platform_recipe
-                .artifacts
-                .get(engine_name)
-                .expect("catalog validation guarantees an artifact table")
-            {
+            for artifact in selection.artifacts() {
                 live.downloads.insert(format!("{}.tar.xz", artifact.sha512));
             }
         }
     }
     Ok(live)
+}
+
+fn runtime_name(selection: catalog::ManagedSelection<'_>, identity: &ToolchainIdentity) -> String {
+    format!(
+        "{}-{}-{}-{}",
+        selection.snapshot.snapshot,
+        selection.engine.runtime_name,
+        selection.target,
+        &identity.fingerprint[..16]
+    )
 }
 
 fn biber_component_name(selection: catalog::PlatformSelection<'_>) -> String {
@@ -440,11 +389,7 @@ fn biber_component_name(selection: catalog::PlatformSelection<'_>) -> String {
 }
 
 fn managed_identity(selection: catalog::ManagedSelection<'_>) -> ToolchainIdentity {
-    let runtime_artifacts = selection
-        .platform
-        .artifacts
-        .get(selection.engine_name)
-        .expect("catalog validation guarantees an artifact table");
+    let runtime_artifacts = selection.artifacts();
     let mut artifacts = runtime_artifacts
         .iter()
         .map(|artifact| ToolchainArtifactIdentity {
@@ -518,8 +463,8 @@ mod system;
 
 pub use component::{ensure_bundled_biber, ensure_managed_biber};
 use managed::install_managed_runtime;
-pub use system::{SystemToolchainProvider, executable_version, resolve_executable};
-pub(crate) use system::{protected_manifest_executable, validate_protected_tools};
+pub use system::{executable_version, resolve_executable};
+pub(crate) use system::{protected_manifest_executable, resolve_system, validate_protected_tools};
 
 #[cfg(test)]
 mod tests {
