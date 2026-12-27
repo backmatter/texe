@@ -154,6 +154,14 @@ impl DownloadMetrics {
         self.observation.sample()
     }
 
+    /// Whether bytes of the current batch are still to come.
+    pub(super) fn is_downloading(&self) -> bool {
+        self.active_bytes > 0
+            || self
+                .planned_bytes
+                .is_some_and(|planned| self.completed_bytes < planned)
+    }
+
     fn reset_batch(&mut self) {
         self.planned_bytes = None;
         self.completed_bytes = 0;

@@ -310,50 +310,33 @@ impl Progress {
                 ..
             }
         );
-        let (message, refined_status, first_package_plan) = {
-            let mut inner = self.inner.lock().expect("progress mutex");
-            let first_package_plan = refines_package_estimate
-                && inner
-                    .downloads
-                    .get(&DownloadCategory::Packages)
-                    .and_then(DownloadMetrics::package_plan)
-                    .is_none();
-            let message = handle_download_event(
-                inner.downloads.entry(event.category()).or_default(),
-                &event,
-                self.interactive,
-            );
-            let refined_status = refines_package_estimate.then(|| {
-                (
-                    live_remaining_status(&inner, Instant::now()),
-                    live_total_status(&inner, Instant::now()),
-                )
-            });
-            (message, refined_status, first_package_plan)
-        };
-        if self.enabled
-            && let Some(message) = message
-        {
-            if self.interactive {
-                if let Some(live) = self.inner.lock().expect("progress mutex").live.as_ref() {
-                    live.show_download(&message);
+        let mut inner = self.inner.lock().expect("progress mutex");
+        let first_package_plan = refines_package_estimate
+            && inner
+                .downloads
+                .get(&DownloadCategory::Packages)
+                .and_then(DownloadMetrics::package_plan)
+                .is_none();
+        let metrics = inner.downloads.entry(event.category()).or_default();
+        let message = handle_download_event(metrics, &event, self.interactive);
+        let downloading = metrics.is_downloading();
+        if self.enabled && self.interactive {
+            let remaining_status = live_remaining_status(&inner, Instant::now());
+            if let Some(live) = inner.live.as_mut() {
+                if refines_package_estimate {
+                    live.update_total_status(&remaining_status);
                 }
-            } else {
+                live.show_download(message, downloading);
+            }
+        } else if self.enabled {
+            if let Some(message) = message {
                 eprintln!("texe: {message}");
-                if let Some(plain) = self.inner.lock().expect("progress mutex").plain.as_mut() {
+                if let Some(plain) = inner.plain.as_mut() {
                     plain.wrote_line(Instant::now());
                 }
             }
-        }
-        if self.enabled
-            && let Some((remaining_status, total_status)) = refined_status
-        {
-            if self.interactive {
-                let mut inner = self.inner.lock().expect("progress mutex");
-                if let Some(live) = inner.live.as_mut() {
-                    live.update_total_status(&remaining_status);
-                }
-            } else if self.verbose
+            let total_status = live_total_status(&inner, Instant::now());
+            if self.verbose
                 && first_package_plan
                 && total_status != "total estimate after first LaTeX pass"
             {
