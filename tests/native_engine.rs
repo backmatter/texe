@@ -3,17 +3,18 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Lines};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 use serde_json::Value;
 
 #[path = "support/schemas.rs"]
 mod schemas;
 
-/// It accepts a trace only if the lock has to provide nothing for it.
+/// It accepts a trace only if the lock has to provide nothing for it. Each environment
+/// adds a line to the file `environments` beside the project.
 const PQTY: &str = r#"#!/usr/bin/env python3
 import json, pathlib, sys
 arguments = sys.argv[1:]
@@ -29,6 +30,8 @@ if "capabilities" in arguments:
 elif "lock" in arguments:
     after("--output").write_text('{"schema":"pqty.lock/v1","stage":"exact"}')
 elif "env" in arguments:
+    with open(pathlib.Path(__file__).parent.parent / "environments", "a") as log:
+        log.write("env\n")
     print(json.dumps({"schema": "pqty.env/v1", "fingerprint": "sha256:" + "a" * 64}))
 elif "check-trace" in arguments:
     if "absent.sty" in after("--trace").read_text():
@@ -371,38 +374,50 @@ fn a_byte_that_is_not_utf8_does_not_hide_what_a_log_says() {
 }
 
 /// It is stopped with the test.
-struct Watch(Child);
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+struct Watch {
+    child: Child,
+    events: Lines<BufReader<ChildStdout>>,
 }
 
-#[test]
-fn a_watched_paper_fails_with_the_answer_of_the_warm_engine() {
-    let paper = Paper::new("Text", "");
-    let mut command = paper.texe(&["watch", "--yes", "--json", "--offline"]);
-    let command = command.stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut watch = Watch(command.spawn().unwrap());
-    let mut events = BufReader::new(watch.0.stdout.take().unwrap()).lines();
-    let mut finished = || {
+impl Watch {
+    fn start(paper: &Paper) -> Self {
+        let mut command = paper.texe(&["watch", "--yes", "--json", "--offline"]);
+        let command = command.stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let events = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self { child, events }
+    }
+
+    /// The event at the end of the next build.
+    fn finished(&mut self) -> Value {
         loop {
-            let line = events.next().expect("watch goes on").unwrap();
+            let line = self.events.next().expect("watch goes on").unwrap();
             let event: Value = serde_json::from_str(&line).unwrap();
             schemas::check(EVENT, &event).unwrap_or_else(|error| panic!("{error}: {event:#}"));
             if ["build-succeeded", "build-failed"].contains(&event["event"].as_str().unwrap()) {
                 return event;
             }
         }
-    };
-    let event = finished();
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_watched_paper_fails_with_the_answer_of_the_warm_engine() {
+    let paper = Paper::new("Text", "");
+    let mut watch = Watch::start(&paper);
+    let event = watch.finished();
     assert_eq!(event["event"], "build-succeeded", "{event:#}");
     let before = paper.read("compiles").len();
 
     paper.write("A \\mistake here");
-    let event = finished();
+    let event = watch.finished();
     assert_eq!(event["event"], "build-failed");
     let error = &event["error"]["error"];
     assert_eq!(error["diagnostics"][0]["fixes"][0]["column"], 3);
@@ -412,10 +427,46 @@ fn a_watched_paper_fails_with_the_answer_of_the_warm_engine() {
     assert!(compiles[before].starts_with("serve "));
 
     paper.write("Better");
-    let event = finished();
+    let event = watch.finished();
     assert_eq!(event["event"], "build-succeeded", "{event:#}");
     assert_eq!(
         event["report"]["diagnostics"][0]["code"],
         "undefined-reference"
     );
+}
+
+#[test]
+fn a_changed_lock_or_manifest_is_not_undone_by_the_next_edit() {
+    let paper = Paper::new("Text", "");
+    let mut watch = Watch::start(&paper);
+    watch.finished();
+    let mut edit = |text: &str| {
+        paper.write(text);
+        let event = watch.finished();
+        assert_eq!(event["event"], "build-succeeded", "{event:#}");
+    };
+    let environments = || paper.read("environments").len();
+    edit("First");
+    let asked = environments();
+    edit("Second");
+    assert_eq!(environments(), asked, "a warm edit looks at no packages");
+
+    let lock = paper.project().join("texe.lock");
+    let read = || serde_json::from_str::<Value>(&fs::read_to_string(&lock).unwrap()).unwrap();
+    let mut pulled = read();
+    pulled["source_date_epoch"] = 1.into();
+    fs::write(&lock, pulled.to_string()).unwrap();
+    edit("Third");
+    assert_eq!(read()["source_date_epoch"], 1);
+
+    let asked = environments();
+    let manifest = paper.project().join("texe.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let text = text.replace(
+        "[packages]\n",
+        "[packages]\nlink = \"experimental-hardlink\"\n",
+    );
+    fs::write(&manifest, text).unwrap();
+    edit("Fourth");
+    assert!(environments() > asked, "texe.toml was ignored");
 }

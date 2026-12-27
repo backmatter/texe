@@ -43,11 +43,14 @@ static NEEDS_BIBER: AtomicBool = AtomicBool::new(false);
 /// What the last full build established, for edits that cannot affect it.
 static PREPARED: Mutex<Option<PreparedBuild>> = Mutex::new(None);
 
-/// Packages are declared in the preamble, so while it is unchanged the locked
-/// environment is too and an edit can go straight to the warm engine.
+/// Packages are declared in the preamble, so while that, `texe.toml`, the
+/// toolchain and `texe.lock` are unchanged the locked environment is too and an
+/// edit can go straight to the warm engine.
 #[derive(Clone)]
 pub(super) struct PreparedBuild {
     preamble: Vec<u8>,
+    manifest: ProjectManifest,
+    toolchain_fingerprint: String,
     environment_fingerprint: String,
     project_lock: Vec<u8>,
 }
@@ -253,6 +256,8 @@ impl BuildContext<'_> {
         }
         let prepared = preamble(&self.entry).map(|preamble| PreparedBuild {
             preamble,
+            manifest: self.manifest.clone(),
+            toolchain_fingerprint: self.toolchain.identity.fingerprint.clone(),
             environment_fingerprint: fingerprint.to_string(),
             project_lock: project_lock.to_vec(),
         });
@@ -266,14 +271,17 @@ impl BuildContext<'_> {
     /// packages that are missing: that needs a trace, not just a report.
     pub(super) fn warm_edit(
         &self,
+        project_lock: Option<&[u8]>,
     ) -> Result<Option<(PreparedBuild, PathBuf, EngineResult)>, TexeError> {
         let prepared = PREPARED.lock().ok().and_then(|slot| slot.clone());
-        let Some(prepared) = prepared else {
+        let Some(prepared) = prepared.filter(|prepared| {
+            project_lock == Some(&*prepared.project_lock)
+                && prepared.manifest == *self.manifest
+                && prepared.toolchain_fingerprint == self.toolchain.identity.fingerprint
+                && preamble(&self.entry).as_ref() == Some(&prepared.preamble)
+        }) else {
             return Ok(None);
         };
-        if preamble(&self.entry).as_deref() != Some(prepared.preamble.as_slice()) {
-            return Ok(None);
-        }
         self.materialize_generated_inputs(&self.output_dir)?;
         let built = self.warm_build()?;
         Ok(built.map(|(artifact, result)| (prepared, artifact, result)))

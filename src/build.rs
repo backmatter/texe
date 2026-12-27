@@ -355,7 +355,7 @@ fn run_build(
         return Ok(report);
     }
     if toolchain.engine == "shipout"
-        && let Some((prepared, artifact, result)) = context.warm_edit()?
+        && let Some((prepared, artifact, result)) = context.warm_edit(original_project_lock)?
     {
         let published = publish_artifact(project_root, &artifact, prepared.project_lock())?;
         let environment_fingerprint = prepared.environment_fingerprint().to_string();
