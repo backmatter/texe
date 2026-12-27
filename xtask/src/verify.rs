@@ -110,7 +110,8 @@ fn platform(suite: &SuiteBinaries) -> Result<()> {
             "empty template",
             "basic template",
             "Biber",
-            "faithful output",
+            "languages",
+            "missing font",
             "LuaLaTeX math",
             "registry package",
         ],
@@ -121,7 +122,8 @@ fn platform(suite: &SuiteBinaries) -> Result<()> {
                 "empty template" => empty_template(&journey),
                 "basic template" => basic_template(&journey),
                 "Biber" => biber(&journey),
-                "faithful output" => faithful_output(&journey),
+                "languages" => languages(&journey),
+                "missing font" => missing_font(&journey),
                 "LuaLaTeX math" => lualatex_math(&journey),
                 "registry package" => registry_package(&journey),
                 _ => Err(message("unknown part of the platform journey")),
@@ -304,7 +306,7 @@ fn biber(journey: &Journey) -> Result<()> {
 
 /// A language and a font family no `\usepackage` names are locked by a
 /// normal build, and reported by a build that may not change its lock.
-fn faithful_output(journey: &Journey) -> Result<()> {
+fn languages(journey: &Journey) -> Result<()> {
     let german = journey.root.join("German paper");
     copy_tree(&journey.repo.join("examples/languages"), &german)?;
     journey.success(&["build", "--project", path(&german)?, "--yes", "--json"])?;
@@ -331,13 +333,18 @@ fn faithful_output(journey: &Journey) -> Result<()> {
         "--strict",
         "--json",
     ])?;
-    require(fs::read(&lock)? == locked, "frozen build changed texe.lock")?;
+    require(fs::read(&lock)? == locked, "frozen build changed texe.lock")
+}
 
-    // A lock from before the font family was selected cannot gain its
-    // package under --frozen: the build says so instead of passing quietly.
+/// A lock from before the font family was selected cannot gain its package
+/// under `--frozen`: the build says so instead of passing quietly.
+fn missing_font(journey: &Journey) -> Result<()> {
     let plain = journey.root.join("Plain paper");
     fs::create_dir_all(&plain)?;
-    copy_file(&german.join("texe.toml"), &plain.join("texe.toml"))?;
+    copy_file(
+        &journey.repo.join("examples/languages/texe.toml"),
+        &plain.join("texe.toml"),
+    )?;
     let source = |preamble: &str| {
         format!(
             "\\documentclass{{article}}\n{preamble}\\begin{{document}}\nText.\n\\end{{document}}\n"
