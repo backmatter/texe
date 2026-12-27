@@ -212,33 +212,26 @@ pub(super) fn file_digest(path: &Path) -> Option<String> {
     Some(bytes_digest(&bytes))
 }
 
+/// The digest of a trusted tool, or of a bibliography of the paper. Both can be
+/// links, or lie outside the project; compiler output may not.
 pub(super) fn required_file_digest(path: &Path) -> Result<String, TexeError> {
-    // This is a resolved, trusted tool executable. System installations may
-    // legitimately use symbolic or hard links; compiler output may not.
-    let file = fs::File::open(path).map_err(|source| TexeError::Io {
+    let io = |source| TexeError::Io {
         path: path.to_path_buf(),
         source,
-    })?;
-    let metadata = file.metadata().map_err(|source| TexeError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    if !metadata.is_file() || metadata.len() > generated::MAX_ARTIFACT {
-        return Err(TexeError::Build(
-            "The auxiliary executable must be a bounded regular file".into(),
-        ));
-    }
+    };
+    let file = fs::File::open(path).map_err(io)?;
+    let regular = file.metadata().map_err(io)?.is_file();
     let mut bytes = Vec::new();
-    file.take(generated::MAX_ARTIFACT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|source| TexeError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if bytes.len() as u64 > generated::MAX_ARTIFACT {
-        return Err(TexeError::Build(
-            "The auxiliary executable exceeds its size limit".into(),
-        ));
+    if regular {
+        file.take(generated::MAX_ARTIFACT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io)?;
+    }
+    if !regular || bytes.len() as u64 > generated::MAX_ARTIFACT {
+        return Err(TexeError::Build(format!(
+            "{} must be a regular file of at most 128 MiB",
+            path.display()
+        )));
     }
     Ok(bytes_digest(&bytes))
 }

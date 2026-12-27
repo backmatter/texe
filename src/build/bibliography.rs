@@ -352,12 +352,7 @@ fn persistent_control_digest(
         let relative = path.strip_prefix(context.project_root).unwrap_or(&path);
         hasher.update(relative.as_os_str().as_encoded_bytes());
         hasher.update(b"\0");
-        hasher.update(super::generated::read(
-            context.project_root,
-            context.project_root,
-            &path,
-            super::generated::MAX_ARTIFACT,
-        )?);
+        hasher.update(auxiliary::required_file_digest(&path)?.as_bytes());
         hasher.update(b"\0");
     }
     Ok(hex::encode(hasher.finalize()))
@@ -418,11 +413,10 @@ fn project_bibliography_files(
             })?;
             if file_type.is_dir() {
                 pending.push(path);
-            } else if file_type.is_file()
-                && matches!(
-                    path.extension().and_then(OsStr::to_str),
-                    Some("bib" | "bst")
-                )
+            } else if matches!(
+                path.extension().and_then(OsStr::to_str),
+                Some("bib" | "bst")
+            ) && path.is_file()
             {
                 files.insert(path);
             }
@@ -1347,10 +1341,8 @@ roots = ["vendor/natbib"]
         assert_ne!(initial, changed);
     }
 
-    #[test]
-    fn persistent_bibliography_digest_tracks_database_contents() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let root = directory.path();
+    /// The digest of a Biber run of a paper with these bibliography roots.
+    fn digest(root: &Path, roots: &[&str]) -> String {
         let output = root.join(".texe/build/output");
         fs::create_dir_all(&output).expect("output");
         let control = BibliographyControl {
@@ -1358,8 +1350,7 @@ roots = ["vendor/natbib"]
             processor: BibliographyProcessor::Biber,
         };
         fs::write(&control.path, b"<bcf:controlfile />").expect("control");
-        fs::write(root.join("references.bib"), b"@book{first,}").expect("database");
-        let manifest: ProjectManifest = toml::from_str(
+        let mut manifest: ProjectManifest = toml::from_str(
             r#"
 schema = "texe.project/v1"
 [project]
@@ -1370,7 +1361,7 @@ engine = "pdflatex"
 "#,
         )
         .expect("manifest");
-        let toolchain = system_toolchain();
+        manifest.bibliography.roots = roots.iter().map(PathBuf::from).collect();
         let progress = Progress::new(
             output.join("timings.json"),
             "pdflatex",
@@ -1380,24 +1371,55 @@ engine = "pdflatex"
             false,
             ProgressLayout::Standalone,
         );
-        let texmf = root.join(".texe/texmf");
-        let recorder = output.join("main.fls");
         let context = BibliographyContext {
             project_root: root,
             manifest: &manifest,
-            toolchain: &toolchain,
-            texmf: &texmf,
+            toolchain: &system_toolchain(),
+            texmf: &root.join(".texe/texmf"),
             output_dir: &output,
-            recorder_path: &recorder,
+            recorder_path: &output.join("main.fls"),
             progress: &progress,
             only_biber: false,
         };
-        let initial = persistent_control_digest(&control, &context).expect("initial digest");
+        persistent_control_digest(&control, &context).expect("digest")
+    }
 
+    #[test]
+    fn persistent_bibliography_digest_tracks_database_contents() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory.path();
+        fs::write(root.join("references.bib"), b"@book{first,}").expect("database");
+        let initial = digest(root, &[]);
         fs::write(root.join("references.bib"), b"@book{second,}").expect("changed database");
-        let changed = persistent_control_digest(&control, &context).expect("changed digest");
+        assert_ne!(initial, digest(root, &[]));
+    }
 
-        assert_ne!(initial, changed);
+    #[cfg(unix)]
+    #[test]
+    fn a_bibliography_shared_through_a_link_is_read_and_tracked() {
+        use std::os::unix::fs::symlink;
+        let shared = tempfile::tempdir().expect("shared directory");
+        let database = shared.path().join("references.bib");
+        let tracked = |root: &Path, roots: &[&str]| {
+            fs::write(&database, b"@book{first,}").expect("database");
+            let initial = digest(root, roots);
+            fs::write(&database, b"@book{second,}").expect("changed database");
+            initial != digest(root, roots)
+        };
+        let paper = || tempfile::tempdir().expect("paper");
+
+        let linked_root = paper();
+        symlink(shared.path(), linked_root.path().join("library")).expect("linked root");
+        assert!(tracked(linked_root.path(), &["library"]));
+
+        let linked_file = paper();
+        symlink(&database, linked_file.path().join("references.bib")).expect("linked file");
+        symlink("absent", linked_file.path().join("absent.bib")).expect("dangling link");
+        assert!(tracked(linked_file.path(), &[]));
+
+        let hard_link = paper();
+        fs::hard_link(&database, hard_link.path().join("references.bib")).expect("hard link");
+        assert!(tracked(hard_link.path(), &[]));
     }
 
     #[test]
