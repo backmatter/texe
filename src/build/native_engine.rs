@@ -354,7 +354,9 @@ impl BuildContext<'_> {
             *server = None;
             return Ok(Warm::Unavailable);
         };
-        let result = self.result(result);
+        let Ok(result) = self.result(result) else {
+            return Ok(Warm::Unavailable);
+        };
         if self.lacks_biber(&result)? {
             return Ok(Warm::Unavailable);
         }
@@ -384,8 +386,8 @@ impl BuildContext<'_> {
 
     /// Read what the native engine reports, with the paths of files from the project's
     /// root and the advice in the terms of texe.
-    fn result(&self, value: Value) -> EngineResult {
-        let mut result: EngineResult = serde_json::from_value(value).unwrap_or_default();
+    fn result(&self, value: Value) -> serde_json::Result<EngineResult> {
+        let mut result: EngineResult = serde_json::from_value(value)?;
         diagnostics::rename_files(&mut result.diagnostics, &self.names());
         for one in &mut result.diagnostics {
             if one.code == "font-not-found" {
@@ -396,7 +398,7 @@ impl BuildContext<'_> {
                 );
             }
         }
-        result
+        Ok(result)
     }
 
     /// The slides that this build has made beside its own PDF.
@@ -445,7 +447,17 @@ impl BuildContext<'_> {
             raw_output(tool, &arguments, self.project_root, &environment)?
         };
         let stem = job_stem(&self.manifest.project.entry)?;
-        let result = self.result(serde_json::from_slice(&output.stdout).unwrap_or_default());
+        let result = serde_json::from_slice(&output.stdout).and_then(|value| self.result(value));
+        let result = match result {
+            Err(source) if output.status.success() => {
+                return Err(TexeError::Json {
+                    path: PathBuf::from("<engine report>"),
+                    source,
+                });
+            }
+            // The log says why a failed engine has written no report.
+            result => result.unwrap_or_default(),
+        };
         let run = EngineRun {
             status: output.status,
             stdout: output.stdout,

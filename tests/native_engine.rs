@@ -49,8 +49,8 @@ elif "converge" in arguments:
     sys.exit(1 if wanted else 0)
 "#;
 
-/// It finds a mistake where the paper says `\mistake`, and asks for Biber with
-/// `\biber`. Each compile adds a line to the file `compiles` beside the project, where
+/// It finds a mistake where the paper says `\mistake`, asks for Biber with `\biber`, and
+/// does not finish its report with `\cut`. Each compile adds a line to the file `compiles` beside the project, where
 /// `texe watch` does not see it.
 const FAKE_ENGINE: &str = r#"#!/usr/bin/env python3
 import json, pathlib, sys
@@ -119,7 +119,8 @@ elif sys.argv[1] == "serve":
         print(json.dumps({"id": request["id"], "result": result}), flush=True)
 else:
     result = compile(sys.argv[2:], "compile")
-    print(json.dumps(result))
+    cut = "\\cut" in pathlib.Path(sys.argv[2]).read_text()
+    print(json.dumps(result)[:40 if cut else None])
     sys.exit(result["status"] == "failure")
 "#;
 
@@ -294,6 +295,15 @@ error[undefined-command]: `\\mistake` is not defined
   = help: did you mean `\\emph`?
 ";
     assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
+fn a_report_that_texe_cannot_read_is_not_a_clean_build() {
+    let paper = Paper::new("\\cut", "");
+    let error = &paper.build(ERROR)["error"];
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("engine report"), "{message}");
+    assert!(!paper.project().join("main.pdf").exists());
 }
 
 #[test]
