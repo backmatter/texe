@@ -19,6 +19,84 @@ const XZ_MAGIC: &[u8] = b"\xFD7zXZ\0";
 const SNAPSHOT_USER_AGENT: &str =
     "Wget/1.21.4 (compatible; texe-snapshot-generator; +https://github.com/backmatter/texe)";
 
+/// The recipe tables that do not depend on the snapshot.
+const ENGINES: &str = r#"[engines.pdflatex]
+runtime_name = "pdftex"
+executable = "pdftex"
+format_recipe = "pdflatex-english-fontmaps-synctex-sourcedate-v1"
+bootstrap_providers = [
+  "amsfonts",
+  "babel",
+  "cm",
+  "dehyph",
+  "dvips",
+  "firstaid",
+  "hyph-utf8",
+  "hyphen-base",
+  "knuth-lib",
+  "l3backend",
+  "l3kernel",
+  "latex",
+  "latex-fonts",
+  "latexconfig",
+  "tex-ini-files",
+  "texlive-scripts",
+  "unicode-data",
+]
+
+[engines.lualatex]
+runtime_name = "luahbtex"
+executable = "luahbtex"
+format_recipe = "lualatex-english-texmf-fonts-only-synctex-sourcedate-v1"
+bootstrap_providers = [
+  "babel",
+  "cm",
+  "dvips",
+  "firstaid",
+  "hyphen-base",
+  "knuth-lib",
+  "l3backend",
+  "l3kernel",
+  "latex",
+  "latex-fonts",
+  "latexconfig",
+  "lm",
+  "lua-uni-algos",
+  "luaotfload",
+  # LaTeX preloads glyphtounicode.tex for LuaTeX from this generic package.
+  "pdftex",
+  "tex-ini-files",
+  "texlive-scripts",
+  "unicode-data",
+]
+
+[engines.xelatex]
+runtime_name = "xetex"
+executable = "xetex"
+format_recipe = "xelatex-english-fontmaps-synctex-sourcedate-v1"
+bootstrap_providers = [
+  "amsfonts",
+  "babel",
+  "cm",
+  "dehyph",
+  "dvips",
+  "firstaid",
+  "hyph-utf8",
+  "hyphen-base",
+  "knuth-lib",
+  "l3backend",
+  "l3kernel",
+  "latex",
+  "latex-fonts",
+  "latexconfig",
+  "tex-ini-files",
+  "texlive-scripts",
+  "unicode-data",
+  "xetex",
+  "lm",
+]
+"#;
+
 pub(crate) fn generate(
     snapshot: &str,
     base: &str,
@@ -53,57 +131,8 @@ pub(crate) fn generate(
          registry_sha256 = \"{registry_sha256}\"\n\n\
          [biber]\n\
          version = \"{biber_version}\"\n\
-         component_recipe = \"{component_recipe}\"\n\n\
-         [engines.pdflatex]\n\
-         runtime_name = \"pdftex\"\n\
-         executable = \"pdftex\"\n\
-         format_recipe = \"pdflatex-english-fontmaps-synctex-sourcedate-v1\"\n\
-         bootstrap_providers = [\n\
-         \u{20}\u{20}\"amsfonts\",\n\
-         \u{20}\u{20}\"babel\",\n\
-         \u{20}\u{20}\"cm\",\n\
-         \u{20}\u{20}\"dehyph\",\n\
-         \u{20}\u{20}\"dvips\",\n\
-         \u{20}\u{20}\"firstaid\",\n\
-         \u{20}\u{20}\"hyph-utf8\",\n\
-         \u{20}\u{20}\"hyphen-base\",\n\
-         \u{20}\u{20}\"knuth-lib\",\n\
-         \u{20}\u{20}\"l3backend\",\n\
-         \u{20}\u{20}\"l3kernel\",\n\
-         \u{20}\u{20}\"latex\",\n\
-         \u{20}\u{20}\"latex-fonts\",\n\
-         \u{20}\u{20}\"latexconfig\",\n\
-         \u{20}\u{20}\"tex-ini-files\",\n\
-         \u{20}\u{20}\"texlive-scripts\",\n\
-         \u{20}\u{20}\"unicode-data\",\n\
-         ]\n\n\
-         [engines.lualatex]\n\
-         runtime_name = \"luahbtex\"\n\
-         executable = \"luahbtex\"\n\
-         format_recipe = \"lualatex-english-texmf-fonts-only-synctex-sourcedate-v1\"\n\
-         bootstrap_providers = [\n\
-         \u{20}\u{20}\"babel\",\n\
-         \u{20}\u{20}\"cm\",\n\
-         \u{20}\u{20}\"dvips\",\n\
-         \u{20}\u{20}\"firstaid\",\n\
-         \u{20}\u{20}\"hyphen-base\",\n\
-         \u{20}\u{20}\"knuth-lib\",\n\
-         \u{20}\u{20}\"l3backend\",\n\
-         \u{20}\u{20}\"l3kernel\",\n\
-         \u{20}\u{20}\"latex\",\n\
-         \u{20}\u{20}\"latex-fonts\",\n\
-         \u{20}\u{20}\"latexconfig\",\n\
-         \u{20}\u{20}\"lm\",\n\
-         \u{20}\u{20}\"lua-uni-algos\",\n\
-         \u{20}\u{20}\"luaotfload\",\n\
-         \u{20}\u{20}# LaTeX preloads glyphtounicode.tex for LuaTeX from this generic package.\n\
-         \u{20}\u{20}\"pdftex\",\n\
-         \u{20}\u{20}\"tex-ini-files\",\n\
-         \u{20}\u{20}\"texlive-scripts\",\n\
-         \u{20}\u{20}\"unicode-data\",\n\
-         ]\n"
+         component_recipe = \"{component_recipe}\"\n\n{ENGINES}"
     );
-    output.push_str("\n[engines.xelatex]\nruntime_name = \"xetex\"\nexecutable = \"xetex\"\nformat_recipe = \"xelatex-english-fontmaps-synctex-sourcedate-v1\"\nbootstrap_providers = [\"amsfonts\", \"babel\", \"cm\", \"dehyph\", \"dvips\", \"firstaid\", \"hyph-utf8\", \"hyphen-base\", \"knuth-lib\", \"l3backend\", \"l3kernel\", \"latex\", \"latex-fonts\", \"latexconfig\", \"tex-ini-files\", \"texlive-scripts\", \"unicode-data\", \"xetex\", \"lm\"]\n");
     let mut cache = BTreeMap::new();
     for target in TARGETS {
         emit_platform(&agent, base, target, &mut cache, &mut output)?;
@@ -116,7 +145,7 @@ fn emit_platform(
     agent: &ureq::Agent,
     base: &str,
     target: &str,
-    cache: &mut BTreeMap<String, Vec<u8>>,
+    cache: &mut BTreeMap<String, String>,
     output: &mut String,
 ) -> Result<()> {
     let executable_suffix = if target == "windows" { ".exe" } else { "" };
@@ -149,21 +178,20 @@ fn artifact(
     agent: &ureq::Agent,
     base: &str,
     provider: &str,
-    cache: &mut BTreeMap<String, Vec<u8>>,
+    cache: &mut BTreeMap<String, String>,
 ) -> Result<String> {
     eprintln!("snapshot:   {provider}");
-    let bytes = match cache.get(provider) {
-        Some(bytes) => bytes,
-        None => {
-            let bytes = download_xz(agent, &format!("{base}/archive/{provider}.tar.xz"))?;
-            cache.entry(provider.to_string()).or_insert(bytes)
-        }
-    };
-    Ok(format!(
+    if let Some(artifact) = cache.get(provider) {
+        return Ok(artifact.clone());
+    }
+    let bytes = download_xz(agent, &format!("{base}/archive/{provider}.tar.xz"))?;
+    let artifact = format!(
         "{{ provider = \"{provider}\", sha512 = \"{}\", size = {} }}",
-        hex::encode(Sha512::digest(bytes)),
+        hex::encode(Sha512::digest(&bytes)),
         separated(bytes.len())
-    ))
+    );
+    cache.insert(provider.to_string(), artifact.clone());
+    Ok(artifact)
 }
 
 fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
@@ -304,11 +332,12 @@ fn validate(snapshot: &str, base: &str) -> Result<()> {
     Ok(())
 }
 
+/// Accepts what `validate_identifier` in `src/toolchain/catalog.rs` accepts.
 fn validate_identifier(option: &str, value: &str) -> Result<()> {
     if value.is_empty()
         || !value
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+'))
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
     {
         return Err(message(format!("{option} has an invalid value")));
     }
@@ -322,7 +351,7 @@ mod tests {
 
     use xz2::write::XzEncoder;
 
-    use super::{providers, unpack_registry};
+    use super::{providers, unpack_registry, validate_identifier};
 
     #[test]
     fn windows_lualatex_includes_luatex_runtime_dlls() {
@@ -335,6 +364,12 @@ mod tests {
                 .iter()
                 .all(|provider| provider != "luatex.x86_64-linux")
         );
+    }
+
+    #[test]
+    fn identifiers_that_the_recipe_reader_rejects_are_refused() {
+        assert!(validate_identifier("--biber-version", "2.21").is_ok());
+        assert!(validate_identifier("--biber-version", "2.21+1").is_err());
     }
 
     #[test]
