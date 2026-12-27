@@ -96,11 +96,15 @@ fn explain(paper: &Paper<'_>, tool: &str, finding: &Finding) -> Diagnostic {
 }
 
 /// BibTeX states an error and then where it read it:
-/// `message---line N of file F`, with the marker on the same or the next line.
+/// `message---line N of file F`, with the marker on the same or the next line. The
+/// lines of the file itself follow after ` :`, and can hold a dash of their own.
 fn bibtex_findings(transcript: &str) -> Vec<Finding> {
     let lines = transcript.lines().collect::<Vec<_>>();
     let mut findings: Vec<Finding> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
+        if line.starts_with(" :") {
+            continue;
+        }
         let Some(marker) = line.find("---") else {
             continue;
         };
@@ -293,7 +297,7 @@ and the built_in function-call counts, 18 in all, are:
     fn a_syntax_error_is_shown_in_the_database() {
         let bibtex = "Database file #1: refs.bib\n\
                       I was expecting a `,' or a `}'---line 2 of file refs.bib\n \
-                      : \n :   title = {Broken}\n\
+                      : \n :   title = {Broken---or not}\n\
                       (Error may have been on previous line)\n\
                       Repeated entry---line 3 of file refs.bib\n";
         let found = diagnose("BibTeX", bibtex);
