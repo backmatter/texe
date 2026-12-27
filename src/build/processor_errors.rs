@@ -5,6 +5,7 @@
 //! finds it, and the place in the paper that it is about.
 
 use std::path::Path;
+use std::process::Output;
 
 use crate::TexeError;
 use crate::config::ProjectManifest;
@@ -22,15 +23,27 @@ struct Finding {
 
 /// The build error for a program that exited unsuccessfully.
 ///
-/// `transcript` is its log, or its terminal output when it wrote none, and
-/// `log` the path of the full text.
+/// What it says is in its log, or in its terminal output when it wrote none.
+/// `log_path` is where the paper keeps the log.
 pub(super) fn failure(
     project_root: &Path,
     manifest: &ProjectManifest,
     tool: &str,
-    transcript: &str,
-    log: &Path,
+    log: &str,
+    output: &Output,
+    log_path: &Path,
 ) -> TexeError {
+    let printed;
+    let transcript = if log.trim().is_empty() {
+        printed = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        &printed
+    } else {
+        log
+    };
     let names = super::errors::names(project_root, manifest);
     let paper = Paper::new(&names, &manifest.project.entry);
     let findings = match tool {
@@ -58,7 +71,13 @@ pub(super) fn failure(
         list.push(found.help("see its log for more"));
     }
     let entry = &manifest.project.entry;
-    let failure = Failure::new(project_root, entry, list, Some(log), transcript.to_string());
+    let failure = Failure::new(
+        project_root,
+        entry,
+        list,
+        Some(log_path),
+        transcript.to_string(),
+    );
     TexeError::Diagnostic(Box::new(failure))
 }
 
@@ -224,6 +243,7 @@ fn fallback_lines(transcript: &str) -> Vec<&str> {
 mod tests {
     use std::fs;
     use std::path::Path;
+    use std::process::{ExitStatus, Output};
 
     use super::failure;
     use crate::TexeError;
@@ -264,7 +284,13 @@ and the built_in function-call counts, 18 in all, are:
              [toolchain]\nengine = \"pdflatex\"\n",
         );
         let log = project.path().join("main.blg");
-        let error = failure(project.path(), &manifest.unwrap(), tool, transcript, &log);
+        let manifest = manifest.unwrap();
+        let output = Output {
+            status: ExitStatus::default(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        let error = failure(project.path(), &manifest, tool, transcript, &output, &log);
         let TexeError::Diagnostic(failure) = error else {
             panic!("{error}");
         };

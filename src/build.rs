@@ -30,10 +30,9 @@ use crate::package::{
 use crate::progress::{PhaseKind, Progress};
 use crate::state;
 use crate::toolchain::ResolvedToolchain;
-use bibliography::BibliographyState;
+use auxiliary::ProcessorState;
 use fidelity::RegistryMisses;
 use format::ManagedFormat;
-use index::IndexState;
 
 const MAX_CONVERGENCE_ROUNDS: usize = 16;
 
@@ -107,8 +106,8 @@ struct BuildState {
     /// Packages added from the pqty registry in this build.
     registry_packages: BTreeSet<String>,
     engine_passes: usize,
-    bibliography: BibliographyState,
-    index: IndexState,
+    bibliography: ProcessorState,
+    index: ProcessorState,
     auxiliary_cache_key: String,
     /// Font definition questions in the trace of the last engine run.
     probes: Vec<trace::Probe>,
@@ -807,8 +806,8 @@ impl<'a> BuildContext<'a> {
             required_runtime_providers: BTreeSet::new(),
             registry_packages: BTreeSet::new(),
             engine_passes: 0,
-            bibliography: BibliographyState::from_cache(auxiliary_cache.bibliography),
-            index: IndexState::from_cache(auxiliary_cache.index),
+            bibliography: ProcessorState::from_cache(auxiliary_cache.bibliography),
+            index: ProcessorState::from_cache(auxiliary_cache.index),
             auxiliary_cache_key,
             probes: Vec::new(),
             languages,
@@ -1201,8 +1200,8 @@ impl<'a> BuildContext<'a> {
             &state.environment.fingerprint,
         )?;
         if auxiliary_cache_key != state.auxiliary_cache_key {
-            state.bibliography = BibliographyState::default();
-            state.index = IndexState::default();
+            state.bibliography = ProcessorState::default();
+            state.index = ProcessorState::default();
             state.auxiliary_cache_key = auxiliary_cache_key;
         }
         state.managed_format = format::ensure(

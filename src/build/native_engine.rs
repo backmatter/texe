@@ -19,7 +19,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::TexeError;
-use crate::build::bibliography::{self, BibliographyContext, BibliographyState};
+use crate::build::auxiliary::ProcessorState;
+use crate::build::bibliography::{self, BibliographyContext};
 use crate::build::errors::has_no_pages;
 use crate::build::filesystem::{find_artifact, job_stem};
 use crate::build::format::pdftex_map;
@@ -212,7 +213,7 @@ impl BuildContext<'_> {
     /// Run the Biber of texe if the document asks for one. The native engine makes the
     /// other bibliographies itself, but Biber is a program of its own. Returns
     /// whether the bibliography is another one now, for another compile.
-    fn run_biber(&self, state: &mut BibliographyState) -> Result<bool, TexeError> {
+    fn run_biber(&self, state: &mut ProcessorState) -> Result<bool, TexeError> {
         let stem = job_stem(&self.manifest.project.entry)?;
         let file = |end: &str| self.output_dir.join(format!("{stem}.{end}"));
         let read = |end: &str| generated::read_local(&file(end), generated::MAX_METADATA).ok();

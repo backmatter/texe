@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write as _;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
-use crate::build::auxiliary::{self, CachedOutput, OutputCache};
+use crate::build::auxiliary::{self, ProcessorState, files_below};
 use crate::build::process::{
     is_portable_build, managed_path, portable_output, raw_bundled_biber_output, raw_engine_output,
     raw_output, search_path_from,
@@ -17,30 +17,6 @@ use crate::progress::{PhaseKind, Progress};
 use crate::toolchain::{
     ResolvedToolchain, ensure_bundled_biber, ensure_managed_biber, resolve_executable,
 };
-
-#[derive(Debug, Default)]
-pub(super) struct BibliographyState {
-    processed: BTreeMap<PathBuf, String>,
-    cache: OutputCache,
-    runs: usize,
-}
-
-impl BibliographyState {
-    pub(super) fn from_cache(cache: BTreeMap<String, CachedOutput>) -> Self {
-        Self {
-            cache: OutputCache::from_entries(cache),
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn runs(&self) -> usize {
-        self.runs
-    }
-
-    pub(super) fn cache_entries(&self) -> BTreeMap<String, CachedOutput> {
-        self.cache.retained_entries()
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BibliographyProcessor {
@@ -75,7 +51,7 @@ pub(super) struct BibliographyContext<'a> {
 
 pub(super) fn process_pending(
     context: &BibliographyContext<'_>,
-    state: &mut BibliographyState,
+    state: &mut ProcessorState,
 ) -> Result<bool, TexeError> {
     let controls = bibliography_controls(
         context.project_root,
@@ -88,19 +64,13 @@ pub(super) fn process_pending(
             continue;
         }
         let digest = persistent_control_digest(&control, context)?;
-        if state.processed.get(&control.path) == Some(&digest) {
-            continue;
-        }
         let output = control.path.with_extension("bbl");
         let persistent_cache = persistent_cache_supported(&control, context.manifest);
         let cache_key = persistent_cache
             .then(|| auxiliary::relative_path(context.output_dir, &control.path))
             .flatten();
-        if state
-            .cache
-            .restore(cache_key.as_deref(), &digest, context.output_dir, &output)
-        {
-            state.processed.insert(control.path, digest);
+        let key = cache_key.as_deref();
+        if state.up_to_date(&control.path, &digest, key, context.output_dir, &output) {
             continue;
         }
         let name = match control.processor {
@@ -126,11 +96,7 @@ pub(super) fn process_pending(
                 )
             },
         )?;
-        state
-            .cache
-            .record(cache_key, &digest, context.output_dir, &output);
-        state.processed.insert(control.path, digest);
-        state.runs += 1;
+        state.finished(control.path, digest, cache_key, context.output_dir, &output);
         ran = true;
     }
     Ok(ran)
@@ -172,7 +138,10 @@ fn bibliography_controls(
         }
     }
     if candidates.is_empty() {
-        collect_bibliography_control_files(output_dir, output_dir, &mut candidates)?;
+        candidates.extend(files_below(output_dir, |path, kind| {
+            let extension = path.extension().and_then(OsStr::to_str);
+            kind.is_file() && matches!(extension, Some("aux" | "bcf"))
+        })?);
     }
 
     let biber_stems = candidates
@@ -201,41 +170,7 @@ fn bibliography_controls(
             _ => {}
         }
     }
-    controls.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(controls)
-}
-
-fn collect_bibliography_control_files(
-    root: &Path,
-    directory: &Path,
-    paths: &mut BTreeSet<PathBuf>,
-) -> Result<(), TexeError> {
-    for entry in fs::read_dir(directory).map_err(|source| TexeError::Io {
-        path: directory.to_path_buf(),
-        source,
-    })? {
-        let entry = entry.map_err(|source| TexeError::Io {
-            path: directory.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|source| TexeError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        if file_type.is_dir() {
-            collect_bibliography_control_files(root, &path, paths)?;
-        } else if file_type.is_file()
-            && path.starts_with(root)
-            && matches!(
-                path.extension().and_then(OsStr::to_str),
-                Some("aux" | "bcf")
-            )
-        {
-            paths.insert(path);
-        }
-    }
-    Ok(())
 }
 
 fn bibtex_control_file(path: &Path) -> Result<bool, TexeError> {
@@ -260,11 +195,14 @@ fn bibliography_control_digest(
             hasher.update(biber_control_identity(&bytes));
         }
         BibliographyProcessor::Bibtex => {
-            let root = fs::canonicalize(output_dir).map_err(|source| TexeError::Io {
-                path: output_dir.to_path_buf(),
-                source,
-            })?;
-            hash_bibtex_auxiliary(&control.path, &root, &mut BTreeSet::new(), &mut hasher)?;
+            let mut contents = Vec::new();
+            flatten_bibtex_auxiliary(
+                &control.path,
+                output_dir,
+                &mut BTreeSet::new(),
+                &mut contents,
+            )?;
+            hasher.update(contents);
         }
     }
     Ok(hex::encode(hasher.finalize()))
@@ -386,7 +324,7 @@ fn project_bibliography_files(
     while let Some(directory) = pending.pop() {
         if excluded
             .iter()
-            .any(|excluded| directory == *excluded || directory.starts_with(excluded))
+            .any(|excluded| directory.starts_with(excluded))
             || !visited.insert(directory.clone())
         {
             continue;
@@ -423,39 +361,6 @@ fn project_bibliography_files(
         }
     }
     Ok(files)
-}
-
-fn hash_bibtex_auxiliary(
-    path: &Path,
-    output_root: &Path,
-    visited: &mut BTreeSet<PathBuf>,
-    hasher: &mut Sha256,
-) -> Result<(), TexeError> {
-    let canonical = fs::canonicalize(path).map_err(|source| TexeError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    if !canonical.starts_with(output_root) || !visited.insert(canonical.clone()) {
-        return Ok(());
-    }
-    let bytes = super::generated::read_local(path, super::generated::MAX_METADATA)?;
-    for line in bytes.split(|byte| *byte == b'\n') {
-        if line.starts_with(br"\citation{")
-            || line.starts_with(br"\bibdata{")
-            || line.starts_with(br"\bibstyle{")
-        {
-            hasher.update(line);
-            hasher.update(b"\n");
-        } else if let Some(include) = bibtex_auxiliary_include(line) {
-            hasher.update(line);
-            hasher.update(b"\n");
-            let child = canonical.parent().unwrap_or(output_root).join(include);
-            if child.is_file() {
-                hash_bibtex_auxiliary(&child, output_root, visited, hasher)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn bibtex_auxiliary_include(line: &[u8]) -> Option<&str> {
@@ -513,14 +418,12 @@ fn run_bibliography_processor(
     if protected && control.processor == BibliographyProcessor::Biber {
         arguments.insert(0, OsString::from("--noconf"));
     }
-    let mut environment =
-        bibliography_environment(project_root, manifest, texmf, toolchain, directory);
-    if let Some(managed) = &toolchain.managed
-        && let Some((_, path)) = environment
-            .iter_mut()
-            .find(|(name, _)| name == OsStr::new("PATH"))
-    {
-        *path = managed_bibliography_path(&executable.path, &managed.binary_dir)?;
+    let mut environment = bibliography_environment(project_root, manifest, texmf, directory);
+    if let Some(managed) = &toolchain.managed {
+        environment.push((
+            OsString::from("PATH"),
+            managed_bibliography_path(&executable.path, &managed.binary_dir)?,
+        ));
     }
     if let Some(library_dir) = &executable.library_dir
         && library_dir.is_dir()
@@ -563,18 +466,7 @@ fn run_bibliography_processor(
         }
     });
     if let Some(cache) = par_cache {
-        if protected && !shared {
-            crate::portable::private_directory(
-                project_root,
-                cache.strip_prefix(project_root).map_err(|_| {
-                    TexeError::Build("Private bibliography cache is outside the project".into())
-                })?,
-            )?;
-        }
-        fs::create_dir_all(cache).map_err(|source| TexeError::Io {
-            path: cache.clone(),
-            source,
-        })?;
+        create_par_cache(project_root, cache, protected && !shared)?;
         environment.push((
             OsString::from("PAR_GLOBAL_TEMP"),
             cache.as_os_str().to_os_string(),
@@ -603,21 +495,7 @@ fn run_bibliography_processor(
                     path: cache.clone(),
                     source,
                 })?;
-                if shared {
-                    fs::create_dir_all(cache).map_err(|source| TexeError::Io {
-                        path: cache.clone(),
-                        source,
-                    })?;
-                } else {
-                    crate::portable::private_directory(
-                        project_root,
-                        cache.strip_prefix(project_root).map_err(|_| {
-                            TexeError::Build(
-                                "Private bibliography cache is outside the project".into(),
-                            )
-                        })?,
-                    )?;
-                }
+                create_par_cache(project_root, cache, !shared)?;
                 let mut warm = crate::process::command(&executable.path);
                 warm.env_clear()
                     .args(["--noconf", "--version"])
@@ -683,36 +561,25 @@ fn run_bibliography_processor(
     } else {
         raw_output(&executable.path, &arguments, directory, &environment)?
     };
-    let processor_log_path = bibtex_proxy.as_ref().map_or_else(
-        || control.path.with_extension("blg"),
-        BibtexControlProxy::blg,
-    );
-    let processor_log = super::generated::log_local(&processor_log_path).unwrap_or_default();
     if output.status.success() {
         if let Some(proxy) = &bibtex_proxy {
             proxy.publish(control)?;
         }
         return Ok(());
     }
-    let detail = if processor_log.trim().is_empty() {
-        format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )
-    } else {
-        processor_log
-    };
+    let published_log = control.path.with_extension("blg");
+    let mut processor_log = published_log.clone();
     if let Some(proxy) = &bibtex_proxy {
+        processor_log = proxy.blg();
         // Best effort: the error below is what matters.
         let _ = proxy.publish_log(control);
     }
-    let published_log = control.path.with_extension("blg");
     Err(super::processor_errors::failure(
         project_root,
         manifest,
         name,
-        &detail,
+        &super::generated::log_local(&processor_log).unwrap_or_default(),
+        &output,
         &published_log,
     ))
 }
@@ -955,7 +822,6 @@ fn bibliography_environment(
     project_root: &Path,
     manifest: &ProjectManifest,
     texmf: &Path,
-    toolchain: &ResolvedToolchain,
     working_directory: &Path,
 ) -> Vec<(OsString, OsString)> {
     let configured_roots = manifest
@@ -979,14 +845,10 @@ fn bibliography_environment(
     style_roots.push(package_styles.as_path());
     let bibliography_inputs = search_path_from(&bibliography_roots, working_directory);
     let style_inputs = search_path_from(&style_roots, working_directory);
-    let mut environment = vec![
+    vec![
         (OsString::from("BIBINPUTS"), bibliography_inputs),
         (OsString::from("BSTINPUTS"), style_inputs),
-    ];
-    if let Some(managed) = &toolchain.managed {
-        environment.push((OsString::from("PATH"), managed_path(&managed.binary_dir)));
-    }
-    environment
+    ]
 }
 
 /// Keep the selected processor discoverable alongside the managed TeX
@@ -1012,17 +874,22 @@ fn managed_bibliography_path(
     })
 }
 
+fn create_par_cache(project_root: &Path, cache: &Path, private: bool) -> Result<(), TexeError> {
+    if private {
+        let relative = cache.strip_prefix(project_root).map_err(|_| {
+            TexeError::Build("Private bibliography cache is outside the project".into())
+        })?;
+        return crate::portable::private_directory(project_root, relative);
+    }
+    fs::create_dir_all(cache).map_err(|source| TexeError::Io {
+        path: cache.to_path_buf(),
+        source,
+    })
+}
+
 /// Marks a shared Biber PAR runtime whose unpacking and native-module
 /// preparation completed, naming the executable it was unpacked from.
 const PAR_READY_MARKER: &str = ".texe-par-ready";
-
-fn executable_digest(executable: &Path) -> Result<String, TexeError> {
-    let bytes = fs::read(executable).map_err(|source| TexeError::Io {
-        path: executable.to_path_buf(),
-        source,
-    })?;
-    Ok(hex::encode(Sha256::digest(bytes)))
-}
 
 /// Whether `cache` holds a completed runtime unpacked from exactly `executable`.
 fn par_cache_ready(cache: &Path, executable: &Path) -> bool {
@@ -1030,12 +897,12 @@ fn par_cache_ready(cache: &Path, executable: &Path) -> bool {
     fs::symlink_metadata(&marker).is_ok_and(|metadata| metadata.is_file())
         && fs::read_to_string(&marker)
             .ok()
-            .zip(executable_digest(executable).ok())
+            .zip(auxiliary::required_file_digest(executable).ok())
             .is_some_and(|(recorded, digest)| recorded.trim() == digest)
 }
 
 fn mark_par_cache_ready(cache: &Path, executable: &Path) -> Result<(), TexeError> {
-    let digest = executable_digest(executable)?;
+    let digest = auxiliary::required_file_digest(executable)?;
     crate::atomic::write(
         &cache.join(PAR_READY_MARKER),
         format!("{digest}\n").as_bytes(),
@@ -1173,7 +1040,6 @@ mod tests {
 
     #[test]
     fn bibliography_search_paths_are_frozen_to_project_and_package_tree() {
-        let toolchain = system_toolchain();
         let manifest: ProjectManifest = toml::from_str(
             r#"
 schema = "texe.project/v1"
@@ -1189,7 +1055,6 @@ engine = "pdflatex"
             Path::new("/tmp/project"),
             &manifest,
             Path::new("/tmp/project/.texe/texmf"),
-            &toolchain,
             Path::new("/tmp/project/.texe/build/output"),
         );
         for (name, value) in environment {
@@ -1208,7 +1073,6 @@ engine = "pdflatex"
 
     #[test]
     fn bibliography_search_paths_include_declared_project_roots() {
-        let toolchain = system_toolchain();
         let manifest: ProjectManifest = toml::from_str(
             r#"
 schema = "texe.project/v1"
@@ -1226,7 +1090,6 @@ roots = ["vendor/natbib"]
             Path::new("/tmp/project"),
             &manifest,
             Path::new("/tmp/project/.texe/texmf"),
-            &toolchain,
             Path::new("/tmp/project/.texe/build/output"),
         )
         .into_iter()
