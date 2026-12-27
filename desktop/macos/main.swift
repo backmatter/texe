@@ -541,7 +541,7 @@ final class Welcome: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
             guard source.standardizedFileURL.path.hasPrefix(prefix) else {
                 alert("Choose a source file inside the selected paper folder."); return
             }
-            args += ["--entry", String(source.standardizedFileURL.path.dropFirst(prefix.count)), "--engine", selectedEngine]
+            args += ["--entry", String(source.standardizedFileURL.path.dropFirst(prefix.count))]
         }
         start(root) { try self.run(args) }
     }
