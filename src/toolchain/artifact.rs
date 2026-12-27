@@ -146,7 +146,7 @@ fn fetch_artifact(artifact: &ManagedArtifact, sources: &[String]) -> Result<Vec<
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(SNAPSHOT_USER_AGENT)
         .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_recv_body(Some(READ_TIMEOUT))
+        .timeout_per_read(Some(READ_TIMEOUT))
         .build()
         .into();
     let mut failures: Vec<FetchFailure> = Vec::new();
@@ -562,6 +562,30 @@ mod tests {
             crate::toolchain::CONNECT_TIMEOUT,
             std::time::Duration::from_secs(60)
         );
+    }
+
+    #[test]
+    fn a_slow_download_may_take_longer_than_one_read() {
+        use std::io::{Read as _, Write as _};
+        let bytes = b"a slow link";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let source = format!("http://{}", listener.local_addr().expect("address"));
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("connection");
+            let _ = socket.read(&mut [0_u8; 4096]).expect("request");
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                bytes.len()
+            )
+            .expect("headers");
+            for byte in bytes {
+                std::thread::sleep(crate::toolchain::READ_TIMEOUT / 8);
+                socket.write_all(&[*byte]).expect("body");
+            }
+        });
+        let fetched = super::fetch_artifact(&artifact_for(bytes), &[source]).expect("fetched");
+        assert_eq!(fetched, bytes);
     }
 
     #[test]

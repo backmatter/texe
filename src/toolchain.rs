@@ -14,7 +14,7 @@ use crate::config::ToolchainConfig;
 /// bound the wait a stalled connection can impose on one read. texlive.info
 /// has taken up to 35 s to finish a TLS handshake.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_mins(1);
-pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 /// Retry a temporarily unavailable snapshot source before reporting an outage.
 const DOWNLOAD_ATTEMPTS: u32 = 3;
 const RETRY_BACKOFF: Duration = Duration::from_millis(500);

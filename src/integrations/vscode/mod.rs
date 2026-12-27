@@ -155,7 +155,7 @@ fn download_citet(url: &str) -> Result<PathBuf, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(concat!("texe/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Some(crate::toolchain::CONNECT_TIMEOUT))
-        .timeout_recv_body(Some(crate::toolchain::READ_TIMEOUT))
+        .timeout_per_read(Some(crate::toolchain::READ_TIMEOUT))
         .build()
         .into();
     let response = agent.get(url).call().map_err(|error| error.to_string())?;
