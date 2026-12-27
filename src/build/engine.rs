@@ -91,20 +91,7 @@ impl BuildContext<'_> {
             if let Some(runtime) = &self.toolchain.managed {
                 fonts.push(runtime.root.join("texmf-dist/fonts"));
             } else if portable.is_none() {
-                fonts.extend(
-                    self.toolchain
-                        .engine_roots
-                        .iter()
-                        .filter(|path| {
-                            path.file_name()
-                                .and_then(std::ffi::OsStr::to_str)
-                                .is_some_and(|name| {
-                                    name.eq_ignore_ascii_case("fonts")
-                                        || name.eq_ignore_ascii_case(".fonts")
-                                })
-                        })
-                        .cloned(),
-                );
+                fonts.extend(self.toolchain.font_roots().cloned());
             }
             environment.extend(crate::compiler_sandbox::font_environment(
                 self.project_root,

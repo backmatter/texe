@@ -349,6 +349,9 @@ fn managed_lualatex_environment_confines_font_inputs_and_cache() {
 fn locked_system_format_uses_generated_inputs_without_host_tex_fallback() {
     let mut toolchain = system_toolchain();
     toolchain.engine = "xelatex".to_string();
+    toolchain.engine_roots = ["/usr/share/fonts", "/home/ada/.fonts", "/etc/texmf"]
+        .map(PathBuf::from)
+        .to_vec();
     let format = ManagedFormat {
         root: PathBuf::from("/work/project/.texe/build/formats/xelatex"),
         formats: PathBuf::from("/work/project/.texe/build/formats/xelatex/formats"),
@@ -372,11 +375,11 @@ fn locked_system_format_uses_generated_inputs_without_host_tex_fallback() {
     assert!(texinputs.contains("colorthemes//"));
     assert!(texinputs.contains("/work/project/.texe/texmf//"));
     assert!(!texinputs.ends_with(if cfg!(windows) { ';' } else { ':' }));
-    assert!(
-        environment
-            .get("OSFONTDIR")
-            .is_some_and(|value| value.contains("/work/project/.texe/texmf/fonts//"))
-    );
+    let font_roots = environment.get("OSFONTDIR").expect("OSFONTDIR");
+    assert!(font_roots.contains("/work/project/.texe/texmf/fonts//"));
+    assert!(font_roots.contains("/usr/share/fonts//"));
+    assert!(font_roots.contains("/home/ada/.fonts//"));
+    assert!(!font_roots.contains("/etc/texmf"));
     let expected_fontconfig = Path::new("/work/project/.texe/build/output")
         .join("fontconfig.conf")
         .to_string_lossy()

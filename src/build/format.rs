@@ -1407,7 +1407,10 @@ mod tests {
         let texmf = root.join("texmf");
         for (path, contents) in [
             ("texmf/tex/latex/tex-ini-files/pdflatex.ini", ""),
-            ("texmf/tex/generic/config/language.us", "english hyphen.tex\n"),
+            (
+                "texmf/tex/generic/config/language.us",
+                "english hyphen.tex\n",
+            ),
             ("texmf/tex/generic/config/language.us.def", ""),
             ("texmf/fonts/map/ps2pk35.map", ""),
             ("formats", "a file, where no directory can be made"),

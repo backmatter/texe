@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -130,6 +131,19 @@ pub struct ResolvedToolchain {
     pub(crate) verification: VerificationPolicy,
     #[serde(skip)]
     pub(crate) offline: bool,
+}
+
+impl ResolvedToolchain {
+    /// The font folders of the system and the user, such as `~/.fonts`.
+    pub(crate) fn font_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.engine_roots.iter().filter(|root| {
+            root.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| {
+                    name.eq_ignore_ascii_case("fonts") || name.eq_ignore_ascii_case(".fonts")
+                })
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

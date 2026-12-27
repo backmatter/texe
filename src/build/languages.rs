@@ -146,8 +146,7 @@ pub(super) fn loaded(recorder: &str, texmf: &Path) -> Vec<LanguageRequest> {
                     if valid_name(name) {
                         requests.insert(request(Origin::Polyglossia, name, texmf));
                     }
-                } else if valid_name(stem)
-                    && (in_babel_directory(path) || babel_knows(texmf, stem))
+                } else if valid_name(stem) && (in_babel_directory(path) || babel_knows(texmf, stem))
                 {
                     requests.insert(request(Origin::Babel, stem, texmf));
                 }

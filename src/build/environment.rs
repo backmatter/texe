@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::build::filesystem::package_search_path_value;
@@ -153,17 +153,7 @@ fn system_font_environment(
 ) -> [(OsString, OsString); 2] {
     let locked_fonts = texmf.join("fonts");
     let mut font_roots = vec![locked_fonts.as_path()];
-    font_roots.extend(
-        toolchain
-            .engine_roots
-            .iter()
-            .filter(|root| {
-                root.file_name()
-                    .and_then(OsStr::to_str)
-                    .is_some_and(|name| name.eq_ignore_ascii_case("fonts"))
-            })
-            .map(PathBuf::as_path),
-    );
+    font_roots.extend(toolchain.font_roots().map(PathBuf::as_path));
     [
         (
             OsString::from("OSFONTDIR"),
