@@ -725,7 +725,9 @@ fn is_safe_registry_file_request(requested: &str) -> bool {
 
 fn missing_tex_input(line: &str) -> Option<(String, String)> {
     let requested = line
-        .strip_prefix("! I can't find file `")?
+        .strip_prefix("! ")
+        .unwrap_or(line)
+        .strip_prefix("I can't find file `")?
         .strip_suffix("'.")?
         .trim();
     if requested.contains(['/', '\\', '#', '{', '}', ' '])
@@ -1355,10 +1357,12 @@ No file LGRcmr.fd.
 /project/main.tex:6: Font \SOUL@tt=ectt1000 not loadable: metric data not found or bad.
 !pdfTeX error: pdftex (file texnansi.enc): cannot open encoding file for reading
 !pdfTeX error: pdftex (file ../secret.enc): cannot open encoding file for reading
+/project/main.tex:7: I can't find file `RoyalIn.fd'.
 /project/main.tex:8: Font T1/cmr/m/n/10=nullfont not loadable: Metric (TFM) file not found.";
         assert_eq!(
             missing_package_inputs(log, Path::new("/missing-texmf")),
             vec![
+                ("RoyalIn.fd".into(), "tex".into()),
                 ("ectt1000.tfm".into(), "font-metric".into()),
                 ("pplr9t.tfm".into(), "font-metric".into()),
                 ("texnansi.enc".into(), "encoding".into()),
