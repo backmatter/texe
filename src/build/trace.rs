@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -10,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::TexeError;
 use crate::build::process::checked_output;
-use crate::build::warnings::ErrorContext as _;
+use crate::diagnostics::log::{file_and_line, unwrap_log};
 use crate::package::PqtyClient;
 use crate::toolchain::ResolvedToolchain;
 
@@ -117,7 +116,9 @@ pub(super) fn create(request: &TraceRequest<'_>) -> Result<Vec<Probe>, TexeError
             request.project_root,
             &[],
         )
-        .map_err(|error| error.context("could not adapt engine recorder trace"))?;
+        .map_err(|error| {
+            TexeError::Build(format!("could not adapt engine recorder trace: {error}"))
+        })?;
         read_trace(request.trace_path)?
     } else {
         InputTrace {
@@ -211,9 +212,9 @@ fn write_trace(
 /// (`OT1ptm.fd`). Selecting a family without its package (`\fontfamily{ptm}`,
 /// a class that sets `\rmdefault`) only logs this and substitutes a font.
 pub(super) fn missing_font_definitions(log: &str) -> BTreeSet<String> {
-    logical_log_lines(log)
-        .iter()
-        .filter_map(|line| missing_nfss_definition(line))
+    unwrap_log(log)
+        .lines()
+        .filter_map(missing_nfss_definition)
         .collect()
 }
 
@@ -552,8 +553,8 @@ fn canonical_root(root: &Path) -> Result<PathBuf, TexeError> {
 pub(super) fn runtime_provider_requirements(log_path: &Path) -> Vec<String> {
     let log = super::generated::log_local(log_path).unwrap_or_default();
     let mut providers = BTreeSet::new();
-    for line in logical_log_lines(&log) {
-        if let Some(provider) = missing_pdftex_type1_provider(line.as_ref()) {
+    for line in unwrap_log(&log).lines() {
+        if let Some(provider) = missing_pdftex_type1_provider(line) {
             insert_font_provider_requirements(&mut providers, provider);
         }
     }
@@ -606,8 +607,11 @@ fn read_environment(path: &Path) -> Result<TraceEnvironment, TexeError> {
 
 fn missing_package_inputs(log: &str, texmf: &Path) -> Vec<(String, String)> {
     let mut missing = BTreeSet::new();
-    for line in logical_log_lines(log) {
-        let line = diagnostic_message(line.as_ref());
+    for line in unwrap_log(log).lines() {
+        // TeX writes either `! message` or `path:line: message`.
+        let line = line
+            .strip_prefix("! ")
+            .unwrap_or_else(|| file_and_line(line).map_or(line, |(_, _, message)| message));
         if let Some((requested, kind)) = missing_file_input(line) {
             missing.insert((requested, kind));
         }
@@ -628,9 +632,6 @@ fn missing_package_inputs(log: &str, texmf: &Path) -> Vec<(String, String)> {
         if let Some(requested) = missing_font_metric(line) {
             missing.insert((requested, "font-metric".to_string()));
         }
-        if let Some(requested) = missing_luatex_font_metric(line) {
-            missing.insert((requested, "font-metric".to_string()));
-        }
         if let Some((requested, kind)) = missing_fontspec_file(line) {
             missing.insert((requested, kind));
         }
@@ -647,46 +648,6 @@ fn missing_package_inputs(log: &str, texmf: &Path) -> Vec<(String, String)> {
     missing.into_iter().collect()
 }
 
-fn logical_log_lines(log: &str) -> Vec<Cow<'_, str>> {
-    let physical = log.lines().collect::<Vec<_>>();
-    let Some(width) = crate::diagnostics::log::log_wrap_width(log) else {
-        return physical.into_iter().map(Cow::Borrowed).collect();
-    };
-    let mut logical = Vec::with_capacity(physical.len());
-    let mut start = 0;
-    while start < physical.len() {
-        let mut end = start;
-        while end + 1 < physical.len() && physical[end].len() == width {
-            end += 1;
-        }
-        if end == start {
-            logical.push(Cow::Borrowed(physical[start]));
-        } else {
-            logical.push(Cow::Owned(physical[start..=end].concat()));
-        }
-        start = end + 1;
-    }
-    logical
-}
-
-// TeX emits either `! message` or `path:line: message`. Strip only
-// a numeric file/line prefix, including Windows drive letters, before matching
-// diagnostic-specific text. Ordinary source/log lines remain unchanged.
-fn diagnostic_message(line: &str) -> &str {
-    if line.starts_with("! ") {
-        return line;
-    }
-    for (offset, _) in line.match_indices(": ") {
-        if let Some((_, number)) = line[..offset].rsplit_once(':')
-            && !number.is_empty()
-            && number.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return &line[offset + 2..];
-        }
-    }
-    line
-}
-
 fn missing_file_input(line: &str) -> Option<(String, String)> {
     let marker = ["File `", "file `"]
         .into_iter()
@@ -701,17 +662,29 @@ fn missing_file_input(line: &str) -> Option<(String, String)> {
     if !is_safe_registry_file_request(requested) {
         return None;
     }
+    let kind = registry_file_kind(requested)?;
+    Some((requested.to_string(), kind.to_string()))
+}
+
+fn registry_file_kind(requested: &str) -> Option<&'static str> {
     let extension = Path::new(requested)
         .extension()
         .and_then(OsStr::to_str)?
         .to_ascii_lowercase();
-    let kind = match extension.as_str() {
-        "sty" | "cls" | "def" | "fd" | "cfg" | "clo" | "ldf" => "tex",
-        "tex" => "data",
-        "bst" => "bibliography",
-        _ => return None,
-    };
-    Some((requested.to_string(), kind.to_string()))
+    match extension.as_str() {
+        "sty" | "cls" | "def" | "fd" | "cfg" | "clo" | "ldf" => Some("tex"),
+        "tex" => Some("data"),
+        "bst" => Some("bibliography"),
+        _ => None,
+    }
+}
+
+/// Whether a name has only ASCII letters, digits and the bytes of `extra`.
+fn plain_name(name: &str, extra: &[u8]) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || extra.contains(&byte))
 }
 
 fn is_safe_registry_file_request(requested: &str) -> bool {
@@ -725,28 +698,12 @@ fn is_safe_registry_file_request(requested: &str) -> bool {
 
 fn missing_tex_input(line: &str) -> Option<(String, String)> {
     let requested = line
-        .strip_prefix("! ")
-        .unwrap_or(line)
         .strip_prefix("I can't find file `")?
         .strip_suffix("'.")?
         .trim();
-    if requested.contains(['/', '\\', '#', '{', '}', ' '])
-        || !requested
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    {
-        return None;
-    }
-    let extension = Path::new(requested)
-        .extension()
-        .and_then(OsStr::to_str)?
-        .to_ascii_lowercase();
-    let kind = match extension.as_str() {
-        "sty" | "cls" | "def" | "fd" | "cfg" | "clo" | "ldf" => "tex",
-        "bst" => "bibliography",
-        _ => return None,
-    };
-    Some((requested.to_string(), kind.to_string()))
+    // A `.tex` file that `\input` misses is one of the paper.
+    let kind = registry_file_kind(requested).filter(|kind| *kind != "data")?;
+    plain_name(requested, b"-_.").then(|| (requested.to_string(), kind.to_string()))
 }
 
 fn missing_fontspec_file(line: &str) -> Option<(String, String)> {
@@ -757,12 +714,7 @@ fn missing_fontspec_file(line: &str) -> Option<(String, String)> {
         return None;
     }
     let font = tail[..end].trim();
-    if font.is_empty()
-        || font.contains(['/', '\\', '#', '{', '}'])
-        || !font
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b' '))
-    {
+    if !plain_name(font, b"-_. ") {
         return None;
     }
     let extension = Path::new(font)
@@ -832,9 +784,7 @@ fn missing_nfss_definition(line: &str) -> Option<String> {
     let requested = requested.strip_suffix('.').unwrap_or(requested);
     if !requested.to_ascii_lowercase().ends_with(".fd")
         || requested.len() <= ".fd".len()
-        || !requested
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+'))
+        || !plain_name(requested, b"-_.+")
     {
         return None;
     }
@@ -849,15 +799,7 @@ fn missing_babel_language(line: &str) -> Option<String> {
     let tail = &line[line.find(marker)? + marker.len()..];
     let end = tail.find('\'')?;
     let language = tail[..end].trim();
-    if language.is_empty()
-        || language.contains(['/', '\\', '.', '#', '{', '}'])
-        || !language
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    {
-        return None;
-    }
-    Some(language.to_string())
+    plain_name(language, b"-").then(|| language.to_string())
 }
 
 /// Babel's user-facing language name is not always its definition filename:
@@ -888,100 +830,41 @@ fn babel_language_definition(texmf: &Path, language: &str) -> Option<String> {
     let tail = &descriptor[descriptor.find(marker)? + marker.len()..];
     let end = tail.find('}')?;
     let module = tail[..end].trim();
-    if module.is_empty()
-        || !module
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return None;
-    }
-    Some(format!("{module}.ldf"))
+    plain_name(module, b"-_").then(|| format!("{module}.ldf"))
 }
 
 fn missing_tikz_library(line: &str) -> Option<String> {
-    let tail = line
-        .strip_prefix("! ")
-        .unwrap_or(line)
-        .strip_prefix("Package tikz Error: I did not find the tikz library '")?;
-    let end = tail.find('\'')?;
-    let library = tail[..end].trim();
-    if library.is_empty()
-        || library.contains(['/', '\\', '.', '#', '{', '}', ' '])
-        || !library
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return None;
-    }
-    Some(format!("tikzlibrary{library}.code.tex"))
+    let (library, _) = line
+        .strip_prefix("Package tikz Error: I did not find the tikz library '")?
+        .split_once('\'')?;
+    let library = library.trim();
+    plain_name(library, b"-_").then(|| format!("tikzlibrary{library}.code.tex"))
 }
 
 fn missing_biblatex_style(line: &str) -> Option<String> {
-    let tail = line
-        .strip_prefix("! ")
-        .unwrap_or(line)
-        .strip_prefix("Package biblatex Error: Style '")?;
-    let end = tail.find('\'')?;
-    let style = tail[..end].trim();
-    if !tail[end..].contains("not found")
-        || style.is_empty()
-        || style.contains(['/', '\\', '.', '#', '{', '}', ' '])
-        || !style
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return None;
-    }
-    Some(format!("{style}.bbx"))
+    let (style, tail) = line
+        .strip_prefix("Package biblatex Error: Style '")?
+        .split_once('\'')?;
+    let style = style.trim();
+    (tail.contains("not found") && plain_name(style, b"-_")).then(|| format!("{style}.bbx"))
 }
 
+/// The metric of a font, in the words of pdfTeX and `XeTeX` or of `LuaTeX`.
 fn missing_font_metric(line: &str) -> Option<String> {
-    let line = line
-        .strip_prefix("! ")
-        .unwrap_or(line)
-        .strip_prefix("Font ")?;
-    let (_, tail) = line.split_once('=')?;
-    let metric = tail.split_whitespace().next()?.trim();
-    if metric.eq_ignore_ascii_case("nullfont")
-        || metric.eq_ignore_ascii_case("nullfont.tfm")
-        || metric.is_empty()
-        || metric.contains(['/', '\\', '#', '{', '}'])
-        || !metric
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        || !line.contains("not loadable: Metric (TFM) file")
-    {
-        return None;
-    }
-    if metric.to_ascii_lowercase().ends_with(".tfm") {
-        Some(metric.to_string())
+    let (_, tail) = line.strip_prefix("Font ")?.rsplit_once('=')?;
+    let absent = tail.contains("not loadable: Metric (TFM) file")
+        || tail.contains("not loadable: metric data");
+    let metric = tail.split_whitespace().next()?;
+    let named = Path::new(metric)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("tfm"));
+    let file = if named {
+        metric.to_string()
     } else {
-        Some(format!("{metric}.tfm"))
-    }
-}
-
-fn missing_luatex_font_metric(line: &str) -> Option<String> {
-    let tail = line
-        .strip_prefix("! ")
-        .unwrap_or(line)
-        .strip_prefix("Font ")?;
-    let (_, metric_description) = tail.rsplit_once('=')?;
-    let metric = metric_description.split_whitespace().next()?.trim();
-    if metric.eq_ignore_ascii_case("nullfont")
-        || metric.eq_ignore_ascii_case("nullfont.tfm")
-        || !tail.contains("not loadable: metric data")
-        || metric.is_empty()
-        || !metric
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    {
-        return None;
-    }
-    if metric.to_ascii_lowercase().ends_with(".tfm") {
-        Some(metric.to_string())
-    } else {
-        Some(format!("{metric}.tfm"))
-    }
+        format!("{metric}.tfm")
+    };
+    (absent && plain_name(metric, b"-_.") && !file.eq_ignore_ascii_case("nullfont.tfm"))
+        .then_some(file)
 }
 
 fn missing_pdftex_type1_provider(line: &str) -> Option<&'static str> {
@@ -1358,7 +1241,8 @@ No file LGRcmr.fd.
 !pdfTeX error: pdftex (file texnansi.enc): cannot open encoding file for reading
 !pdfTeX error: pdftex (file ../secret.enc): cannot open encoding file for reading
 /project/main.tex:7: I can't find file `RoyalIn.fd'.
-/project/main.tex:8: Font T1/cmr/m/n/10=nullfont not loadable: Metric (TFM) file not found.";
+/project/main.tex:8: Font T1/cmr/m/n/10=nullfont not loadable: Metric (TFM) file not found.
+chapter: Font T1/cmr/m/n/10=cmr10 not loadable: Metric (TFM) file not found.";
         assert_eq!(
             missing_package_inputs(log, Path::new("/missing-texmf")),
             vec![
@@ -1368,10 +1252,6 @@ No file LGRcmr.fd.
                 ("texnansi.enc".into(), "encoding".into()),
                 ("tikzlibraryquantikz.code.tex".into(), "tex".into()),
             ]
-        );
-        assert_eq!(
-            super::diagnostic_message("chapter: Font text"),
-            "chapter: Font text"
         );
     }
 
@@ -1387,7 +1267,7 @@ No file LGRcmr.fd.
         );
         assert_eq!(
             missing_font_metric(
-                "! Font T1/cmr/m/n/10=../../secret at 10pt not loadable: Metric (TFM) file"
+                "Font T1/cmr/m/n/10=../../secret at 10pt not loadable: Metric (TFM) file"
             ),
             None
         );
@@ -1503,8 +1383,8 @@ No file LGRcmr.fd.
         // LuaTeX wraps at 80 bytes where pdfTeX wraps at 79.
         let log = "luaotfload | db : Reload initiated (formats: otf,ttf,ttc); reason: Font \"cmex7\" \n\
                    not found.\n\
-                   /tmp/claude-1000/-home-stef-personal-code-backmatter/56a3d0f2-67b4-4c1c-bf1f-43a\n\
-                   58bd2c1bc/scratchpad/luamath/main.tex:4: Font \\OMX/cmex/m/n/7=cmex7 at 7pt not l\n\
+                   /home/ada/papers/the-long-title-of-a-paper-about-the-hyphenation-of-mathematics-\n\
+                   two-columns-with-all-figures/main.tex:4: Font \\OMX/cmex/m/n/7=cmex7 at 7pt not l\n\
                    oadable: metric data not found or bad.\n";
         assert_eq!(
             missing_package_inputs(log, Path::new("/missing-texmf")),

@@ -22,7 +22,7 @@ pub(crate) fn says_no_pages(log: &str) -> bool {
 /// The width at which TeX wrapped `log`, if it did: 79 bytes for pdfTeX and
 /// `XeTeX`, 80 for `LuaTeX`. texe sets `max_print_line` so its own engine runs
 /// write whole lines; a log with a longer line was not wrapped.
-pub(crate) fn log_wrap_width(log: &str) -> Option<usize> {
+fn log_wrap_width(log: &str) -> Option<usize> {
     let mut width = 79;
     for line in log.lines() {
         match line.len() {
@@ -36,7 +36,7 @@ pub(crate) fn log_wrap_width(log: &str) -> Option<usize> {
 
 /// The lines as they were before TeX wrapped them. A full line before a
 /// `(package)` line, with which LaTeX goes on, has ended there.
-fn unwrap_log(log: &str) -> String {
+pub(crate) fn unwrap_log(log: &str) -> String {
     let Some(width) = log_wrap_width(log) else {
         return log.to_string();
     };
@@ -61,7 +61,7 @@ fn continuation(line: &str) -> Option<&str> {
 }
 
 /// `main.tex:4: What is wrong`.
-fn file_and_line(line: &str) -> Option<(&str, u32, &str)> {
+pub(crate) fn file_and_line(line: &str) -> Option<(&str, u32, &str)> {
     line.match_indices(':').find_map(|(index, _)| {
         let after = &line[index + 1..];
         let digits = after.find(|letter: char| !letter.is_ascii_digit())?;
@@ -156,10 +156,9 @@ impl<'a> Files<'a> {
                 rest = after;
                 continue;
             }
-            let quoted = after.strip_prefix('"').and_then(|text| {
-                let (name, rest) = text.split_once('"')?;
-                Some((name, rest))
-            });
+            let quoted = after
+                .strip_prefix('"')
+                .and_then(|text| text.split_once('"'));
             let (name, tail) = quoted.unwrap_or_else(|| {
                 let end = after.find(['(', ')', ' ', '<', '[', '{']);
                 after.split_at(end.unwrap_or(after.len()))
