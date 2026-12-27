@@ -76,7 +76,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("dsfont", "mathds"),
     ("bbm", "mathbbm"),
     ("cancel", "cancel bcancel xcancel cancelto"),
-    ("physics", "dv pdv qty bra ket braket ketbra expval"),
+    ("physics", "dv pdv bra ket braket ketbra expval"),
     ("siunitx", "SI si num qty unit qtyrange SIrange ang sisetup"),
     (
         "graphicx",
@@ -107,7 +107,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("multirow", "multirow"),
     ("makecell", "makecell thead"),
-    ("caption", "captionsetup captionof caption*"),
+    ("caption", "captionsetup captionof"),
     ("subcaption", "subcaption subcaptionbox subref"),
     ("subfig", "subfloat"),
     ("float", "floatstyle newfloat restylefloat"),
