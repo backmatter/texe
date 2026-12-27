@@ -255,8 +255,16 @@ fn preflight(
         blockers.push("fontspec/unicode-math requires LuaLaTeX or XeLaTeX; use --engine lualatex for a managed installation, or change the engine in an existing texe.toml".into());
     }
     if manifest.toolchain.provider == "system" {
-        for tool in [&manifest.toolchain.engine, "kpsewhich"] {
-            if !on_path(tool) {
+        let toolchain = &manifest.toolchain;
+        let tools = if toolchain.engine != "shipout" {
+            vec![&toolchain.engine, &toolchain.kpsewhich]
+        } else if crate::portable::native_runtime(root)?.is_none() {
+            vec![&toolchain.engine]
+        } else {
+            Vec::new()
+        };
+        for tool in tools {
+            if crate::toolchain::resolve_executable(root, tool).is_err() {
                 blockers.push(format!(
                     "system tool {tool} is missing from PATH; install your TeX distribution first"
                 ));
@@ -313,18 +321,6 @@ fn preflight(
     };
     let conflicts = preview["conflicts"].clone();
     Ok((blockers, warnings, local_classes, external_tools, conflicts))
-}
-
-fn on_path(tool: &str) -> bool {
-    if Path::new(tool).is_absolute() {
-        return Path::new(tool).is_file();
-    }
-    std::env::var_os("PATH").is_some_and(|value| {
-        std::env::split_paths(&value).any(|dir| {
-            let candidate = dir.join(tool);
-            candidate.is_file() || cfg!(windows) && candidate.with_extension("exe").is_file()
-        })
-    })
 }
 
 pub(super) fn guided(presentation: ux::Presentation) -> Result<(), TexeError> {

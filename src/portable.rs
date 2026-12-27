@@ -225,6 +225,13 @@ pub(crate) fn cached(root: &Path) -> Result<Option<Value>, TexeError> {
         }
     }
 }
+/// The cached environment, when it brings a runtime of the native engine.
+pub(crate) fn native_runtime(root: &Path) -> Result<Option<Value>, TexeError> {
+    Ok(
+        cached(root)?
+            .filter(|value| value["engine"] == "shipout" && value.get("runtime").is_some()),
+    )
+}
 pub(crate) fn directory(value: &Value) -> Result<PathBuf, TexeError> {
     let id = text(value, "id")?
         .strip_prefix("sha256:")

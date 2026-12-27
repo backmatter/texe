@@ -90,8 +90,7 @@ fn resolve_native_engine(
     verification: VerificationPolicy,
     offline: bool,
 ) -> Result<ResolvedToolchain, TexeError> {
-    let cached = crate::portable::cached(project_root)?
-        .filter(|value| value["engine"] == "shipout" && value.get("runtime").is_some());
+    let cached = crate::portable::native_runtime(project_root)?;
     let native = cached
         .as_ref()
         .map(|value| {

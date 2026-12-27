@@ -519,3 +519,59 @@ fn adoption_can_accept_previewed_editor_conflicts_without_a_manifest_workaround(
     assert_eq!(settings["editor.fontSize"], 19);
     assert_eq!(settings["citet.openPaper"], true);
 }
+
+#[test]
+fn adoption_looks_for_the_tools_that_a_system_build_uses() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let tools = root.join("tools");
+    fs::create_dir(&tools).unwrap();
+    fs::write(root.join("main.tex"), "\\documentclass{article}\n").unwrap();
+    let blockers = |toolchain: &str, path: &Path| {
+        fs::write(
+            root.join("texe.toml"),
+            format!("schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n[toolchain]\nprovider = \"system\"\n{toolchain}\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_texe"))
+            .args(["adopt", "--check", "--json", "--no-editor"])
+            .current_dir(root)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["blockers"].as_array().unwrap().clone()
+    };
+    let nowhere = Path::new("");
+
+    // A configured path is relative to the paper, not to a folder of PATH.
+    let configured = "engine = \"./tools/pdftex\"\nkpsewhich = \"./tools/kpsewhich\"";
+    assert_eq!(blockers(configured, nowhere).len(), 2);
+    for tool in ["pdftex", "kpsewhich"] {
+        fs::write(tools.join(tool), "").unwrap();
+    }
+    assert!(blockers(configured, nowhere).is_empty());
+    assert!(blockers("engine = \"pdftex\"", &tools).is_empty());
+
+    // The native engine needs no kpsewhich, and its runtime can come with the paper.
+    let native = "engine = \"shipout\"";
+    assert_eq!(blockers(native, &tools).len(), 1);
+    fs::write(tools.join("shipout"), "").unwrap();
+    fs::remove_file(tools.join("kpsewhich")).unwrap();
+    assert!(blockers(native, &tools).is_empty());
+    let identified = |mut value: serde_json::Value| {
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(&value).unwrap());
+        value["id"] = format!("sha256:{}", hex::encode(digest)).into();
+        value
+    };
+    let environment = identified(serde_json::json!({
+        "schema": "texe.environment/v1", "projectId": "paper", "entry": "main.tex",
+        "engine": "shipout", "source_date_epoch": 1, "runtime": {},
+        "profile": identified(serde_json::json!({"schema": "texe.hosted-profile/v1"})),
+        "packages": {"schema": "pqty.lock/v1", "stage": "exact"},
+    }));
+    fs::create_dir(root.join(".texe")).unwrap();
+    fs::write(root.join(".texe/environment.json"), environment.to_string()).unwrap();
+    assert!(blockers(native, nowhere).is_empty());
+}
