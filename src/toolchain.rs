@@ -31,21 +31,16 @@ const VERIFICATION_INTERVAL_SECONDS: u64 = 7 * 24 * 60 * 60;
 pub(crate) fn locked_format_bootstrap_providers(
     engine: &str,
 ) -> Result<&'static [String], TexeError> {
-    let recipe_engine = match engine {
-        "pdflatex" | "xelatex" => "pdflatex",
-        "lualatex" => "lualatex",
+    match engine {
+        "pdflatex" | "lualatex" | "xelatex" => Ok(&catalog::select("stable", engine)?
+            .engine
+            .bootstrap_providers),
         // The native engine's kernel and format ship with the compiler.
-        "shipout" => return Ok(&[]),
-        _ => {
-            return Err(TexeError::Toolchain(format!(
-                "remote packages require a locked format, but engine `{engine}` has no format \
-                 recipe"
-            )));
-        }
-    };
-    Ok(&catalog::select("stable", recipe_engine)?
-        .engine
-        .bootstrap_providers)
+        "shipout" => Ok(&[]),
+        _ => Err(TexeError::Toolchain(format!(
+            "remote packages require a locked format, but engine `{engine}` has no format recipe"
+        ))),
+    }
 }
 
 pub trait ToolchainProvider {
@@ -535,6 +530,14 @@ mod tests {
     };
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     use std::io::Write as _;
+
+    #[test]
+    fn a_system_xelatex_starts_with_the_packages_of_its_own_recipe() {
+        let providers = super::locked_format_bootstrap_providers("xelatex").unwrap();
+        for provider in ["lm", "xetex"] {
+            assert!(providers.iter().any(|name| name == provider), "{provider}");
+        }
+    }
 
     #[test]
     fn managed_identities_are_fully_pinned_and_engine_specific() {
