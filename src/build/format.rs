@@ -346,8 +346,10 @@ fn generate_format(build: &FormatBuild<'_>) -> Result<(), TexeError> {
         write_format_inputs(&build.staging, inputs)?;
     }
     publish_generated_format(build)?;
-    if let Some(inputs) = &inputs {
-        share_format(build, inputs)?;
+    if let Some(inputs) = &inputs
+        && let Err(error) = share_format(build, inputs)
+    {
+        eprintln!("texe: warning: could not share the format: {error}");
     }
     Ok(())
 }
@@ -1234,6 +1236,47 @@ mod tests {
         PDFLATEX_FORMAT, format_ini_argument, locked_format_ini, write_luaotfload_config,
         write_pdftex_map,
     };
+    #[cfg(unix)]
+    use crate::package::PackageEnvironment;
+    #[cfg(unix)]
+    use crate::toolchain::{
+        ManagedRuntime, ResolvedToolchain, ToolchainIdentity, VerificationPolicy,
+    };
+
+    #[cfg(unix)]
+    fn managed_toolchain(root: &Path, managed: Option<ManagedRuntime>) -> ResolvedToolchain {
+        ResolvedToolchain {
+            provider: "managed".into(),
+            engine: "pdflatex".into(),
+            engine_executable: "/usr/bin/true".into(),
+            kpsewhich_executable: root.join("kpsewhich-must-not-run"),
+            texmf_dist: root.join("texmf"),
+            engine_roots: Vec::new(),
+            identity: ToolchainIdentity {
+                provider: "managed".into(),
+                engine: "pdflatex".into(),
+                channel: "test".into(),
+                target: "test".into(),
+                fingerprint: "test-toolchain".into(),
+                registry_url: None,
+                registry_metadata_digest: None,
+                artifacts: Vec::new(),
+            },
+            managed,
+            verification: VerificationPolicy::Deep,
+            offline: true,
+        }
+    }
+
+    #[cfg(unix)]
+    fn locked_packages() -> PackageEnvironment {
+        PackageEnvironment {
+            schema: "pqty.environment/v1".into(),
+            fingerprint: "sha256:test-packages".into(),
+            font_maps: Vec::new(),
+            languages: Vec::new(),
+        }
+    }
 
     #[test]
     fn format_bootstrap_uses_the_exact_locked_ini() {
@@ -1289,9 +1332,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn portable_format_creation_rejects_links_before_changing_research() {
-        use crate::package::PackageEnvironment;
         use crate::progress::{Progress, ProgressLayout};
-        use crate::toolchain::{ResolvedToolchain, ToolchainIdentity, VerificationPolicy};
 
         for alias in ["cache", "target", "formats", "format-file", "staging"] {
             let fixture = tempfile::tempdir().unwrap();
@@ -1329,33 +1370,6 @@ mod tests {
                 &link,
             )
             .unwrap();
-            let toolchain = ResolvedToolchain {
-                provider: "managed".into(),
-                engine: "pdflatex".into(),
-                engine_executable: root.join("engine-must-not-run"),
-                kpsewhich_executable: root.join("kpsewhich-must-not-run"),
-                texmf_dist: root.join("texmf"),
-                engine_roots: Vec::new(),
-                identity: ToolchainIdentity {
-                    provider: "managed".into(),
-                    engine: "pdflatex".into(),
-                    channel: "test".into(),
-                    target: "test".into(),
-                    fingerprint: "test-toolchain".into(),
-                    registry_url: None,
-                    registry_metadata_digest: None,
-                    artifacts: Vec::new(),
-                },
-                managed: None,
-                verification: VerificationPolicy::Deep,
-                offline: true,
-            };
-            let packages = PackageEnvironment {
-                schema: "pqty.environment/v1".into(),
-                fingerprint: "sha256:test-packages".into(),
-                font_maps: Vec::new(),
-                languages: Vec::new(),
-            };
             let progress = Progress::new(
                 root.join("timing.json"),
                 "pdflatex",
@@ -1367,9 +1381,9 @@ mod tests {
             );
             let error = super::ensure(
                 &root,
-                &toolchain,
+                &managed_toolchain(&root, None),
                 &root.join("texmf"),
-                &packages,
+                &locked_packages(),
                 &build,
                 true,
                 &progress,
@@ -1383,6 +1397,63 @@ mod tests {
             assert_eq!(fs::read(&source).unwrap(), b"research source", "{alias}");
             assert_eq!(fs::read_dir(&research).unwrap().count(), 1, "{alias}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_format_that_cannot_be_shared_is_still_used() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let texmf = root.join("texmf");
+        for (path, contents) in [
+            ("texmf/tex/latex/tex-ini-files/pdflatex.ini", ""),
+            ("texmf/tex/generic/config/language.us", "english hyphen.tex\n"),
+            ("texmf/tex/generic/config/language.us.def", ""),
+            ("texmf/fonts/map/ps2pk35.map", ""),
+            ("formats", "a file, where no directory can be made"),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        let toolchain = managed_toolchain(
+            &root,
+            Some(ManagedRuntime {
+                snapshot: "test".into(),
+                root: root.join("runtime"),
+                binary_dir: root.join("runtime/bin"),
+                format_cache: root.join("formats"),
+                component_cache: root.join("components"),
+                downloads: root.join("downloads"),
+                registry_url: String::new(),
+                registry_metadata_sha256: String::new(),
+                bootstrap_providers: Vec::new(),
+                verification: VerificationPolicy::Deep,
+                offline: true,
+            }),
+        );
+        let packages = locked_packages();
+        let build = super::prepare_format_build(
+            &root,
+            &toolchain,
+            &texmf,
+            &packages,
+            &PDFLATEX_FORMAT,
+            root.join("build/formats/key"),
+        )
+        .unwrap();
+        // What the engine makes; `true` stands in for it.
+        fs::write(build.formats.join("pdflatex.fmt"), "format").unwrap();
+        fs::write(
+            build.formats.join("pdflatex.fls"),
+            format!("INPUT {}\n", build.config.join("language.dat").display()),
+        )
+        .unwrap();
+
+        super::generate_format(&build).unwrap();
+
+        assert!(build.target.join("formats/pdflatex.fmt").is_file());
+        assert!(build.target.join("inputs.json").is_file());
     }
 
     #[test]
