@@ -6,6 +6,32 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.16](https://github.com/backmatter/texe/compare/v0.1.15...v0.1.16) - 2026-12-27
+
+### Fixed
+- Lead from the PDF to the paper with SyncTeX, not to a generated copy
+- Start a XeLaTeX paper with the packages of its own format, and offer fonts in `~/.fonts` to LuaLaTeX
+- Find the package of a file that plain `\input` misses
+- Use a new format even when it cannot be shared, and do not read every `.ldf` file as a Babel language
+- Accept a bibliography file or folder that is a link
+- Fail when the report of the native engine cannot be read
+- Keep reading a log with bytes that are not UTF-8, and do not take a dash in a BibTeX excerpt for an error
+- Suggest siunitx for an undefined `\qty`
+- Keep watching a changed `texe.lock` or `texe.toml` with the native engine
+- Download a damaged cached archive again, and let a slow download take longer than a minute
+- Verify a runtime that another process installed first
+- Ignore commented-out LaTeX when managed citations are added
+- Reject a compiler time limit that is not a number
+- `texe init` accepts a title or author that starts with a hyphen and, on Windows, a paper in a subfolder, and says that VS Code opens only when it does
+- `texe adopt` looks for the tools that a build with an installed TeX uses
+- Restore an explicit null in the VS Code settings when texe drops a setting
+- Give advice that fits a file with invalid JSON
+- Keep the download progress on screen
+- The desktop apps find the engine of a paper that is opened and, on Windows, open a paper in a subfolder
+
+### Changed
+- Ship pqty 0.1.12, which finds more packages and names files with a dot, capitals or a bare `\input` correctly
+
 ## [0.1.15](https://github.com/backmatter/texe/compare/v0.1.14...v0.1.15) - 2026-12-26
 
 ### Fixed
