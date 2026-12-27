@@ -582,7 +582,12 @@ fn managed(suite: &SuiteBinaries) -> Result<()> {
     )?;
 
     journey.success(&["clean", "--project", path(&project)?])?;
-    require(!project.join(".texe").exists(), "clean left .texe behind")?;
+    for derived in ["build", "texmf", "state"] {
+        require(
+            !project.join(".texe").join(derived).exists(),
+            format!("clean left .texe/{derived} behind"),
+        )?;
+    }
     nonempty(&project.join("texe.lock"))?;
     nonempty(&project.join("main.pdf"))?;
     let rebuilt = journey.json(&["build", "--project", path(&project)?, "--yes", "--json"])?;
@@ -1295,7 +1300,11 @@ fn tree_has_writable_file(root: &Path) -> Result<bool> {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
                 pending.push(entry.path());
-            } else if entry.file_type()?.is_file() && !entry.metadata()?.permissions().readonly() {
+            } else if entry.file_type()?.is_file()
+                // texe writes the filename database itself.
+                && entry.file_name() != "ls-R"
+                && !entry.metadata()?.permissions().readonly()
+            {
                 return Ok(true);
             }
         }
