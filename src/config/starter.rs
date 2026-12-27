@@ -53,7 +53,7 @@ pub fn init_project_with_starter(
         source,
     })?;
     let manifest_path = directory.join(MANIFEST_NAME);
-    let entry_value = toml::Value::String(entry.to_string_lossy().replace('\\', "/")).to_string();
+    let entry_value = toml::Value::String(entry.to_string_lossy().into_owned()).to_string();
     let uses_managed_recipe = MANAGED_ENGINES.contains(&engine.as_str());
     let engine_value = toml::Value::String(engine).to_string();
     let provider = if uses_managed_recipe {

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::TexeError;
 use crate::config::source::code;
-use crate::config::validation::validate_relative_path;
+use crate::config::validation::{slash_path, validate_relative_path};
 use crate::config::{DEFAULT_ENGINE, DEFAULT_ENTRY, InitRequest, InitSettings, MANIFEST_NAME};
 
 /// Find the nearest `texe.toml` at or above `start`.
@@ -207,7 +207,7 @@ fn collect_tex_files(
                     path.display()
                 ))
             })?;
-            candidates.push(relative.to_path_buf());
+            candidates.push(PathBuf::from(slash_path(relative)));
         }
     }
     Ok(())

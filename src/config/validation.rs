@@ -244,6 +244,14 @@ fn validate_portable_project_path(name: &str, path: &Path) -> Result<(), TexeErr
     Ok(())
 }
 
+/// A relative path as a manifest writes it on every platform.
+pub(crate) fn slash_path(path: &Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 pub(super) fn validate_relative_path(name: &str, path: &Path) -> Result<(), TexeError> {
     if path.as_os_str().is_empty() || path.is_absolute() {
         return Err(TexeError::Manifest(format!(

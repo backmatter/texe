@@ -5,7 +5,7 @@ use std::process::Stdio;
 
 use crate::TexeError;
 use crate::atomic;
-use crate::config::ProjectManifest;
+use crate::config::{ProjectManifest, slash_path};
 use crate::integrations::IntegrationReport;
 
 const GITIGNORE_START: &str = "# >>> texe generated files";
@@ -118,13 +118,6 @@ fn remove_owned_block(contents: &str, start: &str, end: &str) -> String {
         .or_else(|| contents[block_end..].strip_prefix('\n'))
         .map_or(block_end, |suffix| contents.len() - suffix.len());
     format!("{}{}", &contents[..block_start], &contents[after_newline..])
-}
-
-fn slash_path(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 #[cfg(test)]

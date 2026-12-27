@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use crate::{TexeError, config::ProjectManifest};
+use crate::TexeError;
+use crate::config::{ProjectManifest, slash_path};
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,10 +63,10 @@ pub(super) fn plan(
         return Ok((ownership, conflicts));
     };
     let desired = [
-        ("root", super::settings::slash_path(&manifest.project.entry)),
+        ("root", slash_path(&manifest.project.entry)),
         (
             "aux-dir",
-            super::settings::slash_path(&manifest.project.build_dir.join("output")),
+            slash_path(&manifest.project.build_dir.join("output")),
         ),
         ("pdf-dir", ".".into()),
         (
@@ -180,7 +181,7 @@ fn update_exclusions(
     let mut desired = Vec::new();
     for path in [&manifest.project.build_dir, &manifest.packages.texmf] {
         let mut pattern = String::from("/");
-        for character in super::settings::slash_path(path).chars() {
+        for character in slash_path(path).chars() {
             if "*?[]!#\\".contains(character) {
                 pattern.push('\\');
             }

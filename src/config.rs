@@ -347,6 +347,7 @@ mod validation;
 pub(crate) use discovery::uncommented_source;
 pub use discovery::{configure_init, discover_manifest, resolve_manifest};
 pub use starter::{init_project, init_project_with_starter};
+pub(crate) use validation::slash_path;
 
 #[cfg(test)]
 mod tests {
@@ -356,7 +357,7 @@ mod tests {
     use crate::config::discovery::configure_init_with;
     use crate::config::{
         GeneratedInput, InitRequest, MANIFEST_NAME, ProjectManifest, StarterDocument,
-        StarterTemplate, init_project, init_project_with_starter,
+        StarterTemplate, configure_init, init_project, init_project_with_starter,
     };
 
     #[test]
@@ -784,6 +785,24 @@ roots = ["vendor/natbib"]
             .expect("settings resolve");
         assert_eq!(settings.entry, Path::new("paper.tex"));
         assert_eq!(settings.engine, "pdflatex");
+    }
+
+    #[test]
+    fn init_accepts_a_detected_entry_in_a_subfolder() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        fs::create_dir(directory.path().join("paper")).expect("subfolder");
+        fs::write(
+            directory.path().join("paper").join("main.tex"),
+            "\\documentclass{article}\n",
+        )
+        .expect("fixture can be written");
+        let settings = configure_init(directory.path(), &InitRequest::default()).expect("settings");
+        // A manifest has no backslash, also when Windows made it.
+        assert_eq!(settings.entry.to_str(), Some("paper/main.tex"));
+        let (manifest, created_entry) =
+            init_project(directory.path(), &settings.entry, &settings.engine).expect("project");
+        assert!(!created_entry);
+        ProjectManifest::load(&manifest).expect("manifest loads");
     }
 
     #[test]

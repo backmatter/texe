@@ -484,13 +484,6 @@ fn desired_settings() -> BTreeMap<&'static str, serde_json::Value> {
     ])
 }
 
-pub(super) fn slash_path(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 /// Pass the adoption failure to the first editor session for clickable Problems.
 pub(crate) fn record_editor_error(root: &Path, error: Option<&TexeError>) -> Result<(), TexeError> {
     let private = root.join(".texe");
