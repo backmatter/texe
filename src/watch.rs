@@ -4,7 +4,6 @@
 //! any input really changed. Snapshots are metadata only and exclude derived
 //! state, so a build's own outputs wake the loop without rebuilding. Baselines
 //! are captured before builds, so saves during compilation stay pending.
-#![allow(clippy::trivially_copy_pass_by_ref)]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -82,7 +81,7 @@ pub(crate) fn watch_files(
 ) -> Result<notify::RecommendedWatcher, TexeError> {
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         // The receiver goes away only as the watch ends.
-        if event.is_ok_and(|event| file_settled(&event.kind)) {
+        if event.is_ok_and(|event| file_settled(event.kind)) {
             let _ = signals.send(WatchSignal::FilesChanged);
         }
     })
@@ -102,7 +101,7 @@ pub(crate) fn watch_files(
 /// Whether an event means a file reached a state worth reading. Saving often
 /// truncates and then writes, so on platforms that report it, wait for the
 /// writer to close the file instead of building from partial contents.
-fn file_settled(kind: &notify::EventKind) -> bool {
+fn file_settled(kind: notify::EventKind) -> bool {
     use notify::EventKind::{Access, Modify};
     use notify::event::{AccessKind, AccessMode, ModifyKind};
     match kind {
@@ -185,7 +184,7 @@ fn ignored(relative: &Path, excluded: &[&Path]) -> bool {
         )
     }) || excluded
         .iter()
-        .any(|excluded| relative == *excluded || relative.starts_with(excluded))
+        .any(|excluded| relative.starts_with(excluded))
 }
 
 #[cfg(test)]

@@ -1,0 +1,6 @@
+{
+  "schema": "texe.fetch-report/v1",
+  "lock": "/paper/texe.lock",
+  "engine": "pdflatex",
+  "entry": "main.tex"
+}
