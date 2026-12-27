@@ -72,10 +72,9 @@ where
         }
         None => select_entry(directory, request, select)?,
     };
-    let hinted_engine = detect_engine_hint(&directory.join(&entry));
     let engine = match request.engine.as_deref() {
         Some(engine) => validate_engine(engine)?,
-        None => hinted_engine.unwrap_or_else(|| {
+        None => detect_engine_hint(&directory.join(&entry)).unwrap_or_else(|| {
             let root = directory
                 .canonicalize()
                 .unwrap_or_else(|_| directory.to_path_buf());
@@ -98,11 +97,7 @@ fn cliclack_select(message: &str, options: &[String], default: usize) -> Result<
     for (index, option) in options.iter().enumerate() {
         prompt = prompt.item(index, option, "");
     }
-    crate::ux::prompt(
-        prompt
-            .initial_value(default.min(options.len().saturating_sub(1)))
-            .interact(),
-    )
+    crate::ux::prompt(prompt.initial_value(default).interact())
 }
 
 fn select_entry<F>(

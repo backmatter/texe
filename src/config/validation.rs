@@ -51,7 +51,7 @@ impl ProjectManifest {
         validate_derived_paths_do_not_overlap(self)?;
         validate_generated_inputs(&self.project.generated)?;
         validate_input_roots("inputs.roots", &self.inputs.roots)?;
-        validate_bibliography_roots(&self.bibliography.roots)?;
+        validate_input_roots("bibliography.roots", &self.bibliography.roots)?;
         validate_hyphenation_languages(&self.languages.hyphenation)?;
         for (name, value) in [
             ("toolchain.provider", self.toolchain.provider.as_str()),
@@ -208,10 +208,6 @@ fn validate_hyphenation_languages(languages: &[String]) -> Result<(), TexeError>
         }
     }
     Ok(())
-}
-
-fn validate_bibliography_roots(roots: &[PathBuf]) -> Result<(), TexeError> {
-    validate_input_roots("bibliography.roots", roots)
 }
 
 fn validate_input_roots(name: &str, roots: &[PathBuf]) -> Result<(), TexeError> {

@@ -182,62 +182,52 @@ pub struct ToolchainConfig {
 
 /// Package resolution, lockfile, store, and materialization settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct PackagesConfig {
     /// Package manager executable or override.
-    #[serde(default = "default_manager")]
     pub manager: String,
     /// Recorder trace adapter executable or override.
-    #[serde(default = "default_trace_adapter")]
     pub trace_adapter: String,
     /// Project package lockfile path.
-    #[serde(default = "default_lock")]
     pub lock: PathBuf,
     /// Materialized project TEXMF root.
-    #[serde(default = "default_texmf")]
     pub texmf: PathBuf,
     /// Optional shared package-store path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<PathBuf>,
     /// Whether the package manager may use network registries.
-    #[serde(default = "default_remote")]
     pub remote: bool,
     /// How the materialized TEXMF tree references pqty's content-addressed
     /// store. Copying gives every project its own duplicate of every package
     /// file it uses; linking keeps one copy in the store.
-    #[serde(default = "default_link")]
     pub link: String,
 }
 
 /// Bibliography tools and project-owned bibliography roots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct BibliographyConfig {
     /// BibTeX executable or override.
-    #[serde(default = "default_bibtex")]
     pub bibtex: String,
     /// Biber executable or override.
-    #[serde(default = "default_biber")]
     pub biber: String,
     /// Additional project-owned roots searched recursively for `.bib` and
     /// `.bst` files.
-    #[serde(default)]
     pub roots: Vec<PathBuf>,
 }
 
 /// Index-generation tool settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct IndexConfig {
     /// `MakeIndex` executable or override.
-    #[serde(default = "default_makeindex")]
     pub makeindex: String,
 }
 
 impl Default for IndexConfig {
     fn default() -> Self {
         Self {
-            makeindex: default_makeindex(),
+            makeindex: "makeindex".to_string(),
         }
     }
 }
@@ -245,8 +235,8 @@ impl Default for IndexConfig {
 impl Default for BibliographyConfig {
     fn default() -> Self {
         Self {
-            bibtex: default_bibtex(),
-            biber: default_biber(),
+            bibtex: "bibtex".to_string(),
+            biber: "biber".to_string(),
             roots: Vec::new(),
         }
     }
@@ -255,13 +245,14 @@ impl Default for BibliographyConfig {
 impl Default for PackagesConfig {
     fn default() -> Self {
         Self {
-            manager: default_manager(),
-            trace_adapter: default_trace_adapter(),
-            lock: default_lock(),
-            texmf: default_texmf(),
+            manager: "pqty".to_string(),
+            trace_adapter: "pqty-fls".to_string(),
+            lock: PathBuf::from(".texe/state/pqty.lock"),
+            texmf: PathBuf::from(".texe/texmf"),
             store: None,
-            remote: default_remote(),
-            link: default_link(),
+            remote: true,
+            // Copy mode is pqty's supported installation contract.
+            link: "copy".to_string(),
         }
     }
 }
@@ -290,52 +281,17 @@ const fn default_max_passes() -> usize {
     5
 }
 
-fn default_manager() -> String {
-    "pqty".to_string()
-}
-
-fn default_trace_adapter() -> String {
-    "pqty-fls".to_string()
-}
-
-fn default_bibtex() -> String {
-    "bibtex".to_string()
-}
-
-fn default_biber() -> String {
-    "biber".to_string()
-}
-
-fn default_makeindex() -> String {
-    "makeindex".to_string()
-}
-
-fn default_lock() -> PathBuf {
-    PathBuf::from(".texe/state/pqty.lock")
-}
-
-fn default_texmf() -> PathBuf {
-    PathBuf::from(".texe/texmf")
-}
-
-const fn default_remote() -> bool {
-    true
-}
-
-/// Copy mode is pqty's supported installation contract.
-fn default_link() -> String {
-    "copy".to_string()
-}
-
 pub const LINK_MODES: &[&str] = &["copy", "experimental-symlink", "experimental-hardlink"];
 
 impl ProjectManifest {
     pub(crate) fn uses_unmanaged_commands(&self) -> bool {
-        self.packages.manager != default_manager()
-            || self.packages.trace_adapter != default_trace_adapter()
-            || self.bibliography.bibtex != default_bibtex()
-            || self.bibliography.biber != default_biber()
-            || self.index.makeindex != default_makeindex()
+        let packages = PackagesConfig::default();
+        let bibliography = BibliographyConfig::default();
+        self.packages.manager != packages.manager
+            || self.packages.trace_adapter != packages.trace_adapter
+            || self.bibliography.bibtex != bibliography.bibtex
+            || self.bibliography.biber != bibliography.biber
+            || self.index.makeindex != IndexConfig::default().makeindex
     }
 }
 
@@ -360,18 +316,16 @@ mod tests {
         StarterTemplate, configure_init, init_project, init_project_with_starter,
     };
 
+    const BASE: &str = "schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n\
+                        [toolchain]\nengine = \"pdflatex\"\n";
+
+    fn manifest(extra: &str) -> ProjectManifest {
+        toml::from_str(&format!("{BASE}{extra}")).expect("manifest parses")
+    }
+
     #[test]
     fn defaults_form_a_valid_manifest() {
-        let manifest: ProjectManifest = toml::from_str(
-            r#"
-schema = "texe.project/v1"
-[project]
-entry = "main.tex"
-[toolchain]
-engine = "pdflatex"
-"#,
-        )
-        .expect("manifest parses");
+        let manifest = manifest("");
         manifest.validate().expect("manifest validates");
         assert_eq!(manifest.project.build_dir, Path::new(".texe/build"));
         assert!(
@@ -423,50 +377,21 @@ engine = "pdflatex"
 
     #[test]
     fn abbreviated_link_modes_are_rejected() {
-        let manifest: ProjectManifest = toml::from_str(
-            r#"
-schema = "texe.project/v1"
-[project]
-entry = "main.tex"
-[toolchain]
-engine = "pdflatex"
-[packages]
-link = "symlink"
-"#,
-        )
-        .expect("manifest parses before semantic validation");
+        let manifest = manifest("[packages]\nlink = \"symlink\"\n");
         let error = manifest.validate().expect_err("unsupported link mode");
         assert!(error.to_string().contains("experimental-symlink"));
     }
 
     #[test]
     fn paths_cannot_escape_project() {
-        let mut manifest: ProjectManifest = toml::from_str(
-            r#"
-schema = "texe.project/v1"
-[project]
-entry = "main.tex"
-[toolchain]
-engine = "pdflatex"
-"#,
-        )
-        .expect("manifest parses");
+        let mut manifest = manifest("");
         manifest.packages.texmf = PathBuf::from("../shared");
         assert!(manifest.validate().is_err());
     }
 
     #[test]
     fn cleanable_paths_stay_in_non_overlapping_private_namespaces() {
-        let mut manifest: ProjectManifest = toml::from_str(
-            r#"
-schema = "texe.project/v1"
-[project]
-entry = "main.tex"
-[toolchain]
-engine = "pdflatex"
-"#,
-        )
-        .expect("manifest parses");
+        let mut manifest = manifest("");
 
         for unsafe_path in [".", ".texe", "main.tex", "./.texe/build"] {
             manifest.project.build_dir = PathBuf::from(unsafe_path);
@@ -494,18 +419,7 @@ engine = "pdflatex"
 
     #[test]
     fn managed_command_overrides_require_an_explicit_opt_out() {
-        let mut manifest: ProjectManifest = toml::from_str(
-            r#"
-schema = "texe.project/v1"
-[project]
-entry = "main.tex"
-[toolchain]
-engine = "pdflatex"
-[packages]
-manager = "tools/pqty"
-"#,
-        )
-        .expect("manifest parses");
+        let mut manifest = manifest("[packages]\nmanager = \"tools/pqty\"\n");
         assert!(manifest.validate().is_err());
 
         manifest.toolchain.allow_unmanaged_commands = true;
@@ -577,17 +491,12 @@ roots = ["vendor/natbib"]
 
     #[test]
     fn explicit_hyphenation_languages_are_names_listed_once() {
-        const BASE: &str = "schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n\
-                            [toolchain]\nengine = \"pdflatex\"\n";
-        let plain: ProjectManifest = toml::from_str(BASE).expect("manifest parses");
+        let plain = manifest("");
         // A paper that names no language keeps the manifest it always had,
         // and with it its build fingerprint.
         assert!(!serde_json::to_string(&plain).unwrap().contains("languages"));
 
-        let mut manifest: ProjectManifest = toml::from_str(&format!(
-            "{BASE}[languages]\nhyphenation = [\"ngerman\", \"ukenglish\"]\n"
-        ))
-        .expect("manifest parses");
+        let mut manifest = manifest("[languages]\nhyphenation = [\"ngerman\", \"ukenglish\"]\n");
         manifest.validate().expect("manifest validates");
         assert_eq!(manifest.languages.hyphenation, ["ngerman", "ukenglish"]);
         assert!(

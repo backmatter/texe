@@ -152,22 +152,15 @@ pub fn build_fingerprint(
     hasher.update(canonical_json(toolchain, "toolchain identity")?);
     hasher.update(command_suite_fingerprint.as_bytes());
     hasher.update(&lock_bytes);
-    if let Some(content) = crate::portable::cached(project_root)
-        .ok()
-        .flatten()
-        .and_then(|value| {
-            value["managedBibliography"]["content"]
-                .as_str()
-                .map(str::to_owned)
-        })
-    {
+    if let Some(content) = managed_bibliography(project_root) {
         hasher.update(content.as_bytes());
     }
     let Some(mut paths) = locked_project_files(&lock) else {
         return Ok(None);
     };
     if portable_environment.is_some() || crate::build::process::protection_requested() {
-        let Some((current_sources, aliases)) = portable_source_files(project_root, manifest)?
+        let Some((current_sources, aliases)) =
+            source_files(project_root, manifest, MAX_FINGERPRINT_FILES)?
         else {
             return Ok(None);
         };
@@ -213,15 +206,7 @@ pub(crate) fn source_fingerprint(
     #[cfg(not(target_os = "linux"))]
     let base = source_fingerprint_portable(project_root, manifest)?;
     Ok(base.map(|base| {
-        if let Some(content) = crate::portable::cached(project_root)
-            .ok()
-            .flatten()
-            .and_then(|value| {
-                value["managedBibliography"]["content"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-        {
+        if let Some(content) = managed_bibliography(project_root) {
             let mut hasher = Sha256::new();
             hasher.update(base.as_bytes());
             hasher.update(content.as_bytes());
@@ -582,19 +567,19 @@ fn valid_output_layout(outputs: &[OutputDigest]) -> bool {
         .is_none_or(|sync| sync.path == primary.path.with_extension("synctex.gz"))
 }
 
-type PortableSources = (BTreeSet<String>, BTreeMap<String, PathBuf>);
-fn portable_source_files(
-    project_root: &Path,
-    manifest: &ProjectManifest,
-) -> Result<Option<PortableSources>, TexeError> {
-    source_files(project_root, manifest, MAX_FINGERPRINT_FILES)
+fn managed_bibliography(project_root: &Path) -> Option<String> {
+    let environment = crate::portable::cached(project_root).ok()??;
+    let content = &environment["managedBibliography"]["content"];
+    content.as_str().map(str::to_owned)
 }
+
+type SourceFiles = (BTreeSet<String>, BTreeMap<String, PathBuf>);
 
 fn source_files(
     project_root: &Path,
     manifest: &ProjectManifest,
     limit: usize,
-) -> Result<Option<PortableSources>, TexeError> {
+) -> Result<Option<SourceFiles>, TexeError> {
     let name = manifest
         .project
         .entry
