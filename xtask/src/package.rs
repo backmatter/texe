@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use flate2::Compression;
@@ -8,47 +8,30 @@ use flate2::GzBuilder;
 use zip::write::SimpleFileOptions;
 
 use crate::command::{
-    cargo, copy_file, directory_bytes, executable_name, hash_file, repo_root, require,
-    require_tools, run,
+    copy_file, directory_bytes, executable_name, hash_file, repo_root, require, require_tools, run,
 };
-use crate::{Result, message, pqty};
+use crate::verify::SuiteBinaries;
+use crate::{Result, message};
 
 const BINARIES: &[&str] = &["texe", "pqty", "pqty-fls"];
 
-pub(crate) fn suite(selected_output: Option<&Path>) -> Result<()> {
+pub(crate) fn suite(suite_bin: Option<&Path>, selected_output: Option<&Path>) -> Result<()> {
     let repo = repo_root()?;
-    let pqty_repo = pqty::checkout()?;
-    pqty::verify(Some(&pqty_repo))?;
     let (target, kind) = release_target()?;
     let default_output = repo
         .join("dist")
         .join(format!("texe-{target}.{}", kind.extension()));
     let output = selected_output.unwrap_or(&default_output);
-
-    run(cargo()
-        .current_dir(&pqty_repo)
-        .args(["build", "--release", "--locked", "--workspace"]))?;
-    run(cargo()
-        .current_dir(&repo)
-        .args(["build", "--release", "--locked", "--package", "texe"]))?;
-    let texe_target = cargo_target(&repo)?;
-    let pqty_target = cargo_target(&pqty_repo)?;
+    let suite = match suite_bin {
+        Some(directory) => SuiteBinaries::from_directory(directory)?,
+        None => SuiteBinaries::build("release")?,
+    };
 
     let scratch = crate::command::ScratchDir::new("package")?;
     let bundle = scratch.path().join(format!("texe-{target}"));
     let bin = bundle.join("bin");
     fs::create_dir_all(&bin)?;
-    for binary in BINARIES {
-        let source_root = if *binary == "texe" {
-            &texe_target
-        } else {
-            &pqty_target
-        };
-        copy_file(
-            &source_root.join("release").join(executable_name(binary)),
-            &bin.join(executable_name(binary)),
-        )?;
-    }
+    suite.install(&bin)?;
     copy_file(&repo.join("README.md"), &bundle.join("README.md"))?;
     copy_file(&repo.join("LICENSE"), &bundle.join("LICENSE"))?;
     copy_file(
@@ -136,20 +119,6 @@ pub(crate) fn deb(suite_bin: &Path, output: &Path, version: &str) -> Result<()> 
     ]))?;
     println!("wrote {}", output.display());
     Ok(())
-}
-
-fn cargo_target(repo: &Path) -> Result<PathBuf> {
-    let text = crate::command::capture(cargo().current_dir(repo).args([
-        "metadata",
-        "--no-deps",
-        "--format-version",
-        "1",
-    ]))?;
-    let metadata: serde_json::Value = serde_json::from_str(&text)?;
-    metadata["target_directory"]
-        .as_str()
-        .map(PathBuf::from)
-        .ok_or_else(|| message("cargo metadata did not report target_directory"))
 }
 
 fn copy_documents(repo: &Path, destination: &Path) -> Result<()> {

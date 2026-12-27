@@ -40,8 +40,9 @@ node --test tests/*.test.js
 Dependency policy needs `cargo-deny`. Install it with
 `cargo install cargo-deny --locked`, then run `cargo deny check`.
 
-CI caches Cargo dependencies and their compiled artifacts for each job and
-runner image. Pull requests restore the existing dependency caches; a manual run on `main` can refresh the shared base cache.
+CI restores compiled Cargo dependencies and the pinned pqty binaries. Only runs
+on `main` save the dependency caches; they start when a lock file, manifest or
+the workflow changes, and can be started by hand.
 Managed TeX runtimes, package stores, and test projects remain uncached, so
 the managed journeys still exercise clean installations.
 
@@ -54,6 +55,9 @@ cargo xtask verify platform    # managed install and build checks per platform
 cargo xtask verify hosted      # hosted builds under the Citet worker's sandbox (Linux)
 cargo xtask verify             # Rust checks, contracts, and managed build cases
 ```
+
+Several cases in one command run at the same time, as in CI:
+`cargo xtask verify contracts platform hosted`.
 
 - `verify contracts` builds the pinned pqty checkout and tests texe, pqty, and
   pqty-fls against an isolated local package registry. It needs no TeX
@@ -72,7 +76,7 @@ cargo xtask verify             # Rust checks, contracts, and managed build cases
   checks, plus the `hosted` case on Linux. It does not include the `local` or
   `platform` cases.
 
-Add `--suite-bin /path/to/suite/bin` to any single case to reuse existing
+Add `--suite-bin /path/to/suite/bin` to named cases to reuse existing
 binaries; the directory must hold all three executables. On Linux you can also
 run a case with networking disabled, which needs permission to create user and
 network namespaces:

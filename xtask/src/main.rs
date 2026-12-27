@@ -78,11 +78,11 @@ struct WorkerSandboxArgs {
 
 #[derive(Debug, Args)]
 struct VerifyArgs {
-    /// Run one verification case.
-    #[arg(value_enum)]
-    case: Option<VerifyCase>,
+    /// Run only these verification cases, at the same time.
+    #[arg(value_enum, value_name = "CASE")]
+    cases: Vec<VerifyCase>,
     /// Use existing texe/pqty/pqty-fls binaries instead of building the pinned suite.
-    #[arg(long, value_name = "DIR", requires = "case")]
+    #[arg(long, value_name = "DIR", requires = "cases")]
     suite_bin: Option<PathBuf>,
 }
 
@@ -137,6 +137,9 @@ enum PqtyCommand {
 enum PackageCommand {
     /// Build the portable command-suite archive.
     Suite {
+        /// Use existing texe/pqty/pqty-fls binaries instead of building the pinned suite.
+        #[arg(long, value_name = "DIR")]
+        suite_bin: Option<PathBuf>,
         /// Archive destination.
         output: Option<PathBuf>,
     },
@@ -201,10 +204,15 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        XtaskCommand::Verify(options) => match options.case {
-            None => verify::all(),
-            Some(case) => verify::case(case.as_str(), options.suite_bin.as_deref()),
-        },
+        XtaskCommand::Verify(options) if options.cases.is_empty() => verify::all(),
+        XtaskCommand::Verify(options) => {
+            let cases = options
+                .cases
+                .iter()
+                .map(|case| case.as_str())
+                .collect::<Vec<_>>();
+            verify::cases(&cases, options.suite_bin.as_deref())
+        }
         XtaskCommand::Pqty { command } => match command {
             PqtyCommand::Revision => {
                 println!("{}", pqty::revision()?);
@@ -217,7 +225,9 @@ fn run(cli: Cli) -> Result<()> {
             } => pqty::update(&reference, checkout.as_deref()),
         },
         XtaskCommand::Package { command } => match command {
-            PackageCommand::Suite { output } => package::suite(output.as_deref()),
+            PackageCommand::Suite { suite_bin, output } => {
+                package::suite(suite_bin.as_deref(), output.as_deref())
+            }
             PackageCommand::Deb {
                 suite_bin,
                 output,

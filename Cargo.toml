@@ -84,3 +84,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Unpacking and hashing packages dominate the managed journeys, which use dev builds.
+[profile.dev.package]
+crc32fast.opt-level = 3
+lzma-sys.opt-level = 3
+miniz_oxide.opt-level = 3
+sha2.opt-level = 3
