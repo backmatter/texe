@@ -108,10 +108,10 @@ pub(crate) enum Command {
         #[arg(long)]
         engine: Option<String>,
         /// Paper title used only when a new entry file is created.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         title: Option<String>,
         /// Author used only when a new entry file is created.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         author: Option<String>,
         /// Starter used only when a new entry file is created.
         #[arg(long, value_enum)]

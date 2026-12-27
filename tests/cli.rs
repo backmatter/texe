@@ -94,6 +94,26 @@ fn init_creates_a_basic_paper_and_gives_the_next_command() {
 }
 
 #[test]
+fn init_accepts_a_title_and_an_author_that_start_with_a_hyphen() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let output = texe(
+        directory.path(),
+        &[
+            "init",
+            "--yes",
+            "--title",
+            "-omics in practice",
+            "--author",
+            "-A. Researcher",
+        ],
+    );
+    assert_success(&output);
+    let source = fs::read_to_string(directory.path().join("main.tex")).expect("starter source");
+    assert!(source.contains("\\title{-omics in practice}"), "{source}");
+    assert!(source.contains("\\author{-A. Researcher}"), "{source}");
+}
+
+#[test]
 fn clean_discovers_the_manifest_and_preserves_identity_and_outputs() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let root = directory.path();
