@@ -100,7 +100,7 @@ pub(super) fn requested(
         }
         // A class option is a language only when Babel knows it as one.
         for name in &declared.class_options {
-            if babel_descriptor(texmf, name).is_some() || babel_alias(name).is_some() {
+            if babel_knows(texmf, name) {
                 requests.insert(request(Origin::Babel, name, texmf));
             }
         }
@@ -128,7 +128,8 @@ pub(super) fn requested(
 /// The languages whose definitions an engine run read, from its recorder
 /// file: Babel's `<language>.ldf` and `babel-<tag>.ini`, and Polyglossia's
 /// `gloss-<language>.ldf`. This sees what no source scan can, such as a
-/// class from the registry that loads Babel with a fixed language.
+/// class from the registry that loads Babel with a fixed language. Packages
+/// such as glossaries have `.ldf` files too, and those are not languages.
 pub(super) fn loaded(recorder: &str, texmf: &Path) -> Vec<LanguageRequest> {
     let mut requests = BTreeSet::new();
     for path in recorder
@@ -145,7 +146,9 @@ pub(super) fn loaded(recorder: &str, texmf: &Path) -> Vec<LanguageRequest> {
                     if valid_name(name) {
                         requests.insert(request(Origin::Polyglossia, name, texmf));
                     }
-                } else if valid_name(stem) {
+                } else if valid_name(stem)
+                    && (in_babel_directory(path) || babel_knows(texmf, stem))
+                {
                     requests.insert(request(Origin::Babel, stem, texmf));
                 }
             }
@@ -357,6 +360,19 @@ fn without_comments(source: &str) -> String {
         text.push('\n');
     }
     text
+}
+
+/// Whether a file is in one of Babel's own directories, `babel` for the core
+/// and `babel-german` and so on for the languages.
+fn in_babel_directory(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name.starts_with("babel"))
+}
+
+fn babel_knows(texmf: &Path, name: &str) -> bool {
+    babel_alias(name).is_some() || babel_descriptor(texmf, name).is_some()
 }
 
 struct BabelDescriptor {
@@ -655,6 +671,9 @@ mod tests {
             "PWD /project\n\
              INPUT /tree/tex/generic/babel-german/ngerman.ldf\n\
              INPUT /tree/tex/latex/polyglossia/gloss-french.ldf\n\
+             INPUT /babel-paper/tex/latex/glossaries-english/glossaries-english.ldf\n\
+             INPUT /tree/tex/latex/datatool/datatool-utf8.ldf\n\
+             INPUT /project/frenchb.ldf\n\
              INPUT {}\n\
              INPUT /tree/tex/latex/base/article.cls\n\
              OUTPUT main.log\n",
@@ -674,6 +693,7 @@ mod tests {
         assert_eq!(
             found,
             vec![
+                (Origin::Babel, "frenchb", names(&["french", "frenchb"])),
                 (Origin::Babel, "ngerman", names(&["ngerman"])),
                 (Origin::Babel, "pl", names(&["polish"])),
                 (Origin::Polyglossia, "french", names(&["french"])),
