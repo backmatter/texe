@@ -60,22 +60,20 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
     let home = root.join("data/texe");
 
     // The Citet server's locks: ordinary builds outside the sandbox.
-    let mut locks = Vec::new();
-    for paper in ["biber", "bibliography", "registry"] {
-        let warm = root.join(format!("warm-{paper}"));
-        copy_tree(&repo.join("examples").join(paper), &warm)?;
+    let warm = |paper: &str| root.join(format!("warm-{paper}"));
+    super::together(&["biber", "bibliography", "registry"], |paper| {
+        copy_tree(&repo.join("examples").join(paper), &warm(paper))?;
         let mut command = std::process::Command::new(bin.join("texe"));
         clean_environment(&mut command, root, &bin);
         successful(
             &format!("building {paper} outside the sandbox"),
             &command
                 .args(["build", "--project"])
-                .arg(&warm)
+                .arg(warm(paper))
                 .args(["--yes", "--json"])
                 .output()?,
-        )?;
-        locks.push((paper, warm));
-    }
+        )
+    })?;
     // Everything hosted builds share must be created under the sandbox.
     for shared in ["package-trees", "formats/by-inputs"] {
         require(
@@ -97,16 +95,13 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
         Ok(launcher.output()?)
     };
     let job = |name: &str, paper: &str| -> Result<PathBuf> {
-        let (_, warm) = locks
-            .iter()
-            .find(|(candidate, _)| *candidate == paper)
-            .expect("known paper");
         let job = root.join("jobs").join(name);
         copy_tree(&repo.join("examples").join(paper), &job)?;
-        fs::copy(warm.join("texe.lock"), job.join("texe.lock"))?;
+        fs::copy(warm(paper).join("texe.lock"), job.join("texe.lock"))?;
         Ok(job)
     };
     let hosted = |job: &Path| -> Result<serde_json::Value> {
+        let started = std::time::Instant::now();
         let project = job.to_str().expect("UTF-8 scratch path");
         successful(
             &format!("hosted fetch in {}", job.display()),
@@ -132,6 +127,11 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
         )?;
         successful(&format!("hosted build in {}", job.display()), &output)?;
         nonempty(&job.join("main.pdf"))?;
+        println!(
+            "{:7.1} s  hosted fetch and build in {}",
+            started.elapsed().as_secs_f32(),
+            job.display()
+        );
         Ok(serde_json::from_slice(&output.stdout)?)
     };
 
