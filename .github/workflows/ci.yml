@@ -150,9 +150,6 @@ jobs:
         uses: ./.github/actions/suite
         with:
           profile: release
-      - name: Install virtual display
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb
       - name: Install test harness
         run: npm ci --prefix tests/vscode --ignore-scripts
       - name: Exercise real editor, PDF viewer and SyncTeX
@@ -215,9 +212,9 @@ jobs:
       # The hosted case runs under the Citet latex-worker's outer Landlock policy;
       # it fails if the runner cannot enforce Landlock V3.
       - name: Run contracts and the clean managed journey
-        shell: bash
         env:
           KEEP_WORK: "1" # The runner is thrown away; do not delete the trees first.
+          TMP: ${{ runner.temp }} # On Windows a faster disk than the default.
         run: >-
           cargo xtask verify contracts platform ${{ runner.os == 'Linux' && 'hosted' || '' }}
           --suite-bin suite
