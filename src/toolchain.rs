@@ -535,7 +535,8 @@ mod tests {
         biber_artifact_identities, runtime_file_identities, verify_managed_component,
     };
     use crate::toolchain::managed::{
-        record_verification, unix_time, verification_stamp_path, verify_installed_runtime,
+        install_managed_runtime, record_verification, unix_time, verification_stamp_path,
+        verify_installed_runtime,
     };
     use crate::toolchain::{
         COMPONENT_MARKER, ComponentMarker, READY_MARKER, RuntimeMarker, ToolchainIdentity,
@@ -691,6 +692,62 @@ mod tests {
             .expect("untampered runtime");
         fs::write(root.join("bin/pdftex"), b"changed").expect("tamper runtime");
         assert!(verify_installed_runtime(root, &identity, VerificationPolicy::Deep).is_err());
+    }
+
+    #[test]
+    fn a_runtime_that_another_process_installed_first_is_verified() {
+        use sha2::Digest as _;
+        use std::io::{Read as _, Write as _};
+
+        let home = tempfile::tempdir().expect("temporary directory");
+        let root = home.path().join("toolchains/runtime");
+        let mut archive = tar::Builder::new(xz2::write::XzEncoder::new(Vec::new(), 6));
+        archive.finish().expect("tar");
+        let bytes = archive.into_inner().expect("tar").finish().expect("XZ");
+        let artifact = ManagedArtifact {
+            provider: "fixture".to_string(),
+            sha512: hex::encode(sha2::Sha512::digest(&bytes)),
+            size: bytes.len() as u64,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let source = format!("http://{}", listener.local_addr().expect("address"));
+        let other = root.clone();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("connection");
+            let _ = socket.read(&mut [0_u8; 4096]).expect("request");
+            installed_runtime(&other);
+            fs::write(other.join("bin/pdftex"), b"changed").expect("tamper runtime");
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                bytes.len()
+            )
+            .expect("headers");
+            socket.write_all(&bytes).expect("body");
+        });
+        let error = install_managed_runtime(
+            home.path(),
+            &root,
+            &managed_identity(catalog::select("stable", "pdflatex").expect("managed selection")),
+            &[artifact],
+            &[source],
+            VerificationPolicy::Interval,
+            false,
+        )
+        .expect_err("the other runtime is damaged");
+        assert!(
+            error
+                .to_string()
+                .contains("failed installed-file verification"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_dir(home.path().join("toolchains"))
+                .expect("toolchains")
+                .count(),
+            1,
+            "the staging directory is removed"
+        );
     }
 
     #[test]

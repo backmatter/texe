@@ -81,7 +81,7 @@ pub(super) fn install_managed_runtime(
             Ok(()) => Ok(()),
             Err(_) if root.join(READY_MARKER).is_file() => {
                 remove_staging(&staging)?;
-                Ok(())
+                verify_installed_runtime(root, identity, VerificationPolicy::Deep)
             }
             Err(source) => Err(TexeError::Io {
                 path: root.to_path_buf(),
