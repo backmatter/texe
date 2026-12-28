@@ -74,20 +74,9 @@ where
     };
     let engine = match request.engine.as_deref() {
         Some(engine) => validate_engine(engine)?,
-        None => detect_engine_hint(&directory.join(&entry)).unwrap_or_else(|| {
-            let root = directory
-                .canonicalize()
-                .unwrap_or_else(|_| directory.to_path_buf());
-            let commands = super::source::project_commands(&root, &entry);
-            if ["fontspec", "unicode-math"]
-                .iter()
-                .any(|package| super::source::has_package(&commands, package))
-            {
-                "lualatex".to_string()
-            } else {
-                DEFAULT_ENGINE.to_string()
-            }
-        }),
+        // Shipout also sets documents with fontspec and unicode-math.
+        None => detect_engine_hint(&directory.join(&entry))
+            .unwrap_or_else(|| DEFAULT_ENGINE.to_string()),
     };
     Ok(InitSettings { entry, engine })
 }
@@ -249,6 +238,7 @@ fn detect_engine_hint(path: &Path) -> Option<String> {
 
 fn normalize_engine(value: &str) -> Option<String> {
     match value.trim().to_ascii_lowercase().as_str() {
+        "shipout" => Some("shipout".to_string()),
         "pdflatex" | "pdftex" => Some("pdflatex".to_string()),
         "xelatex" | "xetex" => Some("xelatex".to_string()),
         "lualatex" | "luatex" | "luahbtex" => Some("lualatex".to_string()),

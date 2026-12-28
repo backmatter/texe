@@ -20,7 +20,7 @@
   },
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "project", "toolchain"],
+  "required": ["schema", "project"],
   "properties": {
     "schema": {
       "const": "texe.project/v1"
@@ -56,14 +56,18 @@
     "toolchain": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["engine"],
       "properties": {
         "provider": { "type": "string", "default": "managed" },
-        "engine": { "type": "string", "minLength": 1 },
+        "engine": {
+          "type": "string",
+          "minLength": 1,
+          "default": "shipout",
+          "description": "`shipout`, which is a part of texe, a managed `pdflatex`, `xelatex` or `lualatex`, or a command of the system provider."
+        },
         "engine_mode": {
           "enum": ["auto", "pdftex", "unicode"],
           "default": "auto",
-          "description": "How an engine that has both modes reads the document. The other engines do not take it."
+          "description": "How Shipout reads the document. The other engines do not take it."
         },
         "channel": {
           "type": "string",

@@ -77,27 +77,6 @@ pub(crate) enum Command {
         #[arg(last = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
-    /// Prepare and activate a verified portable environment without modifying sources or texe.toml.
-    Environment {
-        /// Project directory that contains texe.toml.
-        #[arg(long)]
-        project: PathBuf,
-        /// Environment descriptor (`texe.environment/v1` JSON) naming the
-        /// engine, the package lock and the checksums of the files below.
-        #[arg(long)]
-        descriptor: PathBuf,
-        /// Package bundle the descriptor describes; its size and SHA-256 are
-        /// verified before anything is imported.
-        #[arg(long)]
-        bundle: PathBuf,
-        /// Native engine runtime archive, required by a descriptor
-        /// whose runtime is not installed yet.
-        #[arg(long)]
-        runtime: Option<PathBuf>,
-        /// Do not access the network; use only the bundle and local caches.
-        #[arg(long)]
-        offline: bool,
-    },
     /// Initialize a texe project.
     Init(InitArgs),
     /// Check and adopt an existing paper for texe and VS Code.
@@ -108,7 +87,7 @@ pub(crate) enum Command {
     Clean(CleanArgs),
     /// Resolve packages and build the project.
     Build(BuildArgs),
-    /// Fetch and verify only the packages in the Paper lock, without executing TeX.
+    /// Get and verify everything that the Paper lock names, for builds without a network.
     Fetch {
         /// Project directory or texe.toml.
         #[arg(long)]
@@ -171,7 +150,7 @@ pub(crate) struct AdoptArgs {
     /// Root LaTeX source. Detected when omitted.
     #[arg(long)]
     pub(crate) entry: Option<PathBuf>,
-    /// Engine command: pdflatex, xelatex or lualatex. Detected from the
+    /// Engine: shipout, pdflatex, xelatex or lualatex. Detected from the
     /// sources and editor settings when omitted.
     #[arg(long)]
     pub(crate) engine: Option<String>,
@@ -219,9 +198,8 @@ pub(crate) struct CleanArgs {
     /// that no current recipe needs.
     #[arg(long)]
     pub(crate) caches: bool,
-    /// Remove all shared managed data, including package and editor caches, but
-    /// not the native runtimes. Required data is recreated on the next build or
-    /// editor setup.
+    /// Remove all shared managed data, including package and editor caches.
+    /// Required data is recreated on the next build or editor setup.
     #[arg(long)]
     pub(crate) all: bool,
     /// Show exactly what would be removed without changing anything.

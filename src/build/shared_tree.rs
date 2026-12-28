@@ -41,17 +41,11 @@ struct ReadyMarker {
 }
 
 /// Whether this build materializes its packages into a shared tree: hosted,
-/// protected builds of engines whose package tree texe owns (the native engine serves
-/// its own).
-pub(crate) fn enabled(
-    project_root: &Path,
-    manifest: &ProjectManifest,
-    toolchain: &ResolvedToolchain,
-) -> bool {
+/// protected builds.
+pub(crate) fn enabled(project_root: &Path, manifest: &ProjectManifest) -> bool {
     cfg!(unix)
         && std::env::var_os("TEXE_HOSTED").is_some()
-        && toolchain.engine != "shipout"
-        && super::process::is_portable_build(
+        && super::process::is_protected_build(
             project_root,
             &project_root.join(&manifest.project.build_dir),
         )

@@ -6,19 +6,15 @@ use crate::config::ProjectManifest;
 use crate::diagnostics::{self, Diagnostic, Failure, Names, Paper, Severity};
 use crate::package::UnresolvedInput;
 
-/// How the names in the log of a program lead to files of the paper. All engines
-/// but the native engine run in the project's root.
+/// How the names in the log of a program lead to files of the paper. Engines run
+/// in the project's root.
 pub(super) fn names<'a>(project_root: &'a Path, manifest: &ProjectManifest) -> Names<'a> {
     let entry = project_root.join(&manifest.project.entry);
     let root = project_root.to_path_buf();
     let beside = entry
         .parent()
         .map_or_else(|| root.clone(), Path::to_path_buf);
-    let mut roots = if manifest.toolchain.engine == "shipout" {
-        vec![beside, root]
-    } else {
-        vec![root, beside]
-    };
+    let mut roots = vec![root, beside];
     let declared = manifest.inputs.roots.iter();
     let declared = declared.chain(&manifest.bibliography.roots);
     roots.extend(declared.map(|declared| project_root.join(declared)));
@@ -43,20 +39,10 @@ impl BuildContext<'_> {
         let log = super::generated::log_local(&run.log_path).unwrap_or_default();
         let stdout = String::from_utf8_lossy(&run.stdout);
         let stderr = String::from_utf8_lossy(&run.stderr);
-        // The native engine says itself what is wrong.
-        let diagnostics = if run.diagnostics.is_empty() {
-            let names = self.names();
-            let paper = Paper::new(&names, &self.manifest.project.entry);
-            diagnostics::log::errors(&paper, &log, &stdout, &stderr)
-        } else {
-            run.diagnostics.clone()
-        };
-        let stdout = if run.diagnostics.is_empty() {
-            &*stdout
-        } else {
-            ""
-        };
-        let details = [&*log, stdout, &*stderr];
+        let names = self.names();
+        let paper = Paper::new(&names, &self.manifest.project.entry);
+        let diagnostics = diagnostics::log::errors(&paper, &log, &stdout, &stderr);
+        let details = [&*log, &*stdout, &*stderr];
         let details = details.into_iter().filter(|text| !text.trim().is_empty());
         let details = details.collect::<Vec<_>>().join("\n\n");
         self.failure(diagnostics, Some(&run.log_path), details)
@@ -132,9 +118,6 @@ impl BuildContext<'_> {
 
     /// What a run that has made a PDF still says.
     pub(super) fn run_warnings(&self, run: &EngineRun) -> Vec<Diagnostic> {
-        if self.toolchain.engine == "shipout" {
-            return run.diagnostics.clone();
-        }
         let Ok(log) = super::generated::log_local(&run.log_path) else {
             return Vec::new();
         };
@@ -144,7 +127,7 @@ impl BuildContext<'_> {
     }
 }
 
-/// Whether a document has no page, as the native engine says it.
+/// Whether a document has no page, as Shipout says it.
 pub(super) fn has_no_pages(diagnostics: &[Diagnostic]) -> bool {
     let mut list = diagnostics.iter();
     list.any(|one| one.severity != Severity::Error && one.code == "no-pages")

@@ -10,9 +10,6 @@ schema = "texe.project/v1"
 
 [project]
 entry = "main.tex"
-
-[toolchain]
-engine = "pdflatex"
 ```
 
 Paths use forward slashes, are relative to the project, and cannot escape it.
@@ -23,11 +20,38 @@ This guide covers the settings projects actually tend to change. The
 [project schema](../schemas/texe.project.schema.json) is the complete
 reference.
 
-## Toolchain
+## Engines
 
-By default texe downloads and isolates a verified toolchain instead of using a
-system TeX installation. Guided setup picks pdfLaTeX; for LuaLaTeX, run
-`texe init --engine lualatex`, or change the engine before the first build:
+Without another choice, a paper is built with Shipout. It is a part of texe: one
+WebAssembly module, the same on every platform, without a TeX installation. It
+reads what pdfLaTeX and XeLaTeX read, also `fontspec` and `unicode-math`, makes
+BibTeX bibliographies and indexes itself, and brings most packages and fonts of
+TeX Live. texe downloads the module once, about 7 MB, and then the parts of the
+packages that a paper uses. Biber is a separate download for papers that need it.
+
+| Engine | For |
+| --- | --- |
+| `shipout` | Almost every paper. |
+| `pdflatex`, `xelatex` | Papers that run other programs with shell escape, for example for `minted` or EPS figures. |
+| `lualatex` | Papers with Lua code. |
+
+Shipout reads the document like XeLaTeX if it loads a package for Unicode fonts,
+and like pdfLaTeX otherwise. `engine_mode` decides it instead:
+
+```toml
+[toolchain]
+engine = "shipout"
+engine_mode = "unicode" # or "pdftex"
+```
+
+Shipout has no access to the computer, only to the files that texe gives it: those
+of the project, and in a build without `--protected` also others that the paper
+names, such as `../library.bib`. It does not see installed fonts. Name a font of
+TeX Live, or put the font file next to the main file.
+
+For the other engines texe downloads and isolates a verified toolchain instead of
+using a system TeX installation. Run `texe init --engine lualatex`, or change the
+engine later; the next build without `--frozen` then replaces `texe.lock`:
 
 ```toml
 [toolchain]
@@ -35,10 +59,11 @@ engine = "lualatex"
 channel = "stable"
 ```
 
-`stable` may point at a newer reviewed recipe in a later texe release. The
+`channel` is the snapshot of TeX Live that the packages come from, with every
+engine. `stable` may point at a newer reviewed recipe in a later texe release. The
 [latest release notes](https://github.com/backmatter/texe/releases/latest) name
 the exact recipe ID behind the alias; use that ID as `channel` to keep one
-runtime across texe upgrades.
+snapshot across texe upgrades.
 
 To use an existing TeX installation instead:
 
@@ -87,10 +112,9 @@ Packages are copied into the project's package tree. This is the default and the
 supported mode; `experimental-symlink` and `experimental-hardlink` trade
 isolation for links into the shared store.
 
-Registry data, downloads, and the shared store live below `TEXE_HOME/pqty`, so
-`texe storage` and `texe clean --all` cover the same storage on every platform.
-The one exception is `TEXE_HOME/native`, the runtimes of the native engine:
-`texe storage` counts it, and `texe clean --all` keeps it.
+Registry data, downloads, and the shared store live below `TEXE_HOME/pqty`, and
+Shipout with its packages and fonts below `TEXE_HOME/shipout`, so `texe storage`
+and `texe clean --all` cover the same storage on every platform.
 Set a project-local store when the package bytes must live with the project:
 
 ```toml
@@ -140,7 +164,9 @@ makeindex = "tools/makeindex"
 
 Managed mode rejects overrides unless `allow_unmanaged_commands = true` is set.
 Opted-out builds warn on every run, can execute project or host software, and
-skip the no-op build cache.
+skip the no-op build cache. A protected build runs these commands in its sandbox,
+and refuses other package tools (`packages.manager` and
+`packages.trace_adapter`), which work outside of it.
 
 ## Shell escape
 
@@ -163,27 +189,27 @@ Protected builds also publish the Paper lock at the project root; compilers
 cannot modify it.
 
 `texe.lock` keeps one exact pqty package selection and a `runtimes` map keyed by
-portable target names (for example, `linux-x64` and `macos-arm64`). An unlocked
-target is added by a non-frozen build using the existing packages. A frozen
-build requires an identity for the current target and checks its fingerprint
-and artifact hashes. Changing packages clears other targets' identities until
-they have been verified against the new selection.
+portable target names (for example, `linux-x64` and `macos-arm64`, or `any` for
+Shipout). An unlocked target is added by a non-frozen build using the existing
+packages. A frozen build requires an identity for the current target and checks
+its fingerprint and artifact hashes. Changing packages clears other targets'
+identities until they have been verified against the new selection. A non-frozen
+build also replaces an identity that texe itself has moved on from, such as an
+earlier version of Shipout, and keeps the packages. With another engine or
+snapshot in `texe.toml`, it selects the packages anew.
 
 Run `texe fetch --project .` to restore and verify the locked archives and
-materialize their package tree without executing TeX. It requires an existing
+materialize their package tree. For Shipout it builds the paper once, publishes
+nothing, and so also gets the parts and tools that the paper needs. It requires an existing
 Paper lock, keeps its package selection, and can add the current target's
 verified runtime identity. Use `--frozen` to require that identity already,
 and `--offline` to use populated caches only. A Paper without a lock needs an
 initial `texe build` to discover and resolve its dependencies.
 
-A Paper manifest always owns its build settings. Connected environment bundles
-populate verified runtime and package caches; `.texe/environment.json` cannot
-override `texe.toml` or `texe.lock`.
-
-Hosted operators can set `TEXE_HOSTED=1` to require managed tools (or the
-opt-in native runtime), reject shell escape and external source roots, and
-set `TEXE_HOST_SECCOMP_PATH` to an operator-owned Linux BPF filter. The filter
-is intersected with texe's compiler policy for every source interpreter.
+Hosted operators can set `TEXE_HOSTED=1` to require managed tools, reject shell
+escape and external source roots, and set `TEXE_HOST_SECCOMP_PATH` to an operator-owned Linux BPF filter. The filter
+is intersected with texe's compiler policy for every source interpreter. Shipout
+needs no such policy, because it can only ask texe for files.
 Fetch can use an explicit proxy; protected offline builds never need it.
 `TEXE_COMPILER_TIMEOUT_SECONDS` sets how long one protected compiler run may
 take: 120 seconds without it, and 1800 at most.
@@ -197,9 +223,9 @@ there. texe installs a tree from the trusted default package store, checks
 that it holds only plain files and directories, and marks it complete before
 renaming it into place; an incomplete or unmarked tree is never used.
 Compilers may read the tree but not write it, and a Paper cannot name it.
-Builds with the native runtime keep their own tree.
 
-Locked formats retain Knuth's English patterns as language zero and enable
+Shipout brings its format and all hyphenation patterns. For the other engines,
+locked formats retain Knuth's English patterns as language zero and enable
 additional languages whose registry declarations and complete pattern files are
 in the package closure. The declarations come from the exact pqty lock, so
 frozen offline builds do not fetch language metadata. texe generates the TeX

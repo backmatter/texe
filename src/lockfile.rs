@@ -26,9 +26,6 @@ struct ProjectLock {
 /// unreadable or malformed lock yields `None`; `restore_package_lock` reports
 /// those failures with their real cause.
 pub fn read_source_date_epoch(project_root: &Path) -> Option<u64> {
-    if let Some(environment) = crate::portable::active(project_root).ok().flatten() {
-        return environment["source_date_epoch"].as_u64();
-    }
     let bytes = generated::read(
         project_root,
         project_root,
@@ -51,6 +48,9 @@ fn target_key(target: &str) -> &str {
     }
 }
 
+/// Read the lock that this toolchain can use. A frozen build insists on it. Any
+/// other build goes on without the lock of another engine or package snapshot,
+/// and keeps the packages if only the runtime is another version.
 fn read_project_lock(
     project_root: &Path,
     toolchain: &ToolchainIdentity,
@@ -77,12 +77,24 @@ fn read_project_lock(
             lock.schema
         )));
     }
-    validate_runtimes(&lock.runtimes, toolchain)?;
+    validate_runtimes(&lock.runtimes)?;
+    if !have_selection_of(&lock.runtimes, toolchain) {
+        return if frozen {
+            Err(TexeError::Build(
+                "texe.lock is for another engine or package snapshot; run `texe build` without \
+                 `--frozen` to lock this one"
+                    .into(),
+            ))
+        } else {
+            Ok(None)
+        };
+    }
     let target = target_key(&toolchain.target);
     match lock.runtimes.get(target) {
-        Some(locked) if locked != toolchain => {
+        Some(locked) if frozen && locked != toolchain => {
             return Err(TexeError::Build(format!(
-                "texe.lock runtime identity for {target} does not match the resolved toolchain"
+                "texe.lock runtime identity for {target} does not match the resolved toolchain; \
+                 run `texe build` without `--frozen` to lock this version"
             )));
         }
         None if frozen => {
@@ -114,6 +126,10 @@ pub fn restore_package_lock(
     frozen: bool,
 ) -> Result<(), TexeError> {
     let Some(lock) = read_project_lock(project_root, toolchain, frozen)? else {
+        if project_root.join(LOCK_NAME).is_file() {
+            // The packages of another engine or snapshot are of no use.
+            generated::remove(project_root, package_lock)?;
+        }
         return Ok(());
     };
     generated::validate_parent(project_root, package_lock)?;
@@ -151,7 +167,7 @@ pub(crate) fn project_lock_bytes(
                 path: project_root.join(LOCK_NAME),
                 source,
             })?;
-        validate_runtimes(&prior.runtimes, toolchain)?;
+        validate_runtimes(&prior.runtimes)?;
         if prior.runtimes.get(target_key(&toolchain.target)) == Some(toolchain)
             && prior.packages == packages
             && prior.source_date_epoch == source_date_epoch
@@ -163,12 +179,14 @@ pub(crate) fn project_lock_bytes(
         // Source scan metadata may change without changing package bytes.
         // Runtime identities describe this exact closure. A changed closure must
         // be verified again on every target, rather than retaining stale claims.
-        if ["closure", "registries", "environment"]
-            .iter()
-            .all(|key| prior.packages[*key] == packages[*key])
+        let same_selection = have_selection_of(&prior.runtimes, toolchain);
+        if same_selection
+            && ["closure", "registries", "environment"]
+                .iter()
+                .all(|key| prior.packages[*key] == packages[*key])
         {
             runtimes = prior.runtimes;
-        } else if !prior.runtimes.contains_key(target_key(&toolchain.target)) {
+        } else if same_selection && !prior.runtimes.contains_key(target_key(&toolchain.target)) {
             return Err(TexeError::Build(
                 "adding a runtime target must not change the locked package closure".into(),
             ));
@@ -190,10 +208,7 @@ pub(crate) fn project_lock_bytes(
     Ok(bytes)
 }
 
-fn validate_runtimes(
-    runtimes: &BTreeMap<String, ToolchainIdentity>,
-    toolchain: &ToolchainIdentity,
-) -> Result<(), TexeError> {
+fn validate_runtimes(runtimes: &BTreeMap<String, ToolchainIdentity>) -> Result<(), TexeError> {
     if runtimes.is_empty()
         || runtimes
             .iter()
@@ -203,19 +218,21 @@ fn validate_runtimes(
             "texe.lock has invalid runtime target identities".into(),
         ));
     }
-    if runtimes.values().any(|runtime| {
-        runtime.provider != toolchain.provider
-            || runtime.engine != toolchain.engine
-            || runtime.channel != toolchain.channel
-            || runtime.registry_url != toolchain.registry_url
-            || runtime.registry_metadata_digest != toolchain.registry_metadata_digest
-    }) {
-        return Err(TexeError::Build(
-            "texe.lock runtimes must use the same engine and package snapshot on every target"
-                .into(),
-        ));
-    }
     Ok(())
+}
+
+/// Whether the runtimes have the same engine and package snapshot as this one.
+fn have_selection_of(
+    runtimes: &BTreeMap<String, ToolchainIdentity>,
+    toolchain: &ToolchainIdentity,
+) -> bool {
+    runtimes.values().all(|runtime| {
+        runtime.provider == toolchain.provider
+            && runtime.engine == toolchain.engine
+            && runtime.channel == toolchain.channel
+            && runtime.registry_url == toolchain.registry_url
+            && runtime.registry_metadata_digest == toolchain.registry_metadata_digest
+    })
 }
 
 fn validate_package_lock(packages: &serde_json::Value) -> Result<(), TexeError> {
@@ -331,8 +348,45 @@ mod tests {
         );
         restore_package_lock(root, &internal, &linux, true).unwrap();
         restore_package_lock(root, &internal, &macos, true).unwrap();
-        macos.fingerprint = "unverified".into();
-        assert!(restore_package_lock(root, &internal, &macos, false).is_err());
+    }
+
+    #[test]
+    fn a_newer_runtime_keeps_the_packages_and_another_engine_does_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let internal = root.join("pqty.lock");
+        let packages = br#"{"schema":"pqty.lock/v1","stage":"exact","closure":["amsmath"]}"#;
+        fs::write(&internal, packages).unwrap();
+        write_project_lock(root, &internal, &identity(), 42).unwrap();
+        let read = || {
+            let bytes = fs::read(root.join(LOCK_NAME)).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+
+        let mut newer = identity();
+        newer.fingerprint = "newer".into();
+        let error = restore_package_lock(root, &internal, &newer, true).unwrap_err();
+        assert!(error.to_string().contains("without `--frozen`"), "{error}");
+        fs::remove_file(&internal).unwrap();
+        restore_package_lock(root, &internal, &newer, false).unwrap();
+        assert!(!super::adding_target(root, &newer, false).unwrap());
+        write_project_lock(root, &internal, &newer, 42).unwrap();
+        assert_eq!(read()["runtimes"]["test"]["fingerprint"], "newer");
+        assert_eq!(read()["packages"]["closure"][0], "amsmath");
+
+        let mut other = identity();
+        other.engine = "shipout".into();
+        other.target = "any".into();
+        let error = restore_package_lock(root, &internal, &other, true).unwrap_err();
+        assert!(error.to_string().contains("another engine"), "{error}");
+        assert!(!super::adding_target(root, &other, false).unwrap());
+        restore_package_lock(root, &internal, &other, false).unwrap();
+        assert!(!internal.exists(), "the packages of the other engine");
+        fs::write(&internal, packages).unwrap();
+        write_project_lock(root, &internal, &other, 42).unwrap();
+        assert_eq!(read()["runtimes"].as_object().unwrap().len(), 1);
+        assert_eq!(read()["runtimes"]["any"]["engine"], "shipout");
+        assert_eq!(read_source_date_epoch(root), Some(42));
     }
 
     #[test]

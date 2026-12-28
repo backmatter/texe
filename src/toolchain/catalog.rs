@@ -114,7 +114,7 @@ pub(super) fn catalog() -> Result<&'static ToolchainCatalog, TexeError> {
     }
 }
 
-fn select_snapshot(channel: &str) -> Result<&'static SnapshotRecipe, TexeError> {
+pub(super) fn select_snapshot(channel: &str) -> Result<&'static SnapshotRecipe, TexeError> {
     let catalog = catalog()?;
     let snapshot_name = catalog.aliases.get(channel).map_or(channel, String::as_str);
     catalog.snapshots.get(snapshot_name).ok_or_else(|| {

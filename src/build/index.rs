@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 use crate::TexeError;
 use crate::build::auxiliary::{self, ProcessorState, files_below};
 use crate::build::process::{
-    is_portable_build, managed_path, portable_output, raw_engine_output, raw_output,
+    is_protected_build, managed_path, protected_output, raw_engine_output, raw_output,
     search_path_from,
 };
 use crate::config::ProjectManifest;
@@ -281,11 +281,11 @@ fn run_makeindex(
         local_name(&control.input)?,
     ]);
     let environment = index_environment(project_root, texmf, output_dir, toolchain, directory);
-    let output = if is_portable_build(
+    let output = if is_protected_build(
         project_root,
         &project_root.join(&manifest.project.build_dir),
     ) {
-        portable_output(
+        protected_output(
             project_root,
             toolchain,
             &executable,

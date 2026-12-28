@@ -7,7 +7,7 @@ use crate::atomic::write as atomic_write;
 use crate::build::environment::{EngineEnvironmentContext, engine_environment};
 use crate::build::filesystem::job_stem;
 use crate::build::format::{self, ManagedFormat};
-use crate::build::process::{engine_path_from, portable_output, raw_engine_output, raw_output};
+use crate::build::process::{engine_path_from, protected_output, raw_engine_output, raw_output};
 use crate::build::warnings::remove_if_file;
 use crate::build::{BuildContext, EngineRun};
 use crate::config::GeneratedInput;
@@ -23,7 +23,7 @@ impl BuildContext<'_> {
     ) -> Result<EngineRun, TexeError> {
         let confined = self.confined();
         if confined {
-            crate::portable::private_directory(
+            crate::build::generated::private_directory(
                 self.project_root,
                 output_dir.strip_prefix(self.project_root).map_err(|_| {
                     TexeError::Build("Private output directory is outside the project".into())
@@ -39,14 +39,6 @@ impl BuildContext<'_> {
             remove_if_file(&output_dir.join(format!("{stem}.{extension}")))?;
         }
         self.materialize_generated_inputs(output_dir)?;
-        let portable = crate::portable::active(self.project_root)?;
-        let cached = crate::portable::cached(self.project_root)?;
-        let entry = crate::portable::entry_for_build(
-            self.project_root,
-            self.manifest,
-            output_dir,
-            cached.as_ref(),
-        )?;
         if self.toolchain.managed.is_none() && managed_format.is_some() && !confined {
             write_system_fontconfig(output_dir, &self.texmf())?;
         }
@@ -71,7 +63,7 @@ impl BuildContext<'_> {
                 "-no-shell-escape"
             }),
             prefixed_engine_path("-output-directory=", output_dir, self.project_root),
-            engine_path_from(&entry, self.project_root),
+            engine_path_from(&self.entry, self.project_root),
         ]);
         let mut environment = engine_environment(
             self.toolchain,
@@ -90,7 +82,7 @@ impl BuildContext<'_> {
             let mut fonts = vec![self.texmf().join("fonts")];
             if let Some(runtime) = &self.toolchain.managed {
                 fonts.push(runtime.root.join("texmf-dist/fonts"));
-            } else if portable.is_none() {
+            } else {
                 fonts.extend(self.toolchain.font_roots().cloned());
             }
             environment.extend(crate::compiler_sandbox::font_environment(
@@ -100,7 +92,7 @@ impl BuildContext<'_> {
             )?);
         }
         let output = if confined {
-            portable_output(
+            protected_output(
                 self.project_root,
                 self.toolchain,
                 &self.toolchain.engine_executable,
@@ -117,7 +109,9 @@ impl BuildContext<'_> {
                         self.manifest,
                     )?)
                     .chain(
-                        (portable.is_none() && self.toolchain.managed.is_none())
+                        self.toolchain
+                            .managed
+                            .is_none()
                             .then_some(self.toolchain.engine_roots.iter().cloned())
                             .into_iter()
                             .flatten(),
@@ -146,7 +140,6 @@ impl BuildContext<'_> {
             stderr: output.stderr,
             log_path,
             fls_path,
-            diagnostics: Vec::new(),
         })
     }
 

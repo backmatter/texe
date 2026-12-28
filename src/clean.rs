@@ -18,10 +18,11 @@ use crate::config::ProjectManifest;
 use crate::toolchain::{LiveToolchainArtifacts, live_toolchain_artifacts};
 
 /// The `TEXE_HOME` subdirectories a sweep is allowed to touch. Nothing outside
-/// this list is ever a candidate, whatever else the directory holds. Native
-/// offline runtimes and their repair archives are deliberately excluded: their
-/// live identities belong to projects, rather than the embedded recipe catalog.
+/// this list is ever a candidate, whatever else the directory holds.
 const CACHE_DIRECTORIES: &[&str] = &[
+    "shipout/files",
+    "shipout/compiled",
+    "shipout/names",
     "toolchains",
     "formats",
     "components",
@@ -98,7 +99,7 @@ pub fn storage_report(
 fn append_shared_storage(home: &Path, report: &mut StorageReport) {
     for (directory, purpose) in [
         ("toolchains", "checksummed LaTeX runtimes"),
-        ("native", "verified offline runtimes and repair archives"),
+        ("shipout", "Shipout with its packages and fonts"),
         ("formats", "generated LaTeX formats"),
         ("components", "checksummed bibliography tools"),
         ("downloads", "verified reusable downloads"),
@@ -186,9 +187,7 @@ fn preflight_project_cleanup(
         ".texe/project",
         ".texe/runtime",
         ".texe/descriptors",
-        ".texe/environment.json",
         ".texe/published.json",
-        ".texe/environment-retention.json",
     ];
     let root = fs::canonicalize(project_root).map_err(|source| TexeError::Io {
         path: project_root.into(),
@@ -202,22 +201,6 @@ fn preflight_project_cleanup(
         {
             return Err(TexeError::Manifest(
                 "refusing to clean recovery or editor metadata; sources and the last PDF have been kept"
-                    .into(),
-            ));
-        }
-        // An environment's owner record is not a build intermediate. Preserve
-        // the container and each environment root even for custom manifests.
-        let environments = Path::new(".texe/environments");
-        if environments.starts_with(target)
-            || (target.starts_with(environments)
-                && (target.components().count() <= 3
-                    || target
-                        .components()
-                        .nth(3)
-                        .is_some_and(|part| part.as_os_str() == ".texe-environment.json")))
-        {
-            return Err(TexeError::Manifest(
-                "refusing to clean environment ownership metadata; sources and the last PDF have been kept"
                     .into(),
             ));
         }
@@ -352,6 +335,10 @@ fn owned_cache_entries(root: &Path) -> Result<Option<fs::ReadDir>, TexeError> {
 /// lock can name it and no build can reach it.
 fn retained(directory: &str, name: &str, live: &LiveToolchainArtifacts) -> bool {
     match directory {
+        "shipout/files" | "shipout/compiled" | "shipout/names" => {
+            let sha256 = name.split('-').next().unwrap_or(name);
+            live.shipout.contains(sha256)
+        }
         "toolchains" => live.runtimes.contains(name),
         "formats" => live.fingerprints.contains(name),
         "components" => live.components.contains(name),
@@ -431,10 +418,7 @@ mod tests {
     use crate::ProjectManifest;
     #[cfg(unix)]
     use crate::clean::owned_cache_entries;
-    use crate::clean::{
-        CACHE_DIRECTORIES, CleanReport, StorageReport, append_shared_storage, clean_project,
-        retained,
-    };
+    use crate::clean::{CleanReport, clean_project, retained};
     use crate::toolchain::live_toolchain_artifacts;
 
     fn manifest() -> ProjectManifest {
@@ -457,34 +441,6 @@ engine = "pdflatex"
             caches: Vec::new(),
             freed_bytes: 0,
         }
-    }
-
-    #[test]
-    fn storage_accounts_for_native_runtimes_and_repair_archives_without_sweeping_them() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let native = directory.path().join("native");
-        let runtime = native.join("sample/bin/shipout");
-        let archive = native.join(".archives/sample.tar.gz");
-        for path in [&runtime, &archive] {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-        }
-        fs::write(&runtime, b"runtime").unwrap();
-        fs::write(&archive, b"compressed runtime").unwrap();
-        let mut report = StorageReport {
-            schema: "texe.storage-report/v1".into(),
-            project: Vec::new(),
-            shared: Vec::new(),
-            total_bytes: 0,
-        };
-        append_shared_storage(directory.path(), &mut report);
-        assert_eq!(report.shared.len(), 1);
-        assert_eq!(report.shared[0].path, native);
-        assert_eq!(report.shared[0].bytes, 25);
-        assert_eq!(report.total_bytes, 25);
-        assert!(report.shared[0].purpose.contains("repair archives"));
-        assert!(!CACHE_DIRECTORIES.contains(&"native"));
-        assert_eq!(fs::read(&runtime).unwrap(), b"runtime");
-        assert_eq!(fs::read(&archive).unwrap(), b"compressed runtime");
     }
 
     #[test]
@@ -541,7 +497,7 @@ engine = "pdflatex"
     }
 
     #[test]
-    fn cleanup_preserves_recovery_editor_and_environment_ownership_metadata() {
+    fn cleanup_preserves_recovery_and_editor_metadata() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let root = directory.path();
         for protected in [
@@ -550,12 +506,7 @@ engine = "pdflatex"
             ".texe/project",
             ".texe/runtime",
             ".texe/descriptors",
-            ".texe/environment.json",
             ".texe/published.json",
-            ".texe/environment-retention.json",
-            ".texe/environments",
-            ".texe/environments/owned",
-            ".texe/environments/owned/.texe-environment.json",
         ] {
             let mut custom = manifest();
             custom.project.build_dir = protected.into();
@@ -648,22 +599,17 @@ engine = "pdflatex"
     }
 
     #[test]
-    fn cleanup_allows_whole_project_lookup_and_owned_environment_intermediates() {
+    fn cleanup_allows_lookup_in_the_whole_project() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let mut custom = manifest();
         custom.inputs.roots = vec![".".into()];
-        custom.project.build_dir = ".texe/environments/owned/build".into();
-        custom.packages.texmf = ".texe/environments/owned/texmf".into();
-        custom.packages.lock = ".texe/environments/owned/pqty.lock".into();
         fs::create_dir_all(root.join(&custom.project.build_dir)).unwrap();
         fs::write(
             root.join(&custom.project.build_dir).join("main.aux"),
             b"derived",
         )
         .unwrap();
-        let marker = root.join(".texe/environments/owned/.texe-environment.json");
-        fs::write(&marker, b"owned environment").unwrap();
         fs::write(root.join("main.tex"), b"source").unwrap();
         let mut measured = report();
         clean_project(root, &custom, false, &mut measured).unwrap();
@@ -671,7 +617,6 @@ engine = "pdflatex"
         let mut removed = report();
         clean_project(root, &custom, true, &mut removed).unwrap();
         assert_eq!(measured.freed_bytes, removed.freed_bytes);
-        assert_eq!(fs::read(marker).unwrap(), b"owned environment");
         assert_eq!(fs::read(root.join("main.tex")).unwrap(), b"source");
         assert!(!root.join(&custom.project.build_dir).exists());
     }
@@ -726,6 +671,10 @@ engine = "pdflatex"
         assert!(retained("downloads", download, &live));
         assert!(retained("components", component, &live));
         assert!(retained("pqty", "store", &live));
+        let module = live.shipout.first().expect("Shipout");
+        assert!(retained("shipout/files", module, &live));
+        assert!(retained("shipout/compiled", &format!("{module}-1"), &live));
+        assert!(!retained("shipout/compiled", &"0".repeat(64), &live));
         assert!(retained("editor", "texe-paper-layout.vsix", &live));
 
         assert!(!retained(

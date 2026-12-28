@@ -1,5 +1,5 @@
 //! Which package defines a command or an environment. These are the ones that
-//! people use without loading the package. The native engine has the same list.
+//! people use without loading the package. Shipout has the same list.
 
 /// The package of a command, without its backslash.
 pub(super) fn of_command(name: &str) -> Option<&'static str> {

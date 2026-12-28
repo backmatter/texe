@@ -1,6 +1,6 @@
 //! What is wrong with a paper, in one shape for every engine.
 //!
-//! The native engine looks at the source and says what is wrong, where, and what to do
+//! Shipout looks at the source and says what is wrong, where, and what to do
 //! about it. texe keeps what it says. The other engines only leave a log, from
 //! which [`log`] makes the same kind of diagnostics, with the same codes and
 //! words. So a program needs one reader, and people read one language.
@@ -75,7 +75,7 @@ pub struct Fix {
 }
 
 /// One mistake, warning or remark. `docs/json-output.md` describes the fields.
-/// The native engine writes the same ones.
+/// Shipout writes the same ones.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
     /// How bad it is.
@@ -242,9 +242,9 @@ impl Diagnostic {
 }
 
 /// Give the files that an engine names their paths from the project's root.
-pub(crate) fn rename_files(diagnostics: &mut [Diagnostic], names: &Names<'_>) {
+pub(crate) fn rename_files(diagnostics: &mut [Diagnostic], name: impl Fn(&str) -> String) {
     for diagnostic in diagnostics {
-        diagnostic.rename(|name| names.in_project(name));
+        diagnostic.rename(&name);
     }
 }
 
@@ -384,7 +384,7 @@ mod tests {
 
     use super::{Diagnostic, Failure, Severity, Style};
 
-    /// What the native engine says about a command in a macro.
+    /// What Shipout says about a command in a macro.
     const ENGINE_SAYS: &str = r#"{"also_at": [], "code": "undefined-command", "column": 12,
         "consequences": 0, "end_column": 14, "file": "main.tex", "fixes": [{"column": 17,
         "end_column": 25, "file": "main.tex", "line": 2, "replacement": "\\mathbb",
@@ -394,7 +394,7 @@ mod tests {
         "severity": "error", "similar": 0, "tex": "Undefined control sequence"}"#;
 
     #[test]
-    fn what_native_engine_says_goes_through_unchanged() {
+    fn what_shipout_says_goes_through_unchanged() {
         let given: serde_json::Value = serde_json::from_str(ENGINE_SAYS).unwrap();
         let read: Diagnostic = serde_json::from_value(given.clone()).unwrap();
         assert_eq!(serde_json::to_value(read).unwrap(), given);

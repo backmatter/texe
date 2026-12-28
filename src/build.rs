@@ -4,9 +4,9 @@ mod format;
 pub(crate) mod generated;
 mod index;
 mod languages;
-pub(crate) mod native_engine;
 pub(crate) mod process;
 pub(crate) mod shared_tree;
+mod shipout;
 mod synctex;
 mod trace;
 
@@ -50,7 +50,7 @@ pub struct BuildOptions {
     /// Fail when the PDF cannot be what the document asks for (missing
     /// hyphenation patterns or font definitions) instead of warning.
     pub strict: bool,
-    /// Also write the pages as slides, which only the native engine can do.
+    /// Also write the pages as slides, which only Shipout can do.
     pub presentation: bool,
 }
 
@@ -95,6 +95,8 @@ struct BuildContext<'a> {
     registry_misses_path: PathBuf,
     timestamp: BuildTimestamp,
     presentation: bool,
+    /// Whether this only gets what a later build needs.
+    only_fetches: bool,
     progress: Progress,
 }
 
@@ -148,8 +150,6 @@ struct EngineRun {
     stderr: Vec<u8>,
     log_path: PathBuf,
     fls_path: PathBuf,
-    /// What the native engine says about the paper. The other engines only have a log.
-    diagnostics: Vec<Diagnostic>,
 }
 
 /// Resolve only derived paths in memory, then reject source aliases before the
@@ -158,7 +158,8 @@ pub(crate) fn protected_manifest(
     root: &Path,
     manifest: &ProjectManifest,
 ) -> Result<ProjectManifest, TexeError> {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    // Shipout has no access to this computer on any platform.
+    if !crate::compiler_sandbox::IS_SUPPORTED && manifest.toolchain.engine != "shipout" {
         return Err(TexeError::Build(
             "Protected local builds currently require Linux x86-64 with Landlock V3. Sources and the last PDF have been kept.".into(),
         ));
@@ -174,12 +175,18 @@ pub(crate) fn protected_manifest(
         effective.packages.texmf = ".texe/protected-texmf".into();
     }
     effective.validate()?;
+    if effective.replaces_package_tools() {
+        // They run outside of the sandbox.
+        return Err(TexeError::Manifest(
+            "a protected build uses texe's own `packages.manager` and `packages.trace_adapter`; \
+             remove these settings from texe.toml"
+                .into(),
+        ));
+    }
     if std::env::var_os("TEXE_HOSTED").is_some() {
         if effective.uses_unmanaged_commands()
             || effective.toolchain.shell_escape
-            || !(effective.toolchain.provider == "managed"
-                || (effective.toolchain.provider == "system"
-                    && effective.toolchain.engine == "shipout"))
+            || effective.toolchain.provider != "managed"
         {
             return Err(TexeError::Build(
                 "Hosted Papers require managed tools with shell escape disabled".into(),
@@ -191,16 +198,13 @@ pub(crate) fn protected_manifest(
             ));
         }
     }
-    let portable = crate::portable::active(root)?.is_some();
     let reserved = [
         ".texe/recovery",
         ".texe/editor",
         ".texe/project",
         ".texe/runtime",
         ".texe/descriptors",
-        ".texe/environment.json",
         ".texe/published.json",
-        ".texe/environment-retention.json",
     ];
     for path in [
         &effective.project.build_dir,
@@ -213,7 +217,6 @@ pub(crate) fn protected_manifest(
         if reserved
             .iter()
             .any(|private| path.starts_with(private) || Path::new(private).starts_with(path))
-            || (!portable && path.starts_with(".texe/environments"))
         {
             return Err(TexeError::Build(
                 "Build paths cannot overlap recovery or editor metadata. Sources and the last PDF have been kept.".into(),
@@ -270,23 +273,8 @@ pub fn build_project(
     } else {
         manifest
     };
-    let portable = crate::portable::active(project_root)?;
-    if let Some(descriptor) = &portable
-        && crate::portable::manifest_for_project(project_root, descriptor)? != *manifest
-    {
-        return Err(TexeError::Build(
-            "The build environment changed; retry this build".into(),
-        ));
-    }
-    let options = BuildOptions {
-        frozen: options.frozen || portable.is_some(),
-        ..options
-    };
-    let adding_target = if portable.is_some() {
-        false
-    } else {
-        crate::lockfile::adding_target(project_root, &toolchain.identity, options.frozen)?
-    };
+    let adding_target =
+        crate::lockfile::adding_target(project_root, &toolchain.identity, options.frozen)?;
     let frozen_packages = options.frozen || adding_target;
     let original_project_lock = generated::optional(
         project_root,
@@ -303,7 +291,6 @@ pub fn build_project(
     let built = run_build(
         &mut context,
         options,
-        portable.as_ref(),
         frozen_packages,
         original_project_lock.as_deref(),
         started,
@@ -312,12 +299,33 @@ pub fn build_project(
     built
 }
 
+/// Get everything that a build with Shipout needs, so that the next one can work
+/// offline. Only a build says which packages, fonts and programs those are, so
+/// this is one that publishes nothing.
+pub(crate) fn fetch_for_shipout(
+    project_root: &Path,
+    manifest: &ProjectManifest,
+    toolchain: &ResolvedToolchain,
+    tools: &PqtyClient,
+    frozen: bool,
+    progress: Progress,
+) -> Result<(), TexeError> {
+    let mut context = BuildContext::new(project_root, manifest, toolchain, tools, progress)?;
+    context.only_fetches = true;
+    let _guard = BuildGuard::acquire(&context.build_root)?;
+    let mut state = context.prepare(frozen, true)?;
+    match context.build_with_shipout(&mut state, true) {
+        // A mistake in the paper is something for its next build.
+        Err(error) if error.failure().is_none() => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// The build itself, with the lock held.
 #[allow(clippy::too_many_lines)]
 fn run_build(
     context: &mut BuildContext<'_>,
     options: BuildOptions,
-    portable: Option<&serde_json::Value>,
     frozen_packages: bool,
     original_project_lock: Option<&[u8]>,
     started: Instant,
@@ -332,47 +340,41 @@ fn run_build(
         && (!options.protected || process::source_read_roots(project_root, manifest)?.is_empty());
     if cacheable
         && !options.force
-        && let Some(mut report) = context.current_build()
+        // Nobody records the slides.
+        && !options.presentation
+        && let Some(report) = context.current_build()
         // A PDF with a substituted language or font is only up to date for
         // a build that cannot repair it; any other build locks what it lacks.
         && (report.diagnostics.is_empty() || frozen_packages || options.offline)
     {
-        if let Some(environment) = portable {
-            report.environment_fingerprint = environment["id"].as_str().unwrap().into();
-        }
         return Ok(report);
     }
     if toolchain.engine == "shipout"
-        && let Some((prepared, artifact, result)) = context.warm_edit(original_project_lock)?
+        && let Some((prepared, built, [engine_passes, bibliography_runs])) =
+            context.build_edit(original_project_lock)?
     {
-        let published = publish_artifact(
-            project_root,
-            &manifest.project.entry,
-            &artifact,
-            prepared.project_lock(),
-        )?;
+        let published = publish_artifact(project_root, &built.artifact, prepared.project_lock())?;
         let environment_fingerprint = prepared.environment_fingerprint().to_string();
         return Ok(BuildReport {
             schema: "texe.build-report/v1".to_string(),
             engine: toolchain.engine.clone(),
             artifact: published.artifact,
             presentation: context.written_presentation()?,
-            engine_passes: result.passes,
+            engine_passes,
             convergence_rounds: 0,
             environment_fingerprint,
-            bibliography_runs: 0,
+            bibliography_runs,
             index_runs: 0,
             cached: false,
             duration_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            warning_count: warning_count(&result.diagnostics),
-            diagnostics: result.diagnostics,
+            warning_count: warning_count(&built.diagnostics),
+            diagnostics: built.diagnostics,
         });
     }
     context.progress.announce_rebuild();
     // A save during compilation must not associate its new bytes with a PDF
     // the engine already rendered from the earlier source.
-    let protected_publication = portable.is_some() || options.protected;
-    let rendered_sources = if protected_publication {
+    let rendered_sources = if options.protected {
         Some(capture_render_sources(project_root, manifest)?)
     } else if cacheable {
         state::source_fingerprint(project_root, manifest)
@@ -383,7 +385,8 @@ fn run_build(
     };
     let mut state = context.prepare(options.frozen, frozen_packages)?;
     let (internal_artifact, remarks) = if toolchain.engine == "shipout" {
-        context.native_build(&mut state, frozen_packages)?
+        let built = context.build_with_shipout(&mut state, frozen_packages)?;
+        (built.artifact, built.diagnostics)
     } else {
         if !frozen_packages && context.discovery_required(&state) {
             context.discover_packages(&mut state)?;
@@ -410,36 +413,20 @@ fn run_build(
         context.timestamp.locked,
     )?;
     let publish = || {
-        if portable.is_none()
-            && generated::optional(
-                project_root,
-                project_root,
-                &project_root.join(crate::lockfile::LOCK_NAME),
-                generated::MAX_METADATA,
-            )?
-            .as_deref()
-                != original_project_lock
+        if generated::optional(
+            project_root,
+            project_root,
+            &project_root.join(crate::lockfile::LOCK_NAME),
+            generated::MAX_METADATA,
+        )?
+        .as_deref()
+            != original_project_lock
         {
             return Err(TexeError::SourcesChanged);
         }
-        if portable.is_some() {
-            artifact::publish_artifact_at(
-                project_root,
-                &manifest.project.entry,
-                &internal_artifact,
-                &project_lock,
-                &context.build_root.join("texe.lock"),
-            )
-        } else {
-            publish_artifact(
-                project_root,
-                &manifest.project.entry,
-                &internal_artifact,
-                &project_lock,
-            )
-        }
+        publish_artifact(project_root, &internal_artifact, &project_lock)
     };
-    let published = if protected_publication {
+    let published = if options.protected {
         match publish_if_sources_unchanged(
             project_root,
             manifest,
@@ -474,7 +461,7 @@ fn run_build(
     }
     let bibliography_runs = state.bibliography.runs();
     if toolchain.engine == "shipout" {
-        context.record_prepared_build(&state.environment.fingerprint, &project_lock);
+        context.record_prepared_build(&state.environment, &project_lock);
     }
     let report = BuildReport {
         schema: "texe.build-report/v1".to_string(),
@@ -483,9 +470,7 @@ fn run_build(
         presentation: context.written_presentation()?,
         engine_passes: state.engine_passes,
         convergence_rounds: state.convergence_rounds,
-        environment_fingerprint: portable.map_or(state.environment.fingerprint, |v| {
-            v["id"].as_str().unwrap().into()
-        }),
+        environment_fingerprint: state.environment.fingerprint,
         bibliography_runs,
         index_runs: state.index.runs(),
         cached: false,
@@ -533,7 +518,6 @@ mod saved;
 mod warnings;
 
 use artifact::{BuildTimestamp, PublishedBuild, publish_artifact, resolve_build_timestamp};
-use errors::has_no_pages;
 use filesystem::{
     auxiliary_settled, auxiliary_snapshot, find_artifact, job_stem, mirror_project_directories,
 };
@@ -557,9 +541,9 @@ impl<'a> BuildContext<'a> {
         let texmf = project_root.join(&manifest.packages.texmf);
         let discovery_dir = build_root.join("discovery");
         let output_dir = build_root.join("output");
-        if process::is_portable_build(project_root, &build_root) {
+        if process::is_protected_build(project_root, &build_root) {
             for directory in [&discovery_dir, &output_dir, &texmf] {
-                crate::portable::private_directory(
+                crate::build::generated::private_directory(
                     project_root,
                     directory.strip_prefix(project_root).map_err(|_| {
                         TexeError::Build("Private build state is outside the project".into())
@@ -591,6 +575,7 @@ impl<'a> BuildContext<'a> {
             output_dir,
             timestamp: resolve_build_timestamp(project_root),
             presentation: false,
+            only_fetches: false,
             progress,
         })
     }
@@ -625,12 +610,14 @@ impl<'a> BuildContext<'a> {
     /// materialization, and two engine passes to arrive at the same bytes.
     fn current_build(&self) -> Option<BuildReport> {
         let recorded = state::read(&self.state_path)?;
+        let sources = self.stamp_of_sources().ok()?;
         let fingerprint = state::build_fingerprint(
             self.project_root,
             self.manifest,
             &self.toolchain.identity,
             self.tools.fingerprint(),
             self.timestamp.effective,
+            sources.as_deref(),
         )
         .ok()
         .flatten()?;
@@ -677,7 +664,7 @@ impl<'a> BuildContext<'a> {
     }
 
     /// Whether texe generates the format, and so owns its hyphenation
-    /// patterns. The native engine carries a sealed format, and a system TeX its own.
+    /// patterns. Shipout brings all of them, and a system TeX its own.
     fn manages_languages(&self) -> bool {
         self.toolchain.engine != "shipout"
             && (self.toolchain.managed.is_some() || self.manifest.packages.remote)
@@ -708,12 +695,16 @@ impl<'a> BuildContext<'a> {
         environment_fingerprint: &str,
         wrong_output: &[Diagnostic],
     ) -> Result<(), TexeError> {
+        if self.has_read_elsewhere() {
+            return Ok(());
+        }
         let Some(fingerprint) = state::build_fingerprint(
             self.project_root,
             self.manifest,
             &self.toolchain.identity,
             self.tools.fingerprint(),
             self.timestamp.effective,
+            self.stamp_of_sources()?.as_deref(),
         )?
         else {
             return Ok(());
@@ -729,20 +720,12 @@ impl<'a> BuildContext<'a> {
     }
 
     fn prepare(&self, frozen: bool, frozen_packages: bool) -> Result<BuildState, TexeError> {
-        if let Some(descriptor) = crate::portable::active(self.project_root)? {
-            crate::portable::restore_package_lock_from_descriptor(
-                self.project_root,
-                self.manifest,
-                &descriptor,
-            )?;
-        } else {
-            restore_package_lock(
-                self.project_root,
-                &self.lock,
-                &self.toolchain.identity,
-                frozen,
-            )?;
-        }
+        restore_package_lock(
+            self.project_root,
+            &self.lock,
+            &self.toolchain.identity,
+            frozen,
+        )?;
         let ensure_lock = || {
             self.tools.ensure_lock(&EnsureLockRequest {
                 project_root: self.project_root,
@@ -1066,8 +1049,8 @@ impl<'a> BuildContext<'a> {
     fn missing_artifact(&self, run: &EngineRun) -> TexeError {
         let log = generated::log_local(&run.log_path).unwrap_or_default();
         let empty = crate::diagnostics::log::says_no_pages(&log);
-        if empty || has_no_pages(&run.diagnostics) {
-            return self.no_pages(&run.log_path, &run.diagnostics);
+        if empty {
+            return self.no_pages(&run.log_path, &[]);
         }
         TexeError::Build(format!(
             "{} succeeded but produced no PDF or DVI in {}",
@@ -1148,20 +1131,7 @@ impl<'a> BuildContext<'a> {
     /// protected builds use the environment's shared tree; every other build
     /// installs into the Paper's own.
     fn materialize_environment(&self) -> Result<PackageEnvironment, TexeError> {
-        let environment = self.materialize_packages()?;
-        if self.toolchain.engine == "shipout" {
-            native_engine::write_font_map(
-                self.project_root,
-                &self.build_root,
-                &self.texmf(),
-                &environment.font_maps,
-            )?;
-        }
-        Ok(environment)
-    }
-
-    fn materialize_packages(&self) -> Result<PackageEnvironment, TexeError> {
-        if shared_tree::enabled(self.project_root, self.manifest, self.toolchain) {
+        if shared_tree::enabled(self.project_root, self.manifest) {
             let environment =
                 self.tools
                     .environment(self.project_root, &self.lock, &self.environment_path)?;

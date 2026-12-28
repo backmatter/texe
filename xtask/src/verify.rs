@@ -115,6 +115,7 @@ fn case(selected: VerifyCase, suite: &SuiteBinaries) -> Result<()> {
 fn platform(suite: &SuiteBinaries) -> Result<()> {
     together(
         &[
+            "Shipout",
             "adoption",
             "empty template",
             "basic template",
@@ -127,6 +128,7 @@ fn platform(suite: &SuiteBinaries) -> Result<()> {
         |part| {
             let journey = Journey::new("platform", suite)?;
             match part {
+                "Shipout" => shipout(&journey),
                 "adoption" => adoption(&journey),
                 "empty template" => empty_template(&journey),
                 "basic template" => basic_template(&journey),
@@ -140,12 +142,62 @@ fn platform(suite: &SuiteBinaries) -> Result<()> {
         },
     )?;
     println!(
-        "platform journey passed: both templates and engines, Biber, Unicode paths, offline \
+        "platform journey passed: Shipout, both templates and engines, Biber, Unicode paths, offline \
          behavior, suite compatibility, byte-identical empty-cache frozen reproduction, \
          locked hyphenation patterns and font definitions, LuaLaTeX math fonts, and a \
          package from the pqty registry"
     );
     Ok(())
+}
+
+/// Papers with everything that Shipout leaves to others: a program for the
+/// bibliography, a package from outside TeX Live, and Unicode fonts.
+fn shipout(journey: &Journey) -> Result<()> {
+    let unicode = journey.root.join("shipout unicode");
+    fs::create_dir_all(&unicode)?;
+    fs::write(
+        unicode.join("texe.toml"),
+        "schema = \"texe.project/v1\"\n\n[project]\nentry = \"main.tex\"\n\n[toolchain]\nengine = \"shipout\"\n",
+    )?;
+    fs::write(
+        unicode.join("main.tex"),
+        "\\documentclass{article}\n\\usepackage{unicode-math}\n\\setmainfont{TeX Gyre Termes}\n\
+         \\begin{document}\nΑθήνα and $∫ α² dα$.\n\\end{document}\n",
+    )?;
+    let papers = [
+        shipout_example(journey, "biber")?,
+        shipout_example(journey, "registry")?,
+        unicode,
+    ];
+    for paper in &papers {
+        let report = journey.build(paper, &["--yes"])?;
+        require(
+            report["engine"] == "shipout",
+            format!("this is not Shipout: {report}"),
+        )?;
+        keep_first(paper, &["main.pdf"])?;
+        let again = journey.build(paper, &["--frozen", "--offline"])?;
+        require(again["cached"] == true, "nothing has changed")?;
+    }
+    require_contains(&papers[1].join("texe.lock"), "\"provider\": \"tmlr\"")?;
+    let papers = papers.each_ref().map(PathBuf::as_path);
+    let reports = journey.reproduce(&papers, &["main.pdf"])?;
+    require(
+        reports[0]["bibliography_runs"] == 1,
+        "Biber did not run exactly once",
+    )
+}
+
+/// An example of another engine as a paper for Shipout.
+fn shipout_example(journey: &Journey, name: &str) -> Result<PathBuf> {
+    let paper = journey.root.join(format!("shipout {name}"));
+    copy_tree(&journey.repo.join("examples").join(name), &paper)?;
+    let manifest = paper.join("texe.toml");
+    let text = read_text(&manifest)?;
+    let engine = |line: &&str| line.starts_with("engine = ");
+    let old = (text.lines().find(engine)).ok_or_else(|| message("no engine in the example"))?;
+    fs::write(&manifest, text.replace(old, "engine = \"shipout\""))?;
+    Ok(paper)
 }
 
 fn adoption(journey: &Journey) -> Result<()> {
@@ -158,12 +210,11 @@ fn adoption(journey: &Journey) -> Result<()> {
         "pilot adoption was blocked",
     )?;
     journey.success(&["adopt", path(&pilot)?, "--yes", "--no-editor", "--no-build"])?;
-    let build = journey.build(&pilot, &["--yes"])?;
+    let build = journey.build(&pilot, &["--yes", "--strict"])?;
+    // Shipout makes the bibliography itself.
     require(
-        build["bibliography_runs"]
-            .as_u64()
-            .is_some_and(|runs| runs > 0),
-        "pilot bibliography was not built",
+        build["engine"] == "shipout" && build["warning_count"] == 0,
+        format!("the pilot was not built without a warning: {build}"),
     )?;
     require(
         fs::read(pilot.join("main.txss"))? == original_session,

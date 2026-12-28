@@ -9,8 +9,8 @@ use sha2::{Digest as _, Sha256};
 use crate::TexeError;
 use crate::build::auxiliary::{self, ProcessorState, files_below};
 use crate::build::process::{
-    is_portable_build, managed_path, portable_output, raw_bundled_biber_output, raw_engine_output,
-    raw_output, search_path_from,
+    is_protected_build, managed_path, protected_output, raw_bundled_biber_output,
+    raw_engine_output, raw_output, search_path_from,
 };
 use crate::config::ProjectManifest;
 use crate::progress::{PhaseKind, Progress};
@@ -45,7 +45,7 @@ pub(super) struct BibliographyContext<'a> {
     pub(super) output_dir: &'a Path,
     pub(super) recorder_path: &'a Path,
     pub(super) progress: &'a Progress,
-    /// The native engine makes the bibliographies of BibTeX itself.
+    /// Shipout makes the bibliographies of BibTeX itself.
     pub(super) only_biber: bool,
 }
 
@@ -410,7 +410,7 @@ fn run_bibliography_processor(
     let processor_stem = bibtex_proxy
         .as_ref()
         .map_or(stem, |proxy| proxy.stem.as_str());
-    let protected = is_portable_build(
+    let protected = is_protected_build(
         project_root,
         &project_root.join(&manifest.project.build_dir),
     );
@@ -543,7 +543,7 @@ fn run_bibliography_processor(
             .chain(par_cache.filter(|_| shared).cloned())
             .collect::<Vec<_>>();
         let executes = par_cache.into_iter().cloned().collect::<Vec<_>>();
-        portable_output(
+        protected_output(
             project_root,
             toolchain,
             &executable.path,
@@ -879,7 +879,7 @@ fn create_par_cache(project_root: &Path, cache: &Path, private: bool) -> Result<
         let relative = cache.strip_prefix(project_root).map_err(|_| {
             TexeError::Build("Private bibliography cache is outside the project".into())
         })?;
-        return crate::portable::private_directory(project_root, relative);
+        return crate::build::generated::private_directory(project_root, relative);
     }
     fs::create_dir_all(cache).map_err(|source| TexeError::Io {
         path: cache.to_path_buf(),
@@ -920,7 +920,7 @@ fn prepare_biber_runtime_view(project: &Path, cache: &Path, view: &Path) -> Resu
             source,
         })?;
     }
-    crate::portable::private_directory(
+    crate::build::generated::private_directory(
         project,
         view.strip_prefix(project)
             .map_err(|_| TexeError::Build("Invalid bibliography cache view".into()))?,

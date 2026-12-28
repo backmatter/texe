@@ -1,4 +1,4 @@
-//! Isolated compiler processes for portable projects. The main CLI prepares
+//! Isolated compiler processes for protected builds. The main CLI prepares
 //! trusted components first; a fresh, single-threaded child then confines every
 //! compiler and the helpers it starts before executing any project input.
 
@@ -28,10 +28,6 @@ use crate::TexeError;
 const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const MEMORY_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
-// The native engine guards its 64 MiB live arena with a 32 GiB PROT_NONE reservation.
-// Keep room for retained/rerun arenas without granting more committed memory.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const SPARSE_ARENA_ADDRESS_SPACE_LIMIT: u64 = 128 * 1024 * 1024 * 1024;
 const POLICY_VERSION: u32 = 1;
 const PRIVATE_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const PRIVATE_ENTRY_LIMIT: usize = 100_000;
@@ -54,8 +50,6 @@ pub(crate) struct Policy {
     write_roots: Vec<PathBuf>,
     read_roots: Vec<PathBuf>,
     execute_roots: Vec<PathBuf>,
-    #[serde(default)]
-    sparse_arena: bool,
     #[serde(default = "private_output_limit")]
     private_output_bytes: u64,
     #[serde(default = "private_entry_limit")]
@@ -99,7 +93,7 @@ const NATIVE_FONT_SELECTION: &str = "<selectfont><rejectfont><pattern>\n\
     <patelt name=\"fontformat\"><string>Type 1</string></patelt>\n\
     </pattern></rejectfont></selectfont>\n";
 
-/// A portable renderer must resolve font families from its pinned bytes, rather
+/// A protected renderer must resolve font families from its pinned bytes, rather
 /// than an ambient fontconfig installation or the researcher's home directory.
 pub(crate) fn font_environment(
     project: &Path,
@@ -117,7 +111,7 @@ pub(crate) fn font_environment(
             source,
         )
     })?;
-    crate::portable::private_directory(project, relative)?;
+    crate::build::generated::private_directory(project, relative)?;
     let escape = |value: &Path| {
         value
             .to_string_lossy()
@@ -248,17 +242,11 @@ impl Policy {
                 .iter()
                 .map(|p| canonical(p))
                 .collect::<Result<_, _>>()?,
-            sparse_arena: false,
             private_output_bytes: PRIVATE_OUTPUT_LIMIT,
             private_output_entries: PRIVATE_ENTRY_LIMIT,
         };
         value.validate()?;
         Ok(value)
-    }
-
-    pub(crate) fn with_native_engine_arena(mut self, enabled: bool) -> Self {
-        self.sparse_arena = enabled;
-        self
     }
 
     fn validate(&self) -> Result<(), TexeError> {
@@ -775,8 +763,7 @@ fn resident_bytes_in_group(stat: &str, group: u32) -> Result<u64, TexeError> {
 }
 
 /// How many seconds the operator gives one compiler run.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn compiler_timeout() -> Result<u64, TexeError> {
+pub(crate) fn compiler_timeout() -> Result<u64, TexeError> {
     let Some(value) = std::env::var_os("TEXE_COMPILER_TIMEOUT_SECONDS") else {
         return Ok(120);
     };
@@ -785,6 +772,9 @@ fn compiler_timeout() -> Result<u64, TexeError> {
         .map(|seconds| seconds.clamp(1, 1800))
         .ok_or_else(|| error("TEXE_COMPILER_TIMEOUT_SECONDS must be a number of seconds"))
 }
+
+/// Whether a protected build can run programs on this computer.
+pub(crate) const IS_SUPPORTED: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn run(
@@ -797,9 +787,7 @@ pub(crate) fn run(
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     {
         let _ = (tool, args, cwd, supplied_environment, policy);
-        Err(error(
-            "this system does not support protected portable compilation",
-        ))
+        Err(error("this system does not support protected compilation"))
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
@@ -995,9 +983,7 @@ pub(crate) fn launch(serialized: &str, tool: &Path, args: &[OsString]) -> Result
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     {
         let _ = (tool, args);
-        Err(error(
-            "this system does not support protected portable compilation",
-        ))
+        Err(error("this system does not support protected compilation"))
     }
 }
 
@@ -1022,14 +1008,7 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
         .map_err(|source| failed("set the compiler parent-death signal", source))?;
     for (resource, limit) in [
         (Resource::Core, 0),
-        (
-            Resource::As,
-            if policy.sparse_arena {
-                SPARSE_ARENA_ADDRESS_SPACE_LIMIT
-            } else {
-                MEMORY_LIMIT
-            },
-        ),
+        (Resource::As, MEMORY_LIMIT),
         (Resource::Data, MEMORY_LIMIT),
         (Resource::Fsize, 1024 * 1024 * 1024),
         (Resource::Cpu, 1800),
@@ -1506,9 +1485,7 @@ pub(crate) fn watch_parent(parent: u32, group: u32, serialized: &str) -> Result<
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     {
         let _ = (parent, group, serialized);
-        Err(error(
-            "this system does not support protected portable compilation",
-        ))
+        Err(error("this system does not support protected compilation"))
     }
 }
 
@@ -1729,7 +1706,7 @@ mod tests {
     #[test]
     fn an_existing_output_hardlink_cannot_grant_source_write_access() {
         let fixture = tempfile::tempdir().unwrap();
-        let build = fixture.path().join(".texe/environments/test/build");
+        let build = fixture.path().join(".texe/build");
         std::fs::create_dir_all(&build).unwrap();
         let source = fixture.path().join("source.tex");
         std::fs::write(&source, "research source").unwrap();
@@ -1739,9 +1716,9 @@ mod tests {
     }
 
     #[test]
-    fn portable_fontconfig_uses_only_pinned_font_directories() {
+    fn protected_fontconfig_uses_only_pinned_font_directories() {
         let fixture = tempfile::tempdir().unwrap();
-        let output = fixture.path().join(".texe/environments/test/build/output");
+        let output = fixture.path().join(".texe/build/output");
         std::fs::create_dir_all(&output).unwrap();
         let fonts = fixture.path().join("locked & fonts");
         std::fs::create_dir_all(&fonts).unwrap();

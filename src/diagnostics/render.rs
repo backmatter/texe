@@ -1,4 +1,4 @@
-//! Diagnostics for people, drawn as the native engine draws them.
+//! Diagnostics for people, drawn as Shipout draws them.
 
 use std::fmt::Write as _;
 use std::io::IsTerminal as _;

@@ -77,6 +77,21 @@ impl ProjectManifest {
                 "toolchain.max_passes must be between 2 and 20".to_string(),
             ));
         }
+        if self.toolchain.engine == "shipout" {
+            if self.toolchain.provider != "managed" {
+                return Err(TexeError::Manifest(
+                    "the engine `shipout` is a part of texe; remove `toolchain.provider`"
+                        .to_string(),
+                ));
+            }
+            if self.toolchain.shell_escape {
+                return Err(TexeError::Manifest(
+                    "the engine `shipout` cannot run other programs; remove \
+                     `toolchain.shell_escape` or use another engine"
+                        .to_string(),
+                ));
+            }
+        }
         if let Some(engine) = &self.toolchain.engine_mode {
             if self.toolchain.engine != "shipout" {
                 return Err(TexeError::Manifest(format!(

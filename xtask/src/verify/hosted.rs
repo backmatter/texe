@@ -10,7 +10,8 @@
 //! 1. `texe fetch --frozen` of a Paper whose environment has no shared tree yet;
 //! 2. `texe build --protected --frozen --offline --force` of a biblatex/Biber
 //!    Paper (format generation, the shared Biber runtime) and of a BibTeX Paper;
-//! 3. both stages again in a fresh directory, reusing the tree and format.
+//! 3. both stages again in a fresh directory, reusing the tree and format;
+//! 4. both stages of a Paper for Shipout.
 //!
 //! The locks come from an ordinary build outside the sandbox, as the Citet
 //! server keeps them. Landlock V3 must be enforceable: in CI a runner that
@@ -23,8 +24,10 @@ use std::time::{Instant, SystemTime};
 
 use serde_json::Value;
 
-use super::{Journey, SuiteBinaries, files_named, json, path, successful, together};
-use crate::command::{copy_tree, nonempty, require, walk};
+use super::{
+    Journey, SuiteBinaries, files_named, json, path, shipout_example, successful, together,
+};
+use crate::command::{copy_file, copy_tree, nonempty, require, walk};
 use crate::worker_sandbox::{self, Stage};
 use crate::{Result, message};
 
@@ -161,6 +164,19 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
     require(
         fs::metadata(&runtime[0])?.modified()? == runtime_marked,
         "the shared Biber runtime was unpacked again",
+    )?;
+
+    // Shipout, which runs inside texe itself.
+    let locked = shipout_example(&journey, "biber")?;
+    journey.build(&locked, &["--yes"])?;
+    let paper = root.join("jobs/shipout");
+    for file in ["main.tex", "references.bib", "texe.toml", "texe.lock"] {
+        copy_file(&locked.join(file), &paper.join(file))?;
+    }
+    let report = hosted(&paper)?;
+    require(
+        report["engine"] == "shipout" && report["bibliography_runs"].as_u64() > Some(0),
+        format!("the hosted build with Shipout ran no Biber: {report}"),
     )?;
 
     // No hosted build wrote into a shared tree after it was marked complete.

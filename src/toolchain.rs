@@ -16,8 +16,8 @@ use crate::config::ToolchainConfig;
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_mins(1);
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 /// Retry a temporarily unavailable snapshot source before reporting an outage.
-const DOWNLOAD_ATTEMPTS: u32 = 3;
-const RETRY_BACKOFF: Duration = Duration::from_millis(500);
+pub(crate) const DOWNLOAD_ATTEMPTS: u32 = 3;
+pub(crate) const RETRY_BACKOFF: Duration = Duration::from_millis(500);
 const READY_MARKER: &str = ".texe-runtime.json";
 const COMPONENT_MARKER: &str = ".texe-component.json";
 const VERIFIED_MARKER: &str = ".texe-verified.json";
@@ -36,7 +36,7 @@ pub(crate) fn locked_format_bootstrap_providers(
         "pdflatex" | "lualatex" | "xelatex" => Ok(&catalog::select("stable", engine)?
             .engine
             .bootstrap_providers),
-        // The native engine's kernel and format ship with the compiler.
+        // Shipout brings its format.
         "shipout" => Ok(&[]),
         _ => Err(TexeError::Toolchain(format!(
             "remote packages require a locked format, but engine `{engine}` has no format recipe"
@@ -176,7 +176,7 @@ pub(crate) fn editor_texmf_roots(
     manifest: &crate::config::ProjectManifest,
 ) -> Result<Vec<PathBuf>, TexeError> {
     let mut roots = vec![project_root.join(&manifest.packages.texmf)];
-    if manifest.toolchain.provider == "managed" {
+    if manifest.toolchain.provider == "managed" && manifest.toolchain.engine != "shipout" {
         let selection = catalog::select(&manifest.toolchain.channel, &manifest.toolchain.engine)?;
         let identity = managed_identity(selection);
         roots.push(
@@ -202,6 +202,9 @@ pub(crate) fn resolve_managed(
             "managed engine adapter {} is unavailable; use `kpathsea`",
             request.adapter
         )));
+    }
+    if request.engine == "shipout" {
+        return resolve_shipout(request, verification, offline);
     }
     let selection = catalog::select(&request.channel, &request.engine)?;
     let identity = managed_identity(selection);
@@ -267,6 +270,49 @@ pub(crate) fn resolve_managed(
     })
 }
 
+/// Shipout is a part of texe and the same on every platform. It has no
+/// executables, so only the snapshot of its packages and Biber are left.
+fn resolve_shipout(
+    request: &ToolchainConfig,
+    verification: VerificationPolicy,
+    offline: bool,
+) -> Result<ResolvedToolchain, TexeError> {
+    let snapshot = catalog::select_snapshot(&request.channel)?;
+    let release = &*crate::shipout::RELEASE;
+    let mut hasher = Sha256::new();
+    for part in [
+        &release.module,
+        &release.cold,
+        &release.index,
+        &snapshot.biber.version,
+        &snapshot.biber.component_recipe,
+    ] {
+        hasher.update(part.as_bytes());
+        hasher.update(b"\n");
+    }
+    Ok(ResolvedToolchain {
+        provider: "managed".to_string(),
+        engine: request.engine.clone(),
+        engine_executable: PathBuf::new(),
+        kpsewhich_executable: PathBuf::new(),
+        texmf_dist: PathBuf::new(),
+        engine_roots: Vec::new(),
+        identity: ToolchainIdentity {
+            provider: "managed".to_string(),
+            engine: request.engine.clone(),
+            channel: snapshot.snapshot.clone(),
+            target: "any".to_string(),
+            fingerprint: hex::encode(hasher.finalize()),
+            registry_url: Some(snapshot.tlnet_base.clone()),
+            registry_metadata_digest: Some(format!("sha256:{}", snapshot.registry_sha256)),
+            artifacts: Vec::new(),
+        },
+        managed: None,
+        verification,
+        offline,
+    })
+}
+
 /// Inspect the immutable managed-runtime recipe and local cache without
 /// opening a network connection.
 pub fn download_preflight(
@@ -274,6 +320,14 @@ pub fn download_preflight(
 ) -> Result<Option<DownloadPreflight>, TexeError> {
     if request.provider != "managed" {
         return Ok(None);
+    }
+    if request.engine == "shipout" {
+        let (missing_components, missing_bytes) = crate::shipout::missing_downloads()?;
+        return Ok(Some(DownloadPreflight {
+            engine: request.engine.clone(),
+            missing_components,
+            missing_bytes,
+        }));
     }
     let selection = catalog::select(&request.channel, &request.engine)?;
     let identity = managed_identity(selection);
@@ -314,6 +368,8 @@ pub struct LiveToolchainArtifacts {
     pub fingerprints: BTreeSet<String>,
     pub components: BTreeSet<String>,
     pub downloads: BTreeSet<String>,
+    /// SHA-256 of every file of Shipout.
+    pub shipout: BTreeSet<String>,
 }
 
 /// Describe everything below `TEXE_HOME` that a current recipe still needs.
@@ -333,6 +389,7 @@ pub fn live_toolchain_artifacts() -> Result<LiveToolchainArtifacts, TexeError> {
         fingerprints: BTreeSet::new(),
         components: BTreeSet::new(),
         downloads: BTreeSet::new(),
+        shipout: crate::shipout::current_files()?,
     };
     for snapshot in catalog.snapshots.values() {
         let Some(platform_recipe) = snapshot.platforms.get(target) else {

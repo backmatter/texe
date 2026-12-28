@@ -260,10 +260,7 @@ fn plan(
 }
 
 pub(super) fn project_manifest(root: &Path) -> Result<ProjectManifest, TexeError> {
-    match crate::portable::active(root)? {
-        Some(environment) => crate::portable::manifest_for_project(root, &environment),
-        None => ProjectManifest::load(&root.join("texe.toml")),
-    }
+    ProjectManifest::load(&root.join("texe.toml"))
 }
 
 pub(crate) fn preview(root: &Path) -> Result<serde_json::Value, TexeError> {
@@ -522,87 +519,13 @@ mod tests {
         .expect("write manifest");
     }
 
-    fn write_portable_environment(root: &Path, entry: &str) -> String {
-        use sha2::{Digest, Sha256};
-        let mut profile = serde_json::json!({
-            "schema": "texe.hosted-profile/v1",
-            "runtimeRecipe": "texlive-2026-07-26"
-        });
-        profile["id"] = format!(
-            "sha256:{}",
-            hex::encode(Sha256::digest(serde_json::to_vec(&profile).unwrap()))
-        )
-        .into();
-        let mut environment = serde_json::json!({
-            "schema": "texe.environment/v1",
-            "projectId": "editor-portable",
-            "entry": entry,
-            "engine": "pdflatex",
-            "source_date_epoch": 1,
-            "profile": profile,
-            "packages": {"schema": "pqty.lock/v1", "stage": "exact"}
-        });
-        let id = format!(
-            "sha256:{}",
-            hex::encode(Sha256::digest(serde_json::to_vec(&environment).unwrap()))
-        );
-        environment["id"] = id.clone().into();
-        fs::create_dir_all(root.join(".texe")).unwrap();
-        fs::write(
-            root.join(crate::portable::ACTIVE),
-            serde_json::to_vec(&environment).unwrap(),
-        )
-        .unwrap();
-        id
-    }
-
     #[test]
-    fn portable_project_editor_setup_and_refresh_need_no_source_manifest() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let source = "\\documentclass{article}\n\\begin{document}Research\\end{document}\n";
-        fs::write(root.join("main.tex"), source).unwrap();
-        let initial = write_portable_environment(root, "main.tex");
-        let conflicts = super::preview(root).unwrap()["conflicts"].clone();
-        assert!(conflicts.as_array().unwrap().is_empty(), "{conflicts:?}");
-        configure(root, false).unwrap();
-        assert!(!root.join("texe.toml").exists());
-        let language_path = root.join("tex-ls.toml");
-        let initial_text = fs::read_to_string(&language_path).unwrap();
-        assert!(initial_text.contains(initial.strip_prefix("sha256:").unwrap()));
-        fs::write(
-            &language_path,
-            format!("{initial_text}\n[format]\nline-width = 91\n"),
-        )
-        .unwrap();
-
-        let refreshed = write_portable_environment(root, "chapters/paper.tex");
-        configure(root, false).unwrap();
-        let language_text = fs::read_to_string(&language_path).unwrap();
-        let language: toml::Value = toml::from_str(&language_text).unwrap();
-        assert_eq!(
-            language["build"]["root"].as_str(),
-            Some("chapters/paper.tex")
-        );
-        assert!(
-            language["build"]["aux-dir"]
-                .as_str()
-                .unwrap()
-                .contains(refreshed.strip_prefix("sha256:").unwrap())
-        );
-        assert!(!language_text.contains(initial.strip_prefix("sha256:").unwrap()));
-        assert_eq!(language["format"]["line-width"].as_integer(), Some(91));
-        assert_eq!(fs::read_to_string(root.join("main.tex")).unwrap(), source);
-        assert!(!root.join("texe.toml").exists());
-    }
-
-    #[test]
-    fn owned_refresh_preserves_preferences_and_removal_across_environment_changes() {
+    fn owned_refresh_preserves_preferences_and_removal_across_other_manifests() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         fs::write(root.join("main.tex"), "research source").unwrap();
         fs::write(root.join("main.pdf"), "last successful PDF").unwrap();
-        let initial = write_portable_environment(root, "main.tex");
+        write_manifest(root, "main.tex");
         configure(root, false).unwrap();
         let path = project_settings_path(root);
         let tree = super::parse(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -629,7 +552,11 @@ mod tests {
             format!("{language}\n[format]\nline-width = 91\n"),
         )
         .unwrap();
-        let refreshed = write_portable_environment(root, "chapters/paper.tex");
+        write_manifest(root, "chapters/paper.tex");
+        let manifest = root.join("texe.toml");
+        let moved = fs::read_to_string(&manifest).unwrap();
+        let moved = moved.replace("[toolchain]", "build_dir = \".texe/moved\"\n[toolchain]");
+        fs::write(&manifest, moved).unwrap();
 
         assert!(configure(root, false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), user_settings);
@@ -654,9 +581,9 @@ mod tests {
             language["build"]["aux-dir"]
                 .as_str()
                 .unwrap()
-                .contains(refreshed.strip_prefix("sha256:").unwrap())
+                .contains(".texe/moved")
         );
-        assert!(!language_text.contains(initial.strip_prefix("sha256:").unwrap()));
+        assert!(!language_text.contains(".texe/build"));
         assert_eq!(language["build"]["job-name"].as_str(), Some("personal"));
         assert_eq!(language["format"]["line-width"].as_integer(), Some(91));
 
@@ -685,7 +612,6 @@ mod tests {
             fs::read_to_string(root.join("main.pdf")).unwrap(),
             "last successful PDF"
         );
-        assert!(!root.join("texe.toml").exists());
     }
 
     #[test]

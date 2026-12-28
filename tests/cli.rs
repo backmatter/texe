@@ -326,7 +326,10 @@ fn invalid_json_command_returns_the_versioned_usage_envelope() {
 #[test]
 fn slides_are_refused_for_other_engines_before_anything_is_downloaded() {
     let directory = tempfile::tempdir().expect("temporary directory");
-    assert_success(&texe(directory.path(), &["init", "talk", "--yes"]));
+    assert_success(&texe(
+        directory.path(),
+        &["init", "talk", "--yes", "--engine", "pdflatex"],
+    ));
     let output = Command::new(env!("CARGO_BIN_EXE_texe"))
         .args(["build", "--presentation", "--offline", "--json"])
         .current_dir(directory.path().join("talk"))
@@ -494,7 +497,9 @@ fn adoption_explains_compatibility_and_scans_real_declarations() {
     let output = texe(root, &["adopt", "--check", "--json"]);
     assert_success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["engine"], "lualatex");
+    assert_eq!(report["engine"], "shipout");
+    assert_eq!(report["provider"], "managed");
+    assert_eq!(report["blockers"], serde_json::json!([]));
     let output = texe(
         root,
         &["adopt", "--engine", "pdflatex", "--check", "--json"],
@@ -502,6 +507,15 @@ fn adoption_explains_compatibility_and_scans_real_declarations() {
     assert_success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report["blockers"][0].as_str().unwrap().contains("LuaLaTeX"));
+    fs::write(root.join("preamble.tex"), "\\usepackage{minted}").unwrap();
+    let output = texe(root, &["adopt", "--check", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["blockers"][0]
+            .as_str()
+            .unwrap()
+            .contains("Shipout cannot")
+    );
     assert!(!root.join("texe.toml").exists());
 }
 
@@ -569,28 +583,4 @@ fn adoption_looks_for_the_tools_that_a_system_build_uses() {
     }
     assert_eq!(blockers(configured, nowhere), none);
     assert_eq!(blockers("engine = \"pdftex\"", &tools), none);
-
-    // The native engine needs no kpsewhich, and its runtime can come with the paper.
-    let native = "engine = \"shipout\"";
-    assert_eq!(
-        blockers(native, &tools),
-        serde_json::json!([missing("shipout")])
-    );
-    fs::write(tools.join("shipout"), "").unwrap();
-    fs::remove_file(tools.join("kpsewhich")).unwrap();
-    assert_eq!(blockers(native, &tools), none);
-    let identified = |mut value: serde_json::Value| {
-        let digest = <sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(&value).unwrap());
-        value["id"] = format!("sha256:{}", hex::encode(digest)).into();
-        value
-    };
-    let environment = identified(serde_json::json!({
-        "schema": "texe.environment/v1", "projectId": "paper", "entry": "main.tex",
-        "engine": "shipout", "source_date_epoch": 1, "runtime": {},
-        "profile": identified(serde_json::json!({"schema": "texe.hosted-profile/v1"})),
-        "packages": {"schema": "pqty.lock/v1", "stage": "exact"},
-    }));
-    fs::create_dir(root.join(".texe")).unwrap();
-    fs::write(root.join(".texe/environment.json"), environment.to_string()).unwrap();
-    assert_eq!(blockers(native, nowhere), none);
 }

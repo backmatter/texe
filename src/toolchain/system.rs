@@ -3,16 +3,13 @@ use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest as _, Sha256, Sha512};
-use std::io::Read as _;
+use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
 use crate::config::ToolchainConfig;
 use crate::toolchain::catalog;
 use crate::toolchain::component::biber_artifact_identities;
-use crate::toolchain::{
-    ResolvedToolchain, ToolchainArtifactIdentity, ToolchainIdentity, VerificationPolicy,
-};
+use crate::toolchain::{ResolvedToolchain, ToolchainIdentity, VerificationPolicy};
 
 pub(crate) fn resolve_system(
     project_root: &Path,
@@ -25,9 +22,6 @@ pub(crate) fn resolve_system(
             "engine adapter {} is not installed; this release provides `kpathsea`",
             request.adapter
         )));
-    }
-    if request.engine == "shipout" {
-        return resolve_native_engine(project_root, request, verification, offline);
     }
     let mut engine_executable = resolve_executable(project_root, &request.engine)?;
     let mut kpsewhich_executable = resolve_executable(project_root, &request.kpsewhich)?;
@@ -75,90 +69,6 @@ pub(crate) fn resolve_system(
             registry_url: None,
             registry_metadata_digest: None,
             artifacts: biber_artifact_identities(biber_selection),
-        },
-        managed: None,
-        verification,
-        offline,
-    })
-}
-
-/// The native engine carries its own kernel, fonts, and format, so unlike a TeX Live
-/// engine it has no kpathsea tree to discover.
-fn resolve_native_engine(
-    project_root: &Path,
-    request: &ToolchainConfig,
-    verification: VerificationPolicy,
-    offline: bool,
-) -> Result<ResolvedToolchain, TexeError> {
-    let cached = crate::portable::native_runtime(project_root)?;
-    let native = cached
-        .as_ref()
-        .map(|value| {
-            crate::portable::native::resolve(
-                project_root,
-                &crate::config::ProjectManifest::load(
-                    &project_root.join(crate::config::MANIFEST_NAME),
-                )?,
-                value,
-                verification,
-                offline,
-            )
-        })
-        .transpose()?;
-    let mut engine_executable = native.as_ref().map_or_else(
-        || resolve_executable(project_root, &request.engine),
-        |native| Ok(native.engine_executable.clone()),
-    )?;
-    if crate::build::process::protection_requested() {
-        engine_executable = protected_executable(project_root, &engine_executable, &[])?;
-    }
-    let version = crate::executable::remember(&engine_executable, "version", || {
-        executable_version(&engine_executable)
-    })?;
-    let canonical = engine_executable
-        .canonicalize()
-        .map_err(|source| TexeError::Io {
-            path: engine_executable.clone(),
-            source,
-        })?;
-    let runtime_root = canonical.parent().and_then(Path::parent);
-    let archive_digest = cached
-        .as_ref()
-        .and_then(|value| value["runtime"]["sha256"].as_str())
-        .map(str::to_owned)
-        .or_else(|| {
-            runtime_root.and_then(|root| std::fs::read_to_string(root.join("runtime.sha256")).ok())
-        });
-    let binary = crate::executable::remember(&canonical, "sha512", || sha512(&canonical))?;
-    let selection = catalog::select_platform(&request.channel)?;
-    let mut hasher = Sha256::new();
-    hasher.update(binary.as_bytes());
-    hasher.update(version.as_bytes());
-    if let Some(digest) = archive_digest {
-        hasher.update(digest.trim().as_bytes());
-    }
-    Ok(ResolvedToolchain {
-        provider: request.provider.clone(),
-        engine: request.engine.clone(),
-        engine_executable,
-        kpsewhich_executable: PathBuf::new(),
-        texmf_dist: PathBuf::new(),
-        engine_roots: native.map_or_else(Vec::new, |native| native.engine_roots),
-        identity: ToolchainIdentity {
-            provider: "system".into(),
-            engine: request.engine.clone(),
-            channel: selection.snapshot.snapshot.clone(),
-            target: format!("{}-{}", env::consts::ARCH, env::consts::OS),
-            fingerprint: hex::encode(hasher.finalize()),
-            registry_url: Some(selection.snapshot.tlnet_base.clone()),
-            registry_metadata_digest: Some(format!(
-                "sha256:{}",
-                selection.snapshot.registry_sha256
-            )),
-            artifacts: vec![ToolchainArtifactIdentity {
-                provider: "shipout".into(),
-                sha512: format!("sha512:{binary}"),
-            }],
         },
         managed: None,
         verification,
@@ -267,9 +177,7 @@ pub(crate) fn validate_protected_tools(
     project_root: &Path,
     manifest: &crate::config::ProjectManifest,
 ) -> Result<(), TexeError> {
-    if !crate::build::process::protection_requested() || manifest.toolchain.engine == "shipout" {
-        // The native engine validates its resolved native executable itself and has no
-        // ambient kpathsea executable to probe.
+    if !crate::build::process::protection_requested() {
         return Ok(());
     }
     // Validate both before either probe is started.
@@ -345,23 +253,6 @@ fn parse_directories(kpsewhich: &Path, output: &str) -> Result<(PathBuf, Vec<Pat
         .filter(|path| path.is_dir())
         .collect();
     Ok((distribution, roots))
-}
-
-fn sha512(path: &Path) -> Result<String, TexeError> {
-    let error = |source| TexeError::Io {
-        path: path.to_path_buf(),
-        source,
-    };
-    let mut file = std::fs::File::open(path).map_err(error)?;
-    let mut digest = Sha512::new();
-    let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        let size = file.read(&mut buffer).map_err(error)?;
-        if size == 0 {
-            return Ok(hex::encode(digest.finalize()));
-        }
-        digest.update(&buffer[..size]);
-    }
 }
 
 pub fn executable_version(path: &Path) -> Result<String, TexeError> {

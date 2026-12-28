@@ -10,7 +10,7 @@ use crate::atomic::write as atomic_write;
 use crate::build::environment::texmf_environment;
 use crate::build::languages::defined_names;
 use crate::build::process::{
-    engine_input_environment, engine_path_from, is_portable_build, managed_path, portable_output,
+    engine_input_environment, engine_path_from, is_protected_build, managed_path, protected_output,
     raw_engine_output, search_path_from, source_date_environment,
 };
 use crate::package::PackageEnvironment;
@@ -104,7 +104,7 @@ pub(super) fn ensure(
     packages_remote: bool,
     progress: &Progress,
 ) -> Result<Option<ManagedFormat>, TexeError> {
-    // The native engine carries a sealed format and implements its own auxiliary stages.
+    // Shipout brings its format.
     if toolchain.engine == "shipout" {
         return Ok(None);
     }
@@ -114,7 +114,7 @@ pub(super) fn ensure(
     }
     let recipe = format_recipe(&toolchain.engine)?;
     let environment_key = environment_cache_key(&package_environment.fingerprint)?;
-    let private = is_portable_build(project_root, build_root);
+    let private = is_protected_build(project_root, build_root);
     let format_cache = match managed {
         // The user-selected runtime cache can have OS aliases such as macOS /var.
         // Resolve that trusted cache root before adding compiler-controlled paths;
@@ -148,7 +148,7 @@ pub(super) fn ensure(
             .is_ok_and(|metadata| metadata.file_type().is_symlink())
         {
             return Err(TexeError::Build(
-                "A portable format cache must not alias a source file".into(),
+                "A protected format cache must not alias a source file".into(),
             ));
         }
     }
@@ -231,7 +231,7 @@ fn prepare_format_build<'a>(
     })?;
     let staging = format_staging_path(&target, recipe.name);
     if private {
-        crate::portable::private_directory(
+        crate::build::generated::private_directory(
             project_root,
             parent.strip_prefix(project_root).map_err(|_| {
                 TexeError::Build("Private format cache is outside the project".into())
@@ -281,7 +281,7 @@ fn validate_private_format_paths(
     let parent = target
         .parent()
         .ok_or_else(|| TexeError::Build("Invalid format cache directory".into()))?;
-    crate::portable::private_directory(
+    crate::build::generated::private_directory(
         root,
         parent
             .strip_prefix(root)
@@ -289,7 +289,7 @@ fn validate_private_format_paths(
     )?;
     for path in [target, formats] {
         match fs::symlink_metadata(path) {
-            Ok(_) => crate::portable::private_directory(
+            Ok(_) => crate::build::generated::private_directory(
                 root,
                 path.strip_prefix(root).map_err(|_| {
                     TexeError::Build("Private format cache is outside the project".into())
@@ -321,7 +321,7 @@ fn generate_format(build: &FormatBuild<'_>) -> Result<(), TexeError> {
     let arguments = format_arguments(build);
     let environment = format_environment(build);
     let output = if build.private {
-        portable_output(
+        protected_output(
             build.project_root,
             build.toolchain,
             &build.toolchain.engine_executable,
@@ -1269,8 +1269,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn portable_format_creation_rejects_links_before_changing_research() {
+    fn protected_format_creation_rejects_links_before_changing_research() {
         use crate::progress::{Progress, ProgressLayout};
+
+        let _protection = crate::build::process::ProtectionScope::enter(true);
 
         for alias in ["cache", "target", "formats", "format-file", "staging"] {
             let fixture = tempfile::tempdir().unwrap();
@@ -1280,10 +1282,7 @@ mod tests {
             fs::create_dir_all(&research).unwrap();
             let source = research.join("notes.tex");
             fs::write(&source, b"research source").unwrap();
-            let build = root
-                .join(".texe/environments")
-                .join("a".repeat(64))
-                .join("build");
+            let build = root.join(".texe/build");
             let cache = build.join("formats");
             let target = cache.join(super::format_cache_key(
                 "test-toolchain",
@@ -1329,7 +1328,7 @@ mod tests {
             .unwrap_err();
             let message = error.to_string().to_lowercase();
             assert!(
-                message.contains("private") || message.contains("portable"),
+                message.contains("private") || message.contains("protected"),
                 "{alias}: {message}"
             );
             assert_eq!(fs::read(&source).unwrap(), b"research source", "{alias}");

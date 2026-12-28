@@ -10,9 +10,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-#[path = "support/tools.rs"]
-mod tools;
-
 /// A Python program in the sandbox, to which arguments can be added.
 fn sandboxed_python(policy: &Value, code: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_texe"));
@@ -99,61 +96,6 @@ raise AssertionError('the output watchdog did not stop the writer')
         assert_eq!(
             fs::read(build.join("existing-cache.bin")).unwrap(),
             vec![0_u8; 16 * 1024]
-        );
-    }
-}
-
-#[test]
-fn native_engine_can_reserve_its_guard_arena_without_raising_committed_memory_limits() {
-    let fixture = tempfile::tempdir().unwrap();
-    let project = fixture.path().join("project");
-    let build = project.join(".texe/build");
-    fs::create_dir_all(&build).unwrap();
-    let code = r"
-import ctypes, errno, resource, sys
-sparse = sys.argv[1] == 'true'
-gib = 1024**3
-assert resource.getrlimit(resource.RLIMIT_AS) == ((128 if sparse else 2)*gib,)*2
-assert resource.getrlimit(resource.RLIMIT_DATA) == (2*gib,)*2
-libc = ctypes.CDLL(None, use_errno=True)
-libc.mmap.restype = ctypes.c_void_p
-libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
-libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
-libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-failed = ctypes.c_void_p(-1).value
-arena = libc.mmap(None, 32*gib, 0, 0x02|0x20|0x4000, -1, 0)
-if sparse:
-    assert arena != failed, ctypes.get_errno()
-    assert libc.mprotect(arena, 64*1024**2, 3) == 0, ctypes.get_errno()
-    ctypes.memset(arena, 7, 4096)
-    # An address reservation must not become a huge writable allocation.
-    assert libc.mprotect(arena, 3*gib, 3) == -1
-    assert ctypes.get_errno() == errno.ENOMEM
-    assert libc.mmap(None, 2*gib, 3, 0x02|0x20, -1, 0) == failed
-    assert ctypes.get_errno() == errno.ENOMEM
-    assert libc.munmap(arena, 32*gib) == 0
-else:
-    assert arena == failed
-    assert ctypes.get_errno() == errno.ENOMEM
-print('sparse arena and committed memory limits verified')
-";
-    for sparse in [false, true] {
-        let policy = serde_json::json!({
-            "version": 1,
-            "project": fs::canonicalize(&project).unwrap(),
-            "write_roots": [fs::canonicalize(&build).unwrap()],
-            "read_roots": [],
-            "execute_roots": [],
-            "sparse_arena": sparse
-        });
-        let result = sandboxed_python(&policy, code)
-            .arg(sparse.to_string())
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
         );
     }
 }
@@ -259,7 +201,7 @@ print('protected compiler verified')
 fn killing_the_parent_stops_the_compiler_and_its_background_helper() {
     let fixture = tempfile::tempdir().unwrap();
     let project = fixture.path().join("project");
-    let build = project.join(".texe/environments/test-environment/build");
+    let build = project.join(".texe/build");
     fs::create_dir_all(&build).unwrap();
     let pids = build.join("pids.txt");
     let policy = serde_json::json!({
@@ -329,86 +271,4 @@ else:
         ids.iter().all(|pid| stopped(*pid)),
         "a compiler helper survived parent cancellation"
     );
-}
-
-/// A compiler is untrusted input's interpreter, so `--protected` has to hold for
-/// a native engine found on `PATH` too. This one attempts what a hostile document could
-/// and leaves a mark where it may, so the test cannot pass by never running it.
-#[test]
-fn protected_system_native_engine_cannot_write_project_sources_or_see_home() {
-    let fixture = tempfile::tempdir().unwrap();
-    let project = fixture.path().join("project");
-    let tools = fixture.path().join("tools");
-    fs::create_dir_all(&project).unwrap();
-    let source = b"research source\n";
-    fs::write(project.join("main.tex"), source).unwrap();
-    fs::write(
-        project.join("texe.toml"),
-        format!(
-            r#"schema = "texe.project/v1"
-[project]
-entry = "main.tex"
-[toolchain]
-provider = "system"
-engine = "shipout"
-[packages]
-remote = false
-manager = {}
-trace_adapter = {}
-"#,
-            serde_json::to_string(&tools.join("pqty").to_string_lossy()).unwrap(),
-            serde_json::to_string(&tools.join("pqty-fls").to_string_lossy()).unwrap(),
-        ),
-    )
-    .unwrap();
-    let escaped = fixture.path().join("escaped");
-    let ran = project.join(".texe/build/ran");
-    // Plain sh: the sandbox's system-call filter also refuses interpreters it
-    // does not know, which would stop this before it tried anything.
-    let shipout = format!(
-        "#!/bin/sh\n\
-         [ \"$1\" = --version ] && {{ echo 'shipout 0.0.0'; exit 0; }}\n\
-         echo \"$HOME\" > {ran}\n\
-         echo overwritten > {source}\n\
-         echo escaped > {escaped}\n\
-         exit 1\n",
-        ran = ran.display(),
-        source = project.join("main.tex").display(),
-        escaped = escaped.display(),
-    );
-    tools::install(
-        &tools,
-        &[
-            ("pqty", tools::PQTY),
-            ("pqty-fls", "#!/bin/sh\nexit 0\n"),
-            ("kpsewhich", "#!/bin/sh\nexit 0\n"),
-            ("shipout", &shipout),
-        ],
-    );
-
-    let mut build = Command::new(env!("CARGO_BIN_EXE_texe"));
-    build
-        .args(["build", "--protected", "--offline"])
-        .current_dir(&project)
-        .env("PATH", format!("{}:/usr/bin:/bin", tools.display()))
-        .env("TEXE_HOME", fixture.path().join("home"));
-    let output = build.output().unwrap();
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(ran.exists(), "the compiler never started: {stderr}");
-    assert_eq!(fs::read(project.join("main.tex")).unwrap(), source);
-    assert!(!escaped.exists(), "the compiler wrote outside its sandbox");
-    let home = fs::read_to_string(&ran).unwrap();
-    assert!(
-        !home.contains(&std::env::var("HOME").unwrap_or_else(|_| "\0".into())),
-        "the compiler saw {home}"
-    );
-
-    fs::remove_file(&ran).unwrap();
-    build.env("TEXE_COMPILER_TIMEOUT_SECONDS", "10m");
-    let output = build.output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let reason = "TEXE_COMPILER_TIMEOUT_SECONDS must be a number of seconds";
-    assert!(stderr.contains(reason), "{stderr}");
-    assert!(!ran.exists(), "the compiler ran with another time limit");
 }

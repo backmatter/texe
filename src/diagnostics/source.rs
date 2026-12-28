@@ -386,7 +386,7 @@ mod tests {
                 "../.texe/build/output/.texe-generated/main.tex",
                 "paper/main.tex",
             ),
-            // A file of the native engine itself.
+            // A file of Shipout itself.
             ("geometry.sty", "geometry.sty"),
         ] {
             assert_eq!(names.in_project(given), path, "{given}");
