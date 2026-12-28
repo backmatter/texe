@@ -175,9 +175,12 @@ fn shipout(journey: &Journey) -> Result<()> {
             report["engine"] == "shipout",
             format!("this is not Shipout: {report}"),
         )?;
-        keep_first(paper, &["main.pdf"])?;
         let again = journey.build(paper, &["--frozen", "--offline"])?;
-        require(again["cached"] == true, "nothing has changed")?;
+        require(
+            again["cached"] == true,
+            format!("nothing has changed: {again}"),
+        )?;
+        keep_first(paper, &["main.pdf"])?;
     }
     require_contains(&papers[1].join("texe.lock"), "\"provider\": \"tmlr\"")?;
     let papers = papers.each_ref().map(PathBuf::as_path);
@@ -209,7 +212,15 @@ fn adoption(journey: &Journey) -> Result<()> {
         preflight["blockers"].as_array().is_some_and(Vec::is_empty),
         "pilot adoption was blocked",
     )?;
-    journey.success(&["adopt", path(&pilot)?, "--yes", "--no-editor", "--no-build"])?;
+    // The paper names pdfLaTeX in a comment.
+    journey.success(&[
+        "adopt",
+        path(&pilot)?,
+        "--engine=shipout",
+        "--yes",
+        "--no-editor",
+        "--no-build",
+    ])?;
     let build = journey.build(&pilot, &["--yes", "--strict"])?;
     // Shipout makes the bibliography itself.
     require(

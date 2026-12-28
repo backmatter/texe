@@ -31,6 +31,8 @@ const BIBLATEX: &str = "\\documentclass{article}\n\\usepackage[backend=biber,sty
 const BIBER: &str = r#"#!/bin/sh
 echo run >> "$PAPER/biber-runs"
 for last in "$@"; do :; done
+# There may be no kpsewhich that knows where the bibliography is.
+grep -q "<bcf:datasource .*>/.*/part/refs.bib<" "${last%.bcf}.bcf" || exit 2
 cp "$PAPER/biblatex.bbl" "${last%.bcf}.bbl"
 "#;
 
@@ -287,13 +289,13 @@ fn texe_runs_biber_for_a_paper_that_asks_for_it() {
     let paper = Paper::new("");
     paper.file("main.tex", BIBLATEX);
     paper.file(
-        "refs.bib",
+        "part/refs.bib",
         "@book{knuth, author={Knuth, Donald E.}, title={The {\\TeX}book}, year=1984}\n",
     );
     fs::write(paper.directory.path().join("biblatex.bbl"), BIBLIOGRAPHY).unwrap();
     let biber = paper.tools().join("biber");
     paper.settings(&format!(
-        "allow_unmanaged_commands = true\n[bibliography]\nbiber = {}",
+        "allow_unmanaged_commands = true\n[bibliography]\nroots = [\"part\"]\nbiber = {}",
         toml::Value::from(biber.to_string_lossy().into_owned())
     ));
     let report = paper.build(&[], REPORT);
