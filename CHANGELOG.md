@@ -6,6 +6,22 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.17](https://github.com/backmatter/texe/compare/v0.1.16...v0.1.17) - 2026-12-28
+
+### Changed
+- **Breaking:** build with Shipout inside of texe. It is the engine of every paper that names no other one, needs neither a TeX installation nor a program of its own, and builds protected on Linux, macOS and Windows. Papers that need shell escape or Lua name `pdflatex` or `lualatex` as their engine
+- `texe watch` keeps what it built and only builds again what an edit changes
+- Download the parts of the packages and fonts that a paper uses instead of whole ones
+- Lock Shipout once for all platforms. The next build without `--frozen` writes a lock with the native Shipout anew
+- Ship pqty 0.1.13
+
+### Fixed
+- Refuse a package manager or trace adapter of the paper's own in a protected build, which ran outside of the sandbox
+- Tell Biber where the bibliography is, instead of leaving it to a `kpsewhich` that is only there with a TeX installation
+
+### Removed
+- The native Shipout with its download, its sandbox and its storage
+
 ## [0.1.16](https://github.com/backmatter/texe/compare/v0.1.15...v0.1.16) - 2026-12-27
 
 ### Fixed
