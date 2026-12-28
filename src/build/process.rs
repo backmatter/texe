@@ -371,7 +371,8 @@ pub(super) fn managed_path(binary_dir: &Path) -> OsString {
 }
 
 /// Shell escape is an explicit reproducibility opt-out, so in that mode the
-/// project may reach host commands after the pinned managed binaries.
+/// project may reach host commands after the pinned managed binaries. So may
+/// Biber where there is no managed runtime.
 pub(super) fn shell_escape_path(binary_dir: &Path) -> OsString {
     let paths = std::iter::once(binary_dir.to_path_buf()).chain(
         std::env::var_os("PATH")

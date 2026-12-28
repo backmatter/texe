@@ -424,6 +424,11 @@ fn run_bibliography_processor(
             OsString::from("PATH"),
             managed_bibliography_path(&executable.path, &managed.binary_dir)?,
         ));
+    } else if executable.par_cache.is_some() && !protected {
+        environment.push((
+            OsString::from("PATH"),
+            bundled_biber_path(&executable.path)?,
+        ));
     }
     if let Some(library_dir) = &executable.library_dir
         && library_dir.is_dir()
@@ -934,6 +939,15 @@ fn bibliography_environment(
     ]
 }
 
+/// Biber's own folder and then those of the computer, for a Biber without a
+/// managed TeX runtime. It has to find itself, see `managed_bibliography_path`.
+fn bundled_biber_path(executable: &Path) -> Result<OsString, TexeError> {
+    let folder = executable.parent().ok_or_else(|| {
+        TexeError::Toolchain(format!("Biber is in no folder: {}", executable.display()))
+    })?;
+    Ok(super::process::shell_escape_path(folder))
+}
+
 /// Keep the selected processor discoverable alongside the managed TeX
 /// runtime. PAR's macOS universal launcher re-executes an architecture-specific
 /// image by command name, then uses that name to reopen its packed archive.
@@ -1228,6 +1242,21 @@ roots = ["vendor/natbib"]
                 PathBuf::from("/data/texe/components/biber/bin"),
                 PathBuf::from("/data/texe/runtime/bin"),
             ]
+        );
+    }
+
+    #[test]
+    fn biber_finds_itself_without_a_managed_runtime() {
+        let folder = Path::new("/data/texe/components/biber/bin");
+        let value = super::bundled_biber_path(&folder.join("biber")).expect("path");
+        let folders = std::env::split_paths(&value).collect::<Vec<_>>();
+        let host = std::env::var_os("PATH").unwrap_or_default();
+        assert_eq!(folders[0], folder);
+        assert!(
+            folders[1..]
+                .iter()
+                .cloned()
+                .eq(std::env::split_paths(&host))
         );
     }
 
