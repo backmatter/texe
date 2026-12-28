@@ -343,6 +343,7 @@ fn parent_directory(
 
 /// Whether a build makes this file again if it is gone. Then a write does not
 /// wait for the disk, which can take longer than the build of an edit.
+#[cfg(target_os = "linux")]
 fn is_replaceable(project: &Path, path: &Path) -> bool {
     path.strip_prefix(project.join(".texe")).is_ok_and(|below| {
         !below.starts_with("recovery") || below.starts_with("recovery/last-build")
