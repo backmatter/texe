@@ -391,7 +391,7 @@ const CASES: &[(&str, &str, &str)] = &[
 ];
 
 #[test]
-fn every_mistake_has_the_code_that_native_engine_gives_it() {
+fn every_mistake_has_the_code_that_shipout_gives_it() {
     for (text, source, code) in CASES.iter().copied() {
         let found = diagnose(&format!("./main.tex:1: {text}\n"), source);
         assert_eq!(found.code, code, "{text}");

@@ -31,24 +31,11 @@ pub(crate) fn protection_requested() -> bool {
     PROTECTED_INVOCATION.with(std::cell::Cell::get)
 }
 
-/// Portable projects execute source interpreters with a read-only source tree.
-/// Standalone manifests retain their explicit tool and shell-escape choices.
-pub(super) fn is_portable_build(root: &Path, build_root: &Path) -> bool {
-    if protection_requested() {
-        return build_root.starts_with(root.join(".texe")) && build_root != root.join(".texe");
-    }
-    let Ok(relative) = build_root.strip_prefix(root.join(".texe/environments")) else {
-        return false;
-    };
-    let parts = relative.components().collect::<Vec<_>>();
-    parts.len() == 2
-        && parts[1].as_os_str() == "build"
-        && parts[0].as_os_str().to_str().is_some_and(|id| {
-            id.len() == 64
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        })
+/// Protected builds run source interpreters with a read-only source tree. Others
+/// keep their explicit tool and shell-escape choices.
+pub(super) fn is_protected_build(root: &Path, build_root: &Path) -> bool {
+    let private = root.join(".texe");
+    protection_requested() && build_root.starts_with(&private) && build_root != private
 }
 
 pub(super) fn source_read_roots(
@@ -93,7 +80,7 @@ fn shared_read_roots() -> Vec<PathBuf> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn portable_output(
+pub(super) fn protected_output(
     root: &Path,
     toolchain: &crate::toolchain::ResolvedToolchain,
     tool: &Path,
@@ -384,7 +371,8 @@ pub(super) fn managed_path(binary_dir: &Path) -> OsString {
 }
 
 /// Shell escape is an explicit reproducibility opt-out, so in that mode the
-/// project may reach host commands after the pinned managed binaries.
+/// project may reach host commands after the pinned managed binaries. So may
+/// Biber where there is no managed runtime.
 pub(super) fn shell_escape_path(binary_dir: &Path) -> OsString {
     let paths = std::iter::once(binary_dir.to_path_buf()).chain(
         std::env::var_os("PATH")

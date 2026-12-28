@@ -96,7 +96,7 @@ pub(super) fn execute_build(
         // Validate source/derived separation before even the project lock mkdir.
         build::protected_manifest(&initial.root, &initial.manifest)?;
     }
-    crate::portable::private_directory(&initial.root, Path::new(".texe/project"))?;
+    crate::build::generated::private_directory(&initial.root, Path::new(".texe/project"))?;
     let _project_guard = crate::guard::BuildGuard::acquire(&initial.root.join(".texe/project"))?;
     let mut context = load_project(Some(&initial.root))?;
     if options.protected {
@@ -181,7 +181,6 @@ pub(super) fn execute_build(
             return Err(error);
         }
     };
-    crate::portable::retention::built(&context.root, &report.environment_fingerprint);
     Ok(BuildOutcome {
         root: context.root,
         entry: context.manifest.project.entry,
@@ -273,7 +272,7 @@ pub(super) fn run_fetch(
     offline: bool,
     presentation: ux::Presentation,
 ) -> Result<(), TexeError> {
-    // Fetch never executes a source interpreter or project-supplied helper.
+    // Nobody has asked to run the programs of this paper.
     let _protection = build::process::ProtectionScope::enter(true);
     let mut context = load_project(project)?;
     if std::env::var_os("TEXE_HOSTED").is_some() {
@@ -285,7 +284,7 @@ pub(super) fn run_fetch(
             "texe fetch requires texe.lock; run `texe build` to resolve the Paper first".into(),
         ));
     }
-    crate::portable::private_directory(root, Path::new(".texe/project"))?;
+    crate::build::generated::private_directory(root, Path::new(".texe/project"))?;
     let _guard = crate::guard::BuildGuard::acquire(&root.join(".texe/project"))?;
     let original_lock = crate::build::generated::read(
         root,
@@ -305,11 +304,23 @@ pub(super) fn run_fetch(
     )
     .with_machine_output(presentation.json);
     let lock = root.join(&context.manifest.packages.lock);
-    crate::lockfile::restore_package_lock(root, &lock, &toolchain.identity, frozen)?;
-    if build::shared_tree::enabled(root, &context.manifest, &toolchain) {
+    let shipout = toolchain.engine == "shipout";
+    if !shipout {
+        crate::lockfile::restore_package_lock(root, &lock, &toolchain.identity, frozen)?;
+    }
+    if shipout {
+        build::fetch_for_shipout(
+            root,
+            &context.manifest,
+            &toolchain,
+            &tools,
+            frozen,
+            progress,
+        )?;
+    } else if build::shared_tree::enabled(root, &context.manifest) {
         // Hosted Papers build against the environment's shared tree.
         let build_root = root.join(&context.manifest.project.build_dir);
-        crate::portable::private_directory(root, &context.manifest.project.build_dir)?;
+        crate::build::generated::private_directory(root, &context.manifest.project.build_dir)?;
         let environment = tools.environment(root, &lock, &build_root.join("pqty.env.json"))?;
         build::shared_tree::ensure(&tools, root, &toolchain, &lock, &environment, &progress)?;
     } else {
@@ -329,16 +340,14 @@ pub(super) fn run_fetch(
             path: lock.clone(),
             source,
         })?;
-    if packages["closure"].as_array().is_some_and(|closure| {
-        closure
-            .iter()
-            .any(|package| package["provider"] == "biblatex")
-    }) {
-        if let Some(runtime) = &toolchain.managed {
-            crate::toolchain::ensure_managed_biber(runtime)?;
-        } else if toolchain.engine == "shipout" {
-            crate::toolchain::ensure_bundled_biber(toolchain.verification, toolchain.offline)?;
-        }
+    if let Some(runtime) = &toolchain.managed
+        && packages["closure"].as_array().is_some_and(|closure| {
+            closure
+                .iter()
+                .any(|package| package["provider"] == "biblatex")
+        })
+    {
+        crate::toolchain::ensure_managed_biber(runtime)?;
     }
     let bytes = crate::lockfile::project_lock_bytes(
         root,

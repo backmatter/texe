@@ -14,6 +14,16 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// Replace `path` with `bytes`, leaving either the old or the new contents
 /// behind but never a partial file.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), TexeError> {
+    replace(path, bytes, true)
+}
+
+/// The same for a file that every reader checks: if the computer stops now, its
+/// contents can be lost.
+pub(crate) fn write_checked(path: &Path, bytes: &[u8]) -> Result<(), TexeError> {
+    replace(path, bytes, false)
+}
+
+fn replace(path: &Path, bytes: &[u8], lasts: bool) -> Result<(), TexeError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|source| TexeError::Io {
         path: parent.to_path_buf(),
@@ -48,15 +58,17 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<(), TexeError> {
             path: temporary.clone(),
             source,
         })?;
-        file.sync_all().map_err(|source| TexeError::Io {
-            path: temporary.clone(),
-            source,
-        })?;
+        if lasts {
+            file.sync_all().map_err(|source| TexeError::Io {
+                path: temporary.clone(),
+                source,
+            })?;
+        }
         fs::rename(&temporary, path).map_err(|source| TexeError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        if let Ok(directory) = fs::File::open(parent) {
+        if lasts && let Ok(directory) = fs::File::open(parent) {
             let _ = directory.sync_all();
         }
         Ok(())

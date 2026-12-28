@@ -79,29 +79,13 @@ impl PublishedBuild {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn publish_artifact(
     project_root: &Path,
-    entry: &Path,
     internal: &Path,
     project_lock: &[u8],
 ) -> Result<PublishedBuild, TexeError> {
-    publish_artifact_at(
-        project_root,
-        entry,
-        internal,
-        project_lock,
-        &project_root.join(crate::lockfile::LOCK_NAME),
-    )
-}
-
-#[allow(clippy::too_many_lines)]
-pub(super) fn publish_artifact_at(
-    project_root: &Path,
-    entry: &Path,
-    internal: &Path,
-    project_lock: &[u8],
-    lock_path: &Path,
-) -> Result<PublishedBuild, TexeError> {
+    let lock_path = &project_root.join(crate::lockfile::LOCK_NAME);
     if !internal.starts_with(project_root.join(".texe"))
         || !matches!(
             internal.extension().and_then(OsStr::to_str),
@@ -145,7 +129,7 @@ pub(super) fn publish_artifact_at(
         super::generated::MAX_ARTIFACT,
     )? {
         Some(bytes) => Some(
-            super::synctex::for_publication(&bytes, project_root, entry).map_err(|source| {
+            super::synctex::for_publication(&bytes, project_root).map_err(|source| {
                 TexeError::Io {
                     path: synctex.clone(),
                     source,
@@ -176,7 +160,7 @@ pub(super) fn publish_artifact_at(
     // Preserve manually supplied or replaced artifacts before the first write.
     // Keep one previous owned generation as well, so a bad compiler result can
     // always be recovered without accumulating every successful build.
-    crate::portable::private_directory(project_root, Path::new(".texe/recovery"))?;
+    crate::build::generated::private_directory(project_root, Path::new(".texe/recovery"))?;
     let ownership_path = project_root.join(".texe/published.json");
     let mut ownership: std::collections::BTreeMap<String, String> = super::generated::optional(
         project_root,
@@ -223,7 +207,10 @@ pub(super) fn publish_artifact_at(
     }
     if owned_previous[0].is_some() {
         let recovery = project_root.join(".texe/recovery/last-build");
-        crate::portable::private_directory(project_root, Path::new(".texe/recovery/last-build"))?;
+        crate::build::generated::private_directory(
+            project_root,
+            Path::new(".texe/recovery/last-build"),
+        )?;
         // Both files are snapshotted and fsynced before the publication commit.
         // Missing SyncTeX removes the older generation's unrelated mapping.
         super::generated::replace_files(
@@ -386,7 +373,7 @@ mod tests {
         for _ in 0..2 {
             fs::write(root.join("main.pdf"), b"%PDF-manual version").unwrap();
             fs::write(&internal, pdf_fixture("generated version")).unwrap();
-            publish_artifact(root, Path::new("main.tex"), &internal, b"build lock").unwrap();
+            publish_artifact(root, &internal, b"build lock").unwrap();
         }
         let backups = fs::read_dir(root.join(".texe/recovery"))
             .unwrap()
@@ -423,17 +410,10 @@ mod tests {
             let mut input = serde_json::json!({});
             input[key] = source.into();
             packages[field] = serde_json::json!([input]);
-            // Composite classical locks and native descriptors both expose this
-            // packages object; neither may overwrite its source or alias target.
+            // A build may not overwrite a source of the lock or the target of
+            // an alias.
             let lock = serde_json::to_vec(&serde_json::json!({"packages":packages})).unwrap();
-            let error = publish_artifact_at(
-                root,
-                Path::new("main.tex"),
-                &internal,
-                &lock,
-                &root.join(".texe/build/execution.lock"),
-            )
-            .unwrap_err();
+            let error = publish_artifact(root, &internal, &lock).unwrap_err();
             assert!(
                 error.to_string().contains("also used as a research input"),
                 "{error}"
@@ -469,7 +449,7 @@ mod tests {
             if let Some(sync) = &sync {
                 fs::write(internal.with_extension("synctex.gz"), sync).unwrap();
             }
-            publish_artifact(root, Path::new("main.tex"), &internal, b"build lock").unwrap();
+            publish_artifact(root, &internal, b"build lock").unwrap();
             if generation > 0 {
                 let recovery = root.join(".texe/recovery/last-build");
                 assert_eq!(fs::read(recovery.join("main.pdf")).unwrap(), previous_pdf);
@@ -507,7 +487,7 @@ mod tests {
             encoder.write_all(b"SyncTeX Version:1\n").unwrap();
             let sync = encoder.finish().unwrap();
             fs::write(internal.with_extension("synctex.gz"), &sync).unwrap();
-            publish_artifact(&root, Path::new("main.tex"), &internal, b"old lock").unwrap();
+            publish_artifact(&root, &internal, b"old lock").unwrap();
             let outside = fixture.path().join("researcher-copy.pdf");
             fs::write(&outside, b"outside recovery source").unwrap();
             let recovery = root.join(".texe/recovery/last-build");
@@ -523,7 +503,7 @@ mod tests {
             }
             fs::write(&internal, pdf_fixture("next generation")).unwrap();
             assert!(
-                publish_artifact(&root, Path::new("main.tex"), &internal, b"new lock").is_err(),
+                publish_artifact(&root, &internal, b"new lock").is_err(),
                 "{fault}"
             );
             assert_eq!(fs::read(root.join("main.pdf")).unwrap(), old, "{fault}");
@@ -561,7 +541,7 @@ mod tests {
             fs::write(root.join("main.pdf"), &good).unwrap();
             fs::write(root.join("texe.lock"), b"old lock").unwrap();
             fs::write(&internal, &invalid).unwrap();
-            assert!(publish_artifact(root, Path::new("main.tex"), &internal, b"new lock").is_err());
+            assert!(publish_artifact(root, &internal, b"new lock").is_err());
             assert_eq!(fs::read(root.join("main.pdf")).unwrap(), good);
             assert_eq!(fs::read(root.join("texe.lock")).unwrap(), b"old lock");
         }
@@ -644,12 +624,11 @@ mod tests {
             fs::write(root.join("main.tex"), b"research source").unwrap();
             fs::write(root.join("main.pdf"), b"%PDF-last-good").unwrap();
             fs::write(root.join("texe.lock"), b"researcher lock").unwrap();
-            fs::write(root.join(".texe/environment.json"), b"active pointer").unwrap();
             let outside = fixture.path().join("outside");
             fs::create_dir(&outside).unwrap();
             let sentinel = outside.join("main.pdf");
             fs::write(&sentinel, b"outside private sentinel").unwrap();
-            let lock = root.join(".texe/build/execution.lock");
+            let lock = root.join("texe.lock");
             match fault {
                 "pdf-link" | "pdf-hardlink" => {
                     fs::remove_file(&internal).unwrap();
@@ -673,6 +652,7 @@ mod tests {
                     std::os::unix::fs::symlink(&outside, &output).unwrap();
                 }
                 "lock-link" => {
+                    fs::remove_file(&lock).unwrap();
                     std::os::unix::fs::symlink(&sentinel, &lock).unwrap();
                 }
                 "oversize-pdf" => {
@@ -686,14 +666,7 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let failure = publish_artifact_at(
-                &root,
-                Path::new("main.tex"),
-                &internal,
-                b"new execution lock",
-                &lock,
-            )
-            .unwrap_err();
+            let failure = publish_artifact(&root, &internal, b"new lock").unwrap_err();
             assert!(
                 !failure.to_string().contains("outside private sentinel"),
                 "{fault}"
@@ -708,16 +681,9 @@ mod tests {
                 b"%PDF-last-good",
                 "{fault}"
             );
-            assert_eq!(
-                fs::read(root.join("texe.lock")).unwrap(),
-                b"researcher lock",
-                "{fault}"
-            );
-            assert_eq!(
-                fs::read(root.join(".texe/environment.json")).unwrap(),
-                b"active pointer",
-                "{fault}"
-            );
+            if fault != "lock-link" {
+                assert_eq!(fs::read(&lock).unwrap(), b"researcher lock", "{fault}");
+            }
             assert_eq!(
                 fs::read(&sentinel).unwrap(),
                 b"outside private sentinel",

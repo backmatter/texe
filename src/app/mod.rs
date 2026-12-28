@@ -101,26 +101,6 @@ fn run_command(command: Command, presentation: ux::Presentation) -> Result<(), T
                 )
             }
         }
-        Command::Environment {
-            project,
-            descriptor,
-            bundle,
-            runtime,
-            offline,
-        } => {
-            let report = crate::portable::prepare(
-                &project,
-                &descriptor,
-                &bundle,
-                runtime.as_deref(),
-                offline,
-            )?;
-            if presentation.json {
-                print_json(&report)
-            } else {
-                Ok(())
-            }
-        }
         Command::Adopt(args) => adoption::run(&args, presentation),
         Command::Init(args) => run_init(&args, true, presentation).map(|_| ()),
         Command::Doctor(args) => run_doctor(&args, presentation),

@@ -68,8 +68,7 @@ conflicts are reported before binding or overwriting. Alternatively, **Open
 Project Locally** materializes a remote project into a folder. The binding lives
 in `.citet/config.json` alongside the existing collaboration cache.
 
-Connected projects use protected local builds on Linux x64 by default and hosted
-builds on other hosts. **Citet: Choose Build Backend**
+Connected projects use protected local builds by default. **Citet: Choose Build Backend**
 sets `citet.buildBackend` to `local` or `remote` for the folder. There is no silent
 fallback. Remote builds wait for attached document commits before queueing a
 server build and only accept the requested job's successful artifact. If another
@@ -81,11 +80,12 @@ A collaborator's separate build continues.
 Connected papers automatically prepare a verified package, font and runtime
 environment while online. Local builds retain the chosen engine and work
 offline once prepared. Adding a missing dependency while online refreshes the
-environment and retries the build. Protected local compilation currently
-requires Linux x64 with Landlock V3; unsupported platforms stop before running
-the source. Standalone managed adoption supports pdfLaTeX, XeLaTeX and LuaLaTeX.
+environment and retries the build. A paper cannot leave Shipout on any platform.
+Protected builds with other programs, which are pdfLaTeX, XeLaTeX, LuaLaTeX and
+Biber, currently require Linux x64 with Landlock V3; unsupported platforms stop
+before running the source.
 
-Protected builds bound the process group's resident memory to 2 GiB and private
+Protected builds with these programs bound the process group's resident memory to 2 GiB and private
 compiler output to 4 GiB and 100,000 entries. The output budget also adapts to
 available disk space, preserving a 512 MiB reserve; existing writable caches
 count toward the aggregate cap. Checks run before launch, after exit, and about

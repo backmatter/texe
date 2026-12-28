@@ -75,8 +75,12 @@ build on a new target adds its runtime without changing the package closure;
 `--frozen` requires that target's identity to already be present. Package changes
 invalidate other targets' runtime entries until they have been verified again.
 
-Managed builds support pdfLaTeX, XeLaTeX, and LuaLaTeX. The recipe lists the
-available engines and artifacts for each supported target.
+Papers are built with Shipout, the engine of [Citet](https://citet.eu). It is one
+WebAssembly module of a few megabytes that runs inside texe, the same one on every
+platform, so its entry in the lock has the target `any`. While `texe watch` runs,
+an edit usually takes a few milliseconds to a few tenths of a second. pdfLaTeX,
+XeLaTeX and LuaLaTeX from TeX Live are there too, for papers that need them; see
+[Engines](docs/configuration.md#engines).
 
 ## Documentation
 

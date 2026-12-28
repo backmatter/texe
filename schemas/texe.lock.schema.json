@@ -31,7 +31,7 @@
       "minProperties": 1,
       "additionalProperties": false,
       "patternProperties": {
-        "^(linux-(x64|arm64)|macos-(x64|arm64)|windows-x64)$": {
+        "^(linux-(x64|arm64)|macos-(x64|arm64)|windows-x64|any)$": {
           "$ref": "#/$defs/runtime"
         }
       }

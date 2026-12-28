@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::app::{build_command, output::print_json};
 use crate::cli::AdoptArgs;
-use crate::config::{InitRequest, ProjectManifest, configure_init, init_project};
+use crate::config::{InitRequest, MANAGED_ENGINES, ProjectManifest, configure_init, init_project};
 use crate::{TexeError, integrations, ux};
 
 #[derive(Serialize)]
@@ -194,10 +194,7 @@ fn adoption_manifest(
                 accept_defaults: false,
             },
         )?;
-        let provider = if matches!(
-            settings.engine.as_str(),
-            "pdflatex" | "lualatex" | "xelatex"
-        ) {
+        let provider = if MANAGED_ENGINES.contains(&settings.engine.as_str()) {
             "managed"
         } else {
             "system"
@@ -235,18 +232,11 @@ fn preflight(
         .iter()
         .any(|package| crate::config::source::has_package(&commands, package));
     if unicode && manifest.toolchain.engine == "pdflatex" {
-        blockers.push("fontspec/unicode-math requires LuaLaTeX or XeLaTeX; use --engine lualatex for a managed installation, or change the engine in an existing texe.toml".into());
+        blockers.push("fontspec/unicode-math requires LuaLaTeX or XeLaTeX; use `--engine shipout`, or change the engine in an existing texe.toml".into());
     }
     if manifest.toolchain.provider == "system" {
         let toolchain = &manifest.toolchain;
-        let tools = if toolchain.engine != "shipout" {
-            vec![&toolchain.engine, &toolchain.kpsewhich]
-        } else if crate::portable::native_runtime(root)?.is_none() {
-            vec![&toolchain.engine]
-        } else {
-            Vec::new()
-        };
-        for tool in tools {
+        for tool in [&toolchain.engine, &toolchain.kpsewhich] {
             if crate::toolchain::resolve_executable(root, tool).is_err() {
                 blockers.push(format!(
                     "system tool {tool} is missing from PATH; install your TeX distribution first"
@@ -266,13 +256,18 @@ fn preflight(
             external_tools.push(tool);
         }
     }
-    if (minted || has("write18")) && !manifest.toolchain.shell_escape {
+    let shipout = manifest.toolchain.engine == "shipout";
+    if (minted || has("write18")) && shipout {
+        blockers.push("the entry runs other programs, which Shipout cannot do; use another engine, such as `--engine pdflatex`, and set up shell escape in texe.toml before adoption".into());
+    } else if (minted || has("write18")) && !manifest.toolchain.shell_escape {
         blockers.push("the entry requests external processing; configure and verify that workflow in texe.toml before adoption (shell escape is disabled by default)".into());
     }
     if has("setmainfont") || has("setsansfont") {
-        warnings.push(
-            "system fonts are referenced; verify those fonts are installed on every machine".into(),
-        );
+        warnings.push(if shipout {
+            "fonts are referenced by name; Shipout uses the fonts of TeX Live and font files next to the entry, not those of this computer".into()
+        } else {
+            "system fonts are referenced; verify those fonts are installed on every machine".into()
+        });
     }
     for file in [".latexmkrc", "latexmkrc", "Makefile"] {
         if root.join(file).is_file() {

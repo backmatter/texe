@@ -9,6 +9,31 @@ use crate::TexeError;
 pub(crate) const MAX_METADATA: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_ARTIFACT: u64 = 128 * 1024 * 1024;
 
+/// Create a directory of private build state without following a link on the way.
+pub(crate) fn private_directory(root: &Path, path: &Path) -> Result<(), TexeError> {
+    let mut current = root.to_owned();
+    for part in path.components() {
+        current.push(part);
+        let failure = |source| TexeError::Io {
+            path: current.clone(),
+            source,
+        };
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(TexeError::Build(
+                    "Private build state requires regular directories".into(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(failure)?;
+            }
+            Err(error) => return Err(failure(error)),
+        }
+    }
+    Ok(())
+}
+
 /// Check the PDF's completion markers and cross-reference location before it
 /// replaces the last build. This is deliberately not a full PDF parser.
 pub(crate) fn valid_pdf(bytes: &[u8]) -> bool {
@@ -316,6 +341,15 @@ fn parent_directory(
     ))
 }
 
+/// Whether a build makes this file again if it is gone. Then a write does not
+/// wait for the disk, which can take longer than the build of an edit.
+#[cfg(target_os = "linux")]
+fn is_replaceable(project: &Path, path: &Path) -> bool {
+    path.strip_prefix(project.join(".texe")).is_ok_and(|below| {
+        !below.starts_with("recovery") || below.starts_with("recovery/last-build")
+    })
+}
+
 /// Create and rename through held directory descriptors. A compiler-created
 /// ancestor link cannot redirect either staging or publication outside root.
 pub(crate) fn write(project: &Path, path: &Path, bytes: &[u8]) -> Result<(), TexeError> {
@@ -331,6 +365,7 @@ pub(crate) fn write(project: &Path, path: &Path, bytes: &[u8]) -> Result<(), Tex
         use std::io::Write as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let lasts = !is_replaceable(project, path);
         let (directory, name) = parent_directory(project, path, true)?;
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -351,7 +386,7 @@ pub(crate) fn write(project: &Path, path: &Path, bytes: &[u8]) -> Result<(), Tex
             .map_err(|source| io(path, source.into()))?;
             let mut file = fs::File::from(descriptor);
             file.write_all(bytes)
-                .and_then(|()| file.sync_all())
+                .and_then(|()| if lasts { file.sync_all() } else { Ok(()) })
                 .map_err(|source| io(path, source))?;
             renameat(&directory, temporary.as_str(), &directory, &name)
                 .map_err(|source| io(path, source.into()))?;
@@ -361,9 +396,12 @@ pub(crate) fn write(project: &Path, path: &Path, bytes: &[u8]) -> Result<(), Tex
             let _ = unlinkat(&directory, temporary.as_str(), AtFlags::empty());
         }
         result?;
-        fs::File::from(directory)
-            .sync_all()
-            .map_err(|source| io(path, source))
+        if lasts {
+            fs::File::from(directory)
+                .sync_all()
+                .map_err(|source| io(path, source))?;
+        }
+        Ok(())
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -382,8 +420,15 @@ pub(crate) fn remove(project: &Path, path: &Path) -> Result<(), TexeError> {
     #[cfg(target_os = "linux")]
     let result = (|| {
         let (directory, name) = parent_directory(project, path, false)?;
+        let sync = || {
+            if is_replaceable(project, path) {
+                Ok(())
+            } else {
+                rustix::fs::fsync(&directory)
+            }
+        };
         rustix::fs::unlinkat(&directory, &name, rustix::fs::AtFlags::empty())
-            .and_then(|()| rustix::fs::fsync(&directory))
+            .and_then(|()| sync())
             .map_err(|source| io(path, source.into()))
     })();
     #[cfg(not(target_os = "linux"))]
@@ -538,6 +583,9 @@ fn replace_files_impl(
         .map(|(path, _)| optional(project, project, path, MAX_ARTIFACT))
         .collect::<Result<Vec<_>, _>>()?;
     for (index, (path, bytes)) in files.iter().enumerate() {
+        if old[index].as_deref() == *bytes {
+            continue;
+        }
         if let Err(failure) = replace(path, *bytes) {
             let mut errors = Vec::new();
             // A rename/unlink can succeed before its directory fsync fails.

@@ -16,10 +16,10 @@ pub(super) fn run_watch(
     accept_downloads: bool,
     view: bool,
 ) -> Result<(), TexeError> {
-    build::native_engine::keep_engine_warm();
     let (signal_sender, signals) = std::sync::mpsc::channel();
     let stop_sender = signal_sender.clone();
     ctrlc::set_handler(move || {
+        crate::shipout::stop();
         crate::compiler_sandbox::cancel_active();
         let _ = stop_sender.send(WatchSignal::Stop);
     })

@@ -52,14 +52,6 @@ pub(super) fn resolve_components(
         crate::toolchain::validate_protected_tools(&context.root, &context.manifest)?;
     }
     let toolchain = match context.manifest.toolchain.provider.as_str() {
-        "portable" => crate::portable::native::resolve(
-            &context.root,
-            &context.manifest,
-            &crate::portable::cached(&context.root)?
-                .ok_or_else(|| TexeError::Build("Portable environment is missing".into()))?,
-            verification,
-            offline,
-        )?,
         "managed" => resolve_managed(&context.manifest.toolchain, verification, offline)?,
         "system" => resolve_system(
             &context.root,
@@ -74,9 +66,6 @@ pub(super) fn resolve_components(
             )));
         }
     };
-    if let Some(environment) = crate::portable::active(&context.root)? {
-        crate::portable::verify_engine(&environment, &toolchain.engine_executable)?;
-    }
     let tools = PqtyClient::resolve(&context.root, &context.manifest, offline)?;
     Ok((toolchain, tools))
 }

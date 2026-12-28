@@ -194,13 +194,6 @@ impl TexeError {
                  `--offline` only builds from what has been downloaded",
             ),
             Self::Toolchain(_) => Some("run `texe doctor --verbose` for the failing tool and path"),
-            Self::Build(message)
-                if message.contains("native runtime") || message.contains("Native runtime") =>
-            {
-                Some(
-                    "update texe to a compatible release or export the project environment again; use `--verbose` for details",
-                )
-            }
             Self::Build(_) => Some(
                 "run `texe build --verbose` for more, or `texe doctor` to check the project and tools",
             ),
@@ -252,12 +245,5 @@ mod tests {
         let action = error.action().unwrap();
         assert!(!action.contains("permissions"), "{action}");
         assert!(action.contains("restore"), "{action}");
-    }
-
-    #[test]
-    fn runtime_preparation_errors_do_not_blame_the_paper_source() {
-        let error = TexeError::Build("Native runtime exceeds its unpacked size limit".into());
-        assert!(error.action().unwrap().contains("update texe"));
-        assert!(!error.action().unwrap().contains("source error"));
     }
 }

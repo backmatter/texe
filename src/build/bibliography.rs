@@ -9,8 +9,8 @@ use sha2::{Digest as _, Sha256};
 use crate::TexeError;
 use crate::build::auxiliary::{self, ProcessorState, files_below};
 use crate::build::process::{
-    is_portable_build, managed_path, portable_output, raw_bundled_biber_output, raw_engine_output,
-    raw_output, search_path_from,
+    is_protected_build, managed_path, protected_output, raw_bundled_biber_output,
+    raw_engine_output, raw_output, search_path_from,
 };
 use crate::config::ProjectManifest;
 use crate::progress::{PhaseKind, Progress};
@@ -45,7 +45,7 @@ pub(super) struct BibliographyContext<'a> {
     pub(super) output_dir: &'a Path,
     pub(super) recorder_path: &'a Path,
     pub(super) progress: &'a Progress,
-    /// The native engine makes the bibliographies of BibTeX itself.
+    /// Shipout makes the bibliographies of BibTeX itself.
     pub(super) only_biber: bool,
 }
 
@@ -410,7 +410,7 @@ fn run_bibliography_processor(
     let processor_stem = bibtex_proxy
         .as_ref()
         .map_or(stem, |proxy| proxy.stem.as_str());
-    let protected = is_portable_build(
+    let protected = is_protected_build(
         project_root,
         &project_root.join(&manifest.project.build_dir),
     );
@@ -423,6 +423,11 @@ fn run_bibliography_processor(
         environment.push((
             OsString::from("PATH"),
             managed_bibliography_path(&executable.path, &managed.binary_dir)?,
+        ));
+    } else if executable.par_cache.is_some() && !protected {
+        environment.push((
+            OsString::from("PATH"),
+            bundled_biber_path(&executable.path)?,
         ));
     }
     if let Some(library_dir) = &executable.library_dir
@@ -476,6 +481,9 @@ fn run_bibliography_processor(
             cache.as_os_str().to_os_string(),
         ));
     }
+    let _places = (control.processor == BibliographyProcessor::Biber)
+        .then(|| BiberPlaces::write(&control.path, &bibliography_roots(project_root, manifest)))
+        .transpose()?;
     let output = if protected {
         if let Some(cache) = par_cache {
             // The shared runtime is written only by this trusted parent and is
@@ -543,7 +551,7 @@ fn run_bibliography_processor(
             .chain(par_cache.filter(|_| shared).cloned())
             .collect::<Vec<_>>();
         let executes = par_cache.into_iter().cloned().collect::<Vec<_>>();
-        portable_output(
+        protected_output(
             project_root,
             toolchain,
             &executable.path,
@@ -582,6 +590,98 @@ fn run_bibliography_processor(
         &output,
         &published_log,
     ))
+}
+
+/// Biber asks `kpsewhich` for a file that is not beside its control file, which
+/// is there only with a TeX installation. As long as this lives, the control
+/// file names the files of the paper by where they are. What nobody can find
+/// here keeps its name, for `kpsewhich` or for the error of Biber.
+struct BiberPlaces<'a> {
+    control: &'a Path,
+    before: Vec<u8>,
+}
+
+impl<'a> BiberPlaces<'a> {
+    fn write(control: &'a Path, roots: &[PathBuf]) -> Result<Option<Self>, TexeError> {
+        let before = super::generated::read_local(control, super::generated::MAX_METADATA)?;
+        let Some(text) = std::str::from_utf8(&before).ok().and_then(|text| {
+            let beside = control.parent()?;
+            biber_control_with_places(text, |name| {
+                // A file beside the control file is found, and may be of this run.
+                if beside.join(name).is_file() {
+                    return None;
+                }
+                let found = roots.iter().map(|root| root.join(name));
+                std::path::absolute(found.into_iter().find(|path| path.is_file())?).ok()
+            })
+        }) else {
+            return Ok(None);
+        };
+        write_absolute(control, text.as_bytes())?;
+        Ok(Some(Self { control, before }))
+    }
+}
+
+impl Drop for BiberPlaces<'_> {
+    fn drop(&mut self) {
+        // One that stays is only another control file: the next build writes it anew.
+        let _ = write_absolute(self.control, &self.before);
+    }
+}
+
+/// A Biber control file with the place of every file that `place` finds, or
+/// None if it finds none.
+fn biber_control_with_places(
+    text: &str,
+    place: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<String> {
+    const END: &str = "</bcf:datasource>";
+    let mut changed = false;
+    let mut result = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let place = line
+            .trim_start()
+            .strip_prefix("<bcf:datasource ")
+            .and_then(|source| {
+                let (attributes, rest) = source.split_once('>')?;
+                let name = rest.trim_end().strip_suffix(END)?;
+                let name = name
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&");
+                let path = attributes
+                    .contains("type=\"file\"")
+                    .then(|| place(&name))??;
+                let path = path.to_str()?.to_owned();
+                Some((line.split_once('>')?.0, path))
+            });
+        let Some((start, path)) = place else {
+            result.push_str(line);
+            continue;
+        };
+        let path = path
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        for part in [start, ">", &path, END, "\n"] {
+            result.push_str(part);
+        }
+        changed = true;
+    }
+    changed.then_some(result)
+}
+
+/// Write a generated file whose folder may be reached by no link.
+fn write_absolute(path: &Path, bytes: &[u8]) -> Result<(), TexeError> {
+    let absolute = std::path::absolute(path).map_err(|source| TexeError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let anchor = absolute
+        .ancestors()
+        .last()
+        .ok_or_else(|| TexeError::Build("Invalid bibliography control path".into()))?;
+    super::generated::write(anchor, &absolute, bytes)
 }
 
 /// BibTeX interprets a resource beginning with `./` relative to its process
@@ -666,32 +766,16 @@ impl BibtexControlProxy {
     fn publish(&self, control: &BibliographyControl) -> Result<(), TexeError> {
         let bbl = self.bbl();
         let bytes = super::generated::read_local(&bbl, super::generated::MAX_METADATA)?;
-        let absolute = std::path::absolute(&control.path).map_err(|source| TexeError::Io {
-            path: control.path.clone(),
-            source,
-        })?;
-        let anchor = absolute
-            .ancestors()
-            .last()
-            .ok_or_else(|| TexeError::Build("Invalid bibliography control path".into()))?;
-        super::generated::write(anchor, &absolute.with_extension("bbl"), &bytes)?;
+        write_absolute(&control.path.with_extension("bbl"), &bytes)?;
         self.publish_log(control)
     }
 
     /// Keep BibTeX's transcript beside the document's own `.aux`, where a
     /// failed run's error message points and the proxy's files do not last.
     fn publish_log(&self, control: &BibliographyControl) -> Result<(), TexeError> {
-        let absolute = std::path::absolute(&control.path).map_err(|source| TexeError::Io {
-            path: control.path.clone(),
-            source,
-        })?;
-        let anchor = absolute
-            .ancestors()
-            .last()
-            .ok_or_else(|| TexeError::Build("Invalid bibliography control path".into()))?;
         let blg = self.blg();
         if let Ok(bytes) = super::generated::read_local(&blg, super::generated::MAX_METADATA) {
-            super::generated::write(anchor, &absolute.with_extension("blg"), &bytes)?;
+            write_absolute(&control.path.with_extension("blg"), &bytes)?;
         }
         Ok(())
     }
@@ -818,18 +902,22 @@ fn resolve_bibliography_executable(
     })
 }
 
+/// The folders of a paper with its bibliographies: its own, then those it names.
+fn bibliography_roots(project_root: &Path, manifest: &ProjectManifest) -> Vec<PathBuf> {
+    let named = &manifest.bibliography.roots;
+    std::iter::once(project_root.to_path_buf())
+        .chain(named.iter().map(|root| project_root.join(root)))
+        .collect()
+}
+
 fn bibliography_environment(
     project_root: &Path,
     manifest: &ProjectManifest,
     texmf: &Path,
     working_directory: &Path,
 ) -> Vec<(OsString, OsString)> {
-    let configured_roots = manifest
-        .bibliography
-        .roots
-        .iter()
-        .map(|root| project_root.join(root))
-        .collect::<Vec<_>>();
+    let project_roots = bibliography_roots(project_root, manifest);
+    let configured_roots = &project_roots[1..];
     let package_bibtex = texmf.join("bibtex/bib");
     let package_biblatex = texmf.join("biblatex/bib");
     let package_styles = texmf.join("bibtex/bst");
@@ -849,6 +937,15 @@ fn bibliography_environment(
         (OsString::from("BIBINPUTS"), bibliography_inputs),
         (OsString::from("BSTINPUTS"), style_inputs),
     ]
+}
+
+/// Biber's own folder and then those of the computer, for a Biber without a
+/// managed TeX runtime. It has to find itself, see `managed_bibliography_path`.
+fn bundled_biber_path(executable: &Path) -> Result<OsString, TexeError> {
+    let folder = executable.parent().ok_or_else(|| {
+        TexeError::Toolchain(format!("Biber is in no folder: {}", executable.display()))
+    })?;
+    Ok(super::process::shell_escape_path(folder))
 }
 
 /// Keep the selected processor discoverable alongside the managed TeX
@@ -879,7 +976,7 @@ fn create_par_cache(project_root: &Path, cache: &Path, private: bool) -> Result<
         let relative = cache.strip_prefix(project_root).map_err(|_| {
             TexeError::Build("Private bibliography cache is outside the project".into())
         })?;
-        return crate::portable::private_directory(project_root, relative);
+        return crate::build::generated::private_directory(project_root, relative);
     }
     fs::create_dir_all(cache).map_err(|source| TexeError::Io {
         path: cache.to_path_buf(),
@@ -920,7 +1017,7 @@ fn prepare_biber_runtime_view(project: &Path, cache: &Path, view: &Path) -> Resu
             source,
         })?;
     }
-    crate::portable::private_directory(
+    crate::build::generated::private_directory(
         project,
         view.strip_prefix(project)
             .map_err(|_| TexeError::Build("Invalid bibliography cache view".into()))?,
@@ -961,6 +1058,34 @@ mod tests {
     };
     use crate::progress::{Progress, ProgressLayout};
     use crate::toolchain::ResolvedToolchain;
+
+    #[test]
+    fn tells_biber_where_the_files_of_a_paper_are() {
+        let source = |attributes: &str, name: &str| {
+            format!("    <bcf:datasource {attributes}>{name}</bcf:datasource>\n")
+        };
+        let file = "type=\"file\" datatype=\"bibtex\" glob=\"false\"";
+        let remote = "type=\"remote\" datatype=\"bibtex\" glob=\"false\"";
+        let control = |name: &str| {
+            [
+                "<bcf:bibdata section=\"0\">\n",
+                &source(file, name),
+                &source(file, "gone.bib"),
+                &source(remote, "https://example.org/refs.bib"),
+                "</bcf:bibdata>\n",
+            ]
+            .concat()
+        };
+        let place = |name: &str| (name == "R&D.bib").then(|| PathBuf::from("/a <b>/R&D.bib"));
+        assert_eq!(
+            super::biber_control_with_places(&control("R&amp;D.bib"), place),
+            Some(control("/a &lt;b&gt;/R&amp;D.bib"))
+        );
+        assert_eq!(
+            super::biber_control_with_places(&control("other.bib"), place),
+            None
+        );
+    }
 
     #[test]
     fn detects_bibtex_controls_and_prefers_biber_for_the_same_job() {
@@ -1117,6 +1242,21 @@ roots = ["vendor/natbib"]
                 PathBuf::from("/data/texe/components/biber/bin"),
                 PathBuf::from("/data/texe/runtime/bin"),
             ]
+        );
+    }
+
+    #[test]
+    fn biber_finds_itself_without_a_managed_runtime() {
+        let folder = Path::new("/data/texe/components/biber/bin");
+        let value = super::bundled_biber_path(&folder.join("biber")).expect("path");
+        let folders = std::env::split_paths(&value).collect::<Vec<_>>();
+        let host = std::env::var_os("PATH").unwrap_or_default();
+        assert_eq!(folders[0], folder);
+        assert!(
+            folders[1..]
+                .iter()
+                .cloned()
+                .eq(std::env::split_paths(&host))
         );
     }
 

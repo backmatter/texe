@@ -2,7 +2,7 @@
 //!
 //! A log says what TeX did, for somebody at a terminal. This reads the errors
 //! and warnings out of it, finds their places in the source and says them in
-//! the words of the native engine. What it does not know keeps the words of TeX. It never
+//! the words of Shipout. What it does not know keeps the words of TeX. It never
 //! reads outside of the project.
 
 mod errors;

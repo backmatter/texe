@@ -129,8 +129,7 @@ VS Code independently of the native suite.
 
 Uninstalling keeps your papers and PDFs. It also keeps the downloaded TeX
 runtimes and caches, so a reinstall does not download them again. Run
-`texe clean --all` first if you want those removed too. It keeps only the
-runtimes of the native engine, in the `native` folder that `texe storage` shows.
+`texe clean --all` first if you want those removed too.
 
 - Windows app: **Settings → Apps → Installed apps → texe → Uninstall**.
 - macOS app: quit texe and move **texe.app** to the Trash.

@@ -43,7 +43,6 @@ pub struct PqtyClient {
     fingerprint: String,
     offline: bool,
     cache_home: PathBuf,
-    install_reuse_matching_tree: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -56,10 +55,9 @@ struct Capabilities {
     trace_report_schema: String,
     convergence_report_schema: String,
     progress_schema: String,
+    /// `lock --provided` and optional trace inputs are available.
     #[serde(default)]
-    bundle_schema: String,
-    #[serde(default)]
-    install_reuse_matching_tree: bool,
+    engine_files: bool,
 }
 
 impl Capabilities {
@@ -71,6 +69,7 @@ impl Capabilities {
             && self.trace_report_schema == TRACE_REPORT_SCHEMA
             && self.convergence_report_schema == CONVERGENCE_REPORT_SCHEMA
             && self.progress_schema == PROGRESS_SCHEMA
+            && self.engine_files
             && !self.version.trim().is_empty()
         {
             return Ok(());
@@ -78,7 +77,8 @@ impl Capabilities {
         Err(TexeError::Build(format!(
             "incompatible pqty protocol from {}: expected {CAPABILITIES_SCHEMA} with \
              {LOCK_SCHEMA}, {ENVIRONMENT_SCHEMA}, {TRACE_SCHEMA}, \
-             {TRACE_REPORT_SCHEMA}, {CONVERGENCE_REPORT_SCHEMA}, and {PROGRESS_SCHEMA}",
+             {TRACE_REPORT_SCHEMA}, {CONVERGENCE_REPORT_SCHEMA}, {PROGRESS_SCHEMA}, and \
+             the files of an engine",
             manager.display()
         )))
     }
@@ -234,7 +234,6 @@ impl PqtyClient {
             trace_adapter,
             offline,
             cache_home: crate::toolchain::texe_data_home()?,
-            install_reuse_matching_tree: capabilities.install_reuse_matching_tree,
         };
         Ok(client)
     }
@@ -264,39 +263,6 @@ impl PqtyClient {
             path: PathBuf::from("<pqty capabilities>"),
             source,
         })
-    }
-
-    pub(crate) fn import_bundle(
-        &self,
-        root: &Path,
-        bundle: &Path,
-        lock: &Path,
-    ) -> Result<(), TexeError> {
-        generated::optional(root, root, lock, generated::MAX_METADATA)?;
-        let capabilities = Self::inspect_capabilities(&self.manager, root)?;
-        if capabilities.bundle_schema != "pqty.bundle/v1" {
-            return Err(TexeError::Build(
-                "This pqty version cannot prepare a portable environment; update texe.".into(),
-            ));
-        }
-        let store = self.cache_home.join("pqty/store");
-        checked_output(
-            &self.manager,
-            &[
-                "--no-config".into(),
-                "--offline".into(),
-                "import".into(),
-                "--bundle".into(),
-                bundle.as_os_str().to_owned(),
-                "--lock".into(),
-                lock.as_os_str().to_owned(),
-                "--store".into(),
-                store.as_os_str().to_owned(),
-            ],
-            root,
-            &self.process_environment(),
-        )?;
-        Ok(())
     }
 
     pub(crate) fn fingerprint(&self) -> &str {
@@ -469,10 +435,6 @@ impl PqtyClient {
             OsString::from("--link"),
             OsString::from(&manifest.packages.link),
         ];
-        // The native engine's edit loop installs on every rebuild; the tree is texe's own.
-        if toolchain.engine == "shipout" && self.install_reuse_matching_tree {
-            options.push(OsString::from("--reuse-matching-tree"));
-        }
         append_store_argument(&mut options, project_root, manifest);
         self.materialize(project_root, toolchain, lock, texmf, options, progress)
     }
@@ -643,6 +605,31 @@ impl PqtyClient {
                 )),
             }
         }
+    }
+
+    /// Lock the packages that ship the files an engine has looked for. It
+    /// works without a file that nobody has.
+    pub(crate) fn require_known(
+        &self,
+        request: &ReconcileRequest<'_>,
+        names: &BTreeSet<String>,
+    ) -> Result<Convergence, TexeError> {
+        let inputs = names.iter().map(
+            |name| serde_json::json!({ "requested": name, "scope": "package", "optional": true }),
+        );
+        let trace = serde_json::json!({
+            "schema": TRACE_SCHEMA,
+            "inputs": inputs.collect::<Vec<_>>(),
+        });
+        generated::write(
+            request.project_root,
+            request.trace,
+            trace.to_string().as_bytes(),
+        )?;
+        Ok(match self.reconcile(request)? {
+            Reconciliation::Changed => Convergence::Changed,
+            Reconciliation::Stable | Reconciliation::Unresolved(_) => Convergence::Stable,
+        })
     }
 
     /// Add files, providers and hyphenation languages to an exact lock.
@@ -847,6 +834,10 @@ fn lock_arguments(
     } else if manifest.packages.remote {
         arguments.push(OsString::from("--remote"));
         arguments.push(OsString::from("latest"));
+    }
+    if toolchain.engine == "shipout" {
+        arguments.push(OsString::from("--provided"));
+        arguments.push(crate::shipout::provided_names(toolchain.offline)?.into());
     }
     append_consumer_requirement_arguments(&mut arguments, requirements);
     for package in packages.values() {
@@ -1582,7 +1573,6 @@ mod tests {
             fingerprint: "test".into(),
             offline: true,
             cache_home: directory.path().into(),
-            install_reuse_matching_tree: false,
         };
         let progress = Progress::new(
             directory.path().join("history.json"),
@@ -1792,7 +1782,6 @@ mod tests {
             fingerprint: "sha256:test".to_string(),
             offline: false,
             cache_home: PathBuf::from("/managed/texe"),
-            install_reuse_matching_tree: false,
         };
 
         assert_eq!(
@@ -1846,6 +1835,7 @@ roots = ["shared", "bibliography"]
             "trace_report_schema": TRACE_REPORT_SCHEMA,
             "convergence_report_schema": CONVERGENCE_REPORT_SCHEMA,
             "progress_schema": PROGRESS_SCHEMA,
+            "engine_files": true,
         });
         let is_valid = |value: &serde_json::Value| {
             serde_json::from_value::<Capabilities>(value.clone())
@@ -1856,10 +1846,10 @@ roots = ["shared", "bibliography"]
         assert!(is_valid(&compatible));
         for field in compatible.as_object().expect("object").keys() {
             let mut incompatible = compatible.clone();
-            incompatible[field] = if field == "version" {
-                " ".into()
-            } else {
-                "pqty.unknown/v9".into()
+            incompatible[field] = match field.as_str() {
+                "version" => " ".into(),
+                "engine_files" => false.into(),
+                _ => "pqty.unknown/v9".into(),
             };
             assert!(!is_valid(&incompatible), "{field}");
         }
@@ -1877,7 +1867,6 @@ roots = ["shared", "bibliography"]
             fingerprint: "test".into(),
             offline: true,
             cache_home: root.join("home"),
-            install_reuse_matching_tree: false,
         };
         let research = root.join("research.json");
         let original =
@@ -1919,7 +1908,6 @@ roots = ["shared", "bibliography"]
             fingerprint: "test".into(),
             offline: true,
             cache_home: root.join("home"),
-            install_reuse_matching_tree: false,
         };
         let lock = root.join("pqty.lock");
         fs::write(&lock, br#"{"schema":"pqty.lock/v1"}"#).unwrap();

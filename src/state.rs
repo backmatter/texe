@@ -107,29 +107,17 @@ pub fn write(
 
 /// Digest every input a rebuild would read. Returns `None` when the project has
 /// no composite lock yet, which is exactly when there is nothing to reuse.
+/// `sources` stands for the files of the paper if the lock does not name them all.
 pub fn build_fingerprint(
     project_root: &Path,
     manifest: &ProjectManifest,
     toolchain: &ToolchainIdentity,
     command_suite_fingerprint: &str,
     source_date_epoch: u64,
+    sources: Option<&str>,
 ) -> Result<Option<String>, TexeError> {
-    let portable_environment = crate::portable::active(project_root)?;
-    let lock_path = if let Some(environment) = &portable_environment {
-        let authoritative = crate::portable::manifest(environment)?;
-        if manifest.project.build_dir != authoritative.project.build_dir {
-            return Err(TexeError::Build(
-                "The selected project environment changed; retry the build".into(),
-            ));
-        }
-        // Portable builds publish their composite lock beside private state;
-        // the researcher's existing root lock belongs to the local project.
-        project_root
-            .join(&manifest.project.build_dir)
-            .join(LOCK_NAME)
-    } else {
-        project_root.join(LOCK_NAME)
-    };
+    let lock_path = project_root.join(LOCK_NAME);
+    let protected = crate::build::process::protection_requested();
     let Ok(lock_bytes) = generated::read(
         project_root,
         project_root,
@@ -143,22 +131,18 @@ pub fn build_fingerprint(
     };
     let mut hasher = Sha256::new();
     hasher.update(STATE_SCHEMA.as_bytes());
-    hasher.update([u8::from(
-        portable_environment.is_some() || crate::build::process::protection_requested(),
-    )]);
+    hasher.update([u8::from(protected)]);
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     hasher.update(source_date_epoch.to_le_bytes());
     hasher.update(canonical_json(manifest, "texe.toml")?);
     hasher.update(canonical_json(toolchain, "toolchain identity")?);
     hasher.update(command_suite_fingerprint.as_bytes());
     hasher.update(&lock_bytes);
-    if let Some(content) = managed_bibliography(project_root) {
-        hasher.update(content.as_bytes());
-    }
+    hasher.update(sources.unwrap_or_default().as_bytes());
     let Some(mut paths) = locked_project_files(&lock) else {
         return Ok(None);
     };
-    if portable_environment.is_some() || crate::build::process::protection_requested() {
+    if protected {
         let Some((current_sources, aliases)) =
             source_files(project_root, manifest, MAX_FINGERPRINT_FILES)?
         else {
@@ -202,19 +186,13 @@ pub(crate) fn source_fingerprint(
     manifest: &ProjectManifest,
 ) -> Result<Option<String>, TexeError> {
     #[cfg(target_os = "linux")]
-    let base = source_stability_inventory(project_root, manifest)?;
+    {
+        source_stability_inventory(project_root, manifest)
+    }
     #[cfg(not(target_os = "linux"))]
-    let base = source_fingerprint_portable(project_root, manifest)?;
-    Ok(base.map(|base| {
-        if let Some(content) = managed_bibliography(project_root) {
-            let mut hasher = Sha256::new();
-            hasher.update(base.as_bytes());
-            hasher.update(content.as_bytes());
-            hex::encode(hasher.finalize())
-        } else {
-            base
-        }
-    }))
+    {
+        source_fingerprint_portable(project_root, manifest)
+    }
 }
 
 /// Held directory descriptors prevent a concurrent directory replacement from
@@ -567,12 +545,6 @@ fn valid_output_layout(outputs: &[OutputDigest]) -> bool {
         .is_none_or(|sync| sync.path == primary.path.with_extension("synctex.gz"))
 }
 
-fn managed_bibliography(project_root: &Path) -> Option<String> {
-    let environment = crate::portable::cached(project_root).ok()??;
-    let content = &environment["managedBibliography"]["content"];
-    content.as_str().map(str::to_owned)
-}
-
 type SourceFiles = (BTreeSet<String>, BTreeMap<String, PathBuf>);
 
 fn source_files(
@@ -727,7 +699,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::generated;
     use super::source_fingerprint;
-    use sha2::Digest as _;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -800,6 +771,7 @@ engine = "pdflatex"
             &identity(),
             "sha256:command-suite",
             1_700_000_000,
+            None,
         )
         .expect("fingerprint")
         .expect("locked project has a fingerprint")
@@ -815,6 +787,7 @@ engine = "pdflatex"
                 &identity(),
                 "sha256:command-suite",
                 0,
+                None,
             )
             .expect("fingerprint"),
             None
@@ -890,6 +863,7 @@ engine = "pdflatex"
             &identity(),
             "sha256:command-suite",
             1_700_000_000,
+            None,
         )
         .expect("fingerprint")
         .expect("locked project");
@@ -901,6 +875,7 @@ engine = "pdflatex"
             &identity(),
             "sha256:command-suite",
             1_700_000_000,
+            None,
         )
         .expect("fingerprint")
         .expect("locked project");
@@ -930,6 +905,7 @@ engine = "pdflatex"
                 &identity(),
                 "sha256:command-suite",
                 1_700_000_001,
+                None,
             )
             .expect("fingerprint")
             .expect("fingerprint")
@@ -945,6 +921,7 @@ engine = "pdflatex"
                 &other,
                 "sha256:command-suite",
                 1_700_000_000,
+                None,
             )
             .expect("fingerprint")
             .expect("fingerprint")
@@ -960,6 +937,7 @@ engine = "pdflatex"
                 &identity(),
                 "sha256:command-suite",
                 1_700_000_000,
+                None,
             )
             .expect("fingerprint")
             .expect("fingerprint")
@@ -973,6 +951,7 @@ engine = "pdflatex"
                 &identity(),
                 "sha256:different-command-suite",
                 1_700_000_000,
+                None,
             )
             .expect("fingerprint")
             .expect("fingerprint")
@@ -1109,7 +1088,10 @@ engine = "pdflatex"
             root.join("references.bib"),
         )
         .unwrap();
-        assert!(build_fingerprint(root, &manifest(), &identity(), "suite", 1_700_000_000).is_err());
+        assert!(
+            build_fingerprint(root, &manifest(), &identity(), "suite", 1_700_000_000, None)
+                .is_err()
+        );
         assert_eq!(
             fs::read(outside.path().join("research.bib")).unwrap(),
             b"private research"
@@ -1135,70 +1117,6 @@ engine = "pdflatex"
         )
         .unwrap();
         assert_ne!(initial, fingerprint(root));
-    }
-
-    #[test]
-    fn portable_fingerprints_use_private_lock_and_preserve_the_researcher_root_lock() {
-        let directory = project();
-        let root = directory.path();
-        let original_root_lock = fs::read(root.join(LOCK_NAME)).unwrap();
-        let mut profile = serde_json::json!({"schema": "texe.hosted-profile/v1", "runtimeRecipe": "texlive-2026-07-26"});
-        profile["id"] = format!(
-            "sha256:{}",
-            hex::encode(sha2::Sha256::digest(serde_json::to_vec(&profile).unwrap()))
-        )
-        .into();
-        let mut descriptor = serde_json::json!({"schema":"texe.environment/v1", "projectId":"test-paper", "profile":profile,
-            "engine":"pdflatex", "entry":"main.tex", "source_date_epoch":1_700_000_000,
-            "packages":{"schema":"pqty.lock/v1", "stage":"exact", "root":"main.tex", "closure":[]}});
-        descriptor["id"] = format!(
-            "sha256:{}",
-            hex::encode(sha2::Sha256::digest(
-                serde_json::to_vec(&descriptor).unwrap()
-            ))
-        )
-        .into();
-        fs::create_dir(root.join(".texe")).unwrap();
-        fs::write(
-            root.join(crate::portable::ACTIVE),
-            serde_json::to_vec(&descriptor).unwrap(),
-        )
-        .unwrap();
-        let manifest = crate::portable::manifest(&descriptor).unwrap();
-        let private_lock = root.join(&manifest.project.build_dir).join(LOCK_NAME);
-        fs::create_dir_all(private_lock.parent().unwrap()).unwrap();
-        fs::write(&private_lock, &original_root_lock).unwrap();
-        let fingerprint = || {
-            build_fingerprint(root, &manifest, &identity(), "suite", 1_700_000_000)
-                .unwrap()
-                .unwrap()
-        };
-        let first = fingerprint();
-        assert_eq!(first, fingerprint());
-        fs::write(root.join(LOCK_NAME), b"unrelated original project lock").unwrap();
-        assert_eq!(first, fingerprint());
-        fs::write(root.join("references.bib"), b"edited reference").unwrap();
-        assert_ne!(first, fingerprint());
-        // Reused package capsules can predate a new source file. Later edits
-        // must still invalidate the local PDF's cached build.
-        fs::write(root.join("new-input.tex"), b"new chapter").unwrap();
-        let with_new_input = fingerprint();
-        fs::write(root.join("new-input.tex"), b"edited new chapter").unwrap();
-        assert_ne!(with_new_input, fingerprint());
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("references.bib", root.join("source-alias.bib")).unwrap();
-            let first_alias = fingerprint();
-            fs::remove_file(root.join("source-alias.bib")).unwrap();
-            std::os::unix::fs::symlink("new-input.tex", root.join("source-alias.bib")).unwrap();
-            assert_ne!(first_alias, fingerprint());
-        }
-        fs::remove_file(root.join(LOCK_NAME)).unwrap();
-        assert!(
-            build_fingerprint(root, &manifest, &identity(), "suite", 1_700_000_000)
-                .unwrap()
-                .is_some()
-        );
     }
 
     #[test]
@@ -1250,7 +1168,7 @@ engine = "pdflatex"
             .collect();
         fs::write(root.join(LOCK_NAME), serde_json::to_vec(&lock).unwrap()).unwrap();
         assert!(
-            build_fingerprint(root, &manifest(), &identity(), "suite", 1)
+            build_fingerprint(root, &manifest(), &identity(), "suite", 1, None)
                 .unwrap()
                 .is_none()
         );

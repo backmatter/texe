@@ -7,8 +7,8 @@ pub const PROJECT_SCHEMA: &str = "texe.project/v1";
 /// File name used for a texe project manifest.
 pub const MANIFEST_NAME: &str = "texe.toml";
 const DEFAULT_ENTRY: &str = "main.tex";
-const DEFAULT_ENGINE: &str = "pdflatex";
-const MANAGED_ENGINES: &[&str] = &["pdflatex", "lualatex", "xelatex"];
+const DEFAULT_ENGINE: &str = "shipout";
+pub(crate) const MANAGED_ENGINES: &[&str] = &["shipout", "pdflatex", "lualatex", "xelatex"];
 const MAX_GENERATED_INPUTS: usize = 128;
 const MAX_GENERATED_INPUT_BYTES: usize = 1024 * 1024;
 const MAX_GENERATED_INPUT_TOTAL_BYTES: usize = 4 * 1024 * 1024;
@@ -73,7 +73,8 @@ pub struct ProjectManifest {
     pub schema: String,
     /// Project paths and generated inputs.
     pub project: ProjectConfig,
-    /// Managed TeX runtime configuration.
+    /// The engine, Shipout by default, and its runtime.
+    #[serde(default)]
     pub toolchain: ToolchainConfig,
     /// Extra project-owned input roots.
     #[serde(default)]
@@ -145,39 +146,48 @@ pub struct InputConfig {
 
 /// Managed TeX runtime and execution policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ToolchainConfig {
     /// Toolchain provider; the initial schema supports `managed`.
-    #[serde(default = "default_provider")]
     pub provider: String,
-    /// TeX engine, such as `pdflatex` or `lualatex`.
+    /// TeX engine, such as `shipout` or `lualatex`.
     pub engine: String,
     /// Managed runtime channel.
-    #[serde(default = "default_channel")]
     pub channel: String,
     /// Recorder adapter used to trace package inputs.
-    #[serde(default = "default_adapter")]
     pub adapter: String,
     /// `kpsewhich` executable or override.
-    #[serde(default = "default_kpsewhich")]
     pub kpsewhich: String,
     /// Maximum TeX convergence passes.
-    #[serde(default = "default_max_passes")]
     pub max_passes: usize,
     /// Permit the TeX engine to execute arbitrary project-selected commands.
     /// This is deliberately opt-in because those commands are not pinned by
     /// texe.lock.
-    #[serde(default)]
     pub shell_escape: bool,
-    /// Which engine the native engine uses: `pdftex`, `unicode` (with the fonts and
+    /// Which engine Shipout is like: `pdftex`, `unicode` (with the fonts and
     /// commands of `XeTeX`) or `auto` for the one that the document needs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub engine_mode: Option<String>,
     /// Permit project or host overrides for pqty, recorder, bibliography, and
     /// index commands while using the managed provider. These commands sit
     /// outside the managed runtime and disable the no-op build cache.
-    #[serde(default)]
     pub allow_unmanaged_commands: bool,
+}
+
+impl Default for ToolchainConfig {
+    fn default() -> Self {
+        Self {
+            provider: "managed".to_string(),
+            engine: DEFAULT_ENGINE.to_string(),
+            channel: "stable".to_string(),
+            adapter: "kpathsea".to_string(),
+            kpsewhich: "kpsewhich".to_string(),
+            max_passes: 5,
+            shell_escape: false,
+            engine_mode: None,
+            allow_unmanaged_commands: false,
+        }
+    }
 }
 
 /// Package resolution, lockfile, store, and materialization settings.
@@ -261,34 +271,19 @@ fn default_build_dir() -> PathBuf {
     PathBuf::from(".texe/build")
 }
 
-fn default_provider() -> String {
-    "managed".to_string()
-}
-
-fn default_channel() -> String {
-    "stable".to_string()
-}
-
-fn default_adapter() -> String {
-    "kpathsea".to_string()
-}
-
-fn default_kpsewhich() -> String {
-    "kpsewhich".to_string()
-}
-
-const fn default_max_passes() -> usize {
-    5
-}
-
 pub const LINK_MODES: &[&str] = &["copy", "experimental-symlink", "experimental-hardlink"];
 
 impl ProjectManifest {
-    pub(crate) fn uses_unmanaged_commands(&self) -> bool {
+    /// Whether something else than pqty looks for the packages of this paper.
+    pub(crate) fn replaces_package_tools(&self) -> bool {
         let packages = PackagesConfig::default();
-        let bibliography = BibliographyConfig::default();
         self.packages.manager != packages.manager
             || self.packages.trace_adapter != packages.trace_adapter
+    }
+
+    pub(crate) fn uses_unmanaged_commands(&self) -> bool {
+        let bibliography = BibliographyConfig::default();
+        self.replaces_package_tools()
             || self.bibliography.bibtex != bibliography.bibtex
             || self.bibliography.biber != bibliography.biber
             || self.index.makeindex != IndexConfig::default().makeindex
@@ -321,6 +316,20 @@ mod tests {
 
     fn manifest(extra: &str) -> ProjectManifest {
         toml::from_str(&format!("{BASE}{extra}")).expect("manifest parses")
+    }
+
+    #[test]
+    fn a_paper_without_a_toolchain_is_built_with_shipout() {
+        let least = "schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n";
+        for text in [
+            least.to_string(),
+            format!("{least}[toolchain]\nmax_passes = 3\n"),
+        ] {
+            let manifest: ProjectManifest = toml::from_str(&text).expect("manifest parses");
+            manifest.validate().expect("manifest validates");
+            assert_eq!(manifest.toolchain.engine, "shipout");
+            assert_eq!(manifest.toolchain.provider, "managed");
+        }
     }
 
     #[test]
@@ -357,11 +366,28 @@ mod tests {
     }
 
     #[test]
-    fn only_native_engine_has_a_choice_of_its_engine() {
+    fn shipout_runs_inside_texe_and_nothing_else() {
+        let check = |extra: &str| {
+            let text = format!(
+                "schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n[toolchain]\n\
+                 engine = \"shipout\"\n{extra}"
+            );
+            let manifest: ProjectManifest = toml::from_str(&text).expect("manifest");
+            manifest.validate().map_err(|error| error.to_string())
+        };
+        check("").expect("the default");
+        let error = check("provider = \"system\"\n").expect_err("no other provider");
+        assert!(error.contains("remove `toolchain.provider`"), "{error}");
+        let error = check("shell_escape = true\n").expect_err("no other programs");
+        assert!(error.contains("cannot run other programs"), "{error}");
+    }
+
+    #[test]
+    fn only_shipout_has_a_choice_of_its_engine() {
         let check = |engine: &str, choice: &str| {
             let text = format!(
                 "schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n[toolchain]\n\
-                 provider = \"system\"\nengine = \"{engine}\"\nengine_mode = \"{choice}\"\n"
+                 engine = \"{engine}\"\nengine_mode = \"{choice}\"\n"
             );
             let manifest: ProjectManifest = toml::from_str(&text).expect("manifest");
             manifest.validate().map_err(|error| error.to_string())
@@ -677,7 +703,7 @@ roots = ["vendor/natbib"]
     }
 
     #[test]
-    fn interactive_init_defaults_to_pdflatex_without_an_engine_prompt() {
+    fn interactive_init_defaults_to_shipout_without_an_engine_prompt() {
         let directory = tempfile::tempdir().expect("temporary directory");
         fs::write(
             directory.path().join("paper.tex"),
@@ -693,7 +719,7 @@ roots = ["vendor/natbib"]
         let settings = configure_init_with(directory.path(), &request, &mut unexpected_prompt)
             .expect("settings resolve");
         assert_eq!(settings.entry, Path::new("paper.tex"));
-        assert_eq!(settings.engine, "pdflatex");
+        assert_eq!(settings.engine, "shipout");
     }
 
     #[test]
