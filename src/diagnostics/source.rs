@@ -145,6 +145,14 @@ impl<'a> Paper<'a> {
         text[from..].lines().next().map(str::to_string)
     }
 
+    /// A line as the author has written it, which is also what a log shows. It is as
+    /// long as the covered one.
+    pub(super) fn written(&self, file: &str, line: u32) -> Option<String> {
+        let text = text(self.names.project_root, file)?;
+        let line = text.lines().nth(line.checked_sub(1)? as usize)?;
+        Some(line.to_string())
+    }
+
     fn starts(&self, file: &str) -> Rc<Vec<usize>> {
         if let Some(known) = self.starts.borrow().get(file) {
             return known.clone();

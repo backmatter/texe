@@ -2923,3 +2923,412 @@ unclosed-brace main.tex:4:38 the argument of `\url` is never closed
   main.tex:4:23: the `{` without a `}`
   help: write `\%` for the character itself
   fix: show the character with `\%` at 4:38
+
+=== addressingroup
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+\textbf{Note:} {\small \url{https://example.com/a%20b}}
+\begin{tabular}{ll}
+a & b \\
+\cline{2}
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \@cline.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+wrong-argument main.tex:7:1 `\cline` needs a first and a last column
+  here: its argument is not of this kind
+  help: write both, such as `\cline{2-3}` or `\cline{2-2}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \@cline.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+wrong-argument main.tex:7:1 `\cline` needs a first and a last column
+  here: its argument is not of this kind
+  help: write both, such as `\cline{2-3}` or `\cline{2-2}`
+
+=== addressandheading
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+\textbf{Note:} {\small \url{https://example.com/a%20b}}
+
+\section{Introduction
+
+Next.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:6:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:6:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+
+=== optionwithbrackets
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+\begin{lstlisting}[caption={Array a[0]}]
+x = 1
+\end{lstlisting}
+
+\section{Intro
+
+Next.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:8:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:11:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:8:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:11:1: TeX has read up to here
+  help: add the missing `}`
+
+=== ownnormal
+--- main.tex
+\documentclass{article}
+\newenvironment{myproof}{\noindent\textbf{Proof.}}{\par}
+\newcommand{\comment}[1]{}
+\begin{document}
+\begin{myproof}
+\textbf{unclosed
+
+after
+\end{myproof}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:6:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:10:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:6:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:10:1: TeX has read up to here
+  help: add the missing `}`
+
+=== markedword
+--- main.tex
+\documentclass{article}
+\usepackage{shortvrb}
+\begin{document}
+\MakeShortVerb{\|}
+|x|_y
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+l.5 |x|_
+        y
+--- says
+math-outside-math-mode main.tex:5:4 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 5:4
+
+=== unmarked
+--- main.tex
+\documentclass{article}
+\usepackage{shortvrb}
+\begin{document}
+\MakeShortVerb{\|}
+Inline |a_b| code.
+\DeleteShortVerb{\|}
+Let $P(A | B) = 1$ and \alpha.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:7: Missing $ inserted.
+<inserted text>
+                $
+l.7 Let $P(A | B) = 1$ and \alpha
+                                 .
+--- says
+math-outside-math-mode main.tex:7:24 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== unmarkedcolumns
+--- main.tex
+\documentclass{article}
+\usepackage{shortvrb}
+\begin{document}
+\MakeShortVerb{\|}
+Inline |a_b| code.
+\DeleteShortVerb{\|}
+\begin{tabular}{|l|r|} a & b \\ \end{tabular}
+
+\section{Intro
+
+Next.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:9:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:12:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:9:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:12:1: TeX has read up to here
+  help: add the missing `}`
+
+=== scriptandbracket
+--- main.tex
+\documentclass{article}
+\begin{document}
+$x^\overline{a}[0]$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \overline
+l.3 $x^\overline
+                {a}[0]$
+--- says
+missing-left-brace main.tex:3:4 the script behind `^` starts with `\overline` and has no braces
+  here: this needs braces around it
+  help: put `\overline` and its argument in braces: `^{\overline ...}`
+
+=== emptyscript
+--- main.tex
+\documentclass{article}
+\begin{document}
+foo_ bar
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 foo_
+         bar
+--- says
+math-outside-math-mode main.tex:3:4 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:4
+
+=== addressbefore
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+See \url{https://example.com} and \alpha here.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 See \url{https://example.com} and \alpha
+                                             here.
+--- says
+math-outside-math-mode main.tex:4:35 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== toggleskipped
+--- main.tex
+\documentclass{article}
+\begin{document}
+\iftrue \iffalse \iftoggle{draft}{a}{b} \fi \textbf{real unclosed
+
+after \fi
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:52 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:52 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+
+=== endindefinition
+--- main.tex
+\documentclass{article}
+\newcommand{\finish}{\end{document}}
+\begin{document}
+\textbf{oops
+
+next
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:4:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:4:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+
+=== alltt
+--- main.tex
+\documentclass{article}
+\usepackage{alltt}
+\begin{document}
+\begin{alltt}
+\textbf{oops
+
+\end{alltt}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:5:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:8:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:5:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:8:1: TeX has read up to here
+  help: add the missing `}`

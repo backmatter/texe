@@ -189,7 +189,7 @@ fn explain(paper: &Paper<'_>, fact: &Fact) -> Diagnostic {
     let mut notes = Vec::new();
     let point = if let (Some(file), Some(line)) = (own, line) {
         let shown = fact.source.as_deref();
-        let end = shown.and_then(|shown| read_up_to(&paper.line(&file, line)?, shown));
+        let end = shown.and_then(|shown| read_up_to(&paper.written(&file, line)?, shown));
         Some(Point { file, line, end })
     } else {
         // The place in a package tells an author little. The line that loads
