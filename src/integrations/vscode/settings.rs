@@ -463,7 +463,7 @@ fn desired_settings() -> BTreeMap<&'static str, serde_json::Value> {
             "citet.texePath",
             serde_json::json!(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("texe"))),
         ),
-        ("citet.openPaper", serde_json::json!(true)),
+        ("citet.openPdf", serde_json::json!(true)),
         (
             "[latex]",
             serde_json::json!({"editor.defaultFormatter": "backmatter.tex-ls"}),
@@ -531,7 +531,7 @@ mod tests {
         let tree = super::parse(&fs::read_to_string(&path).unwrap()).unwrap();
         let object = tree.object_value().unwrap();
         object
-            .get("citet.openPaper")
+            .get("citet.openPdf")
             .unwrap()
             .set_value(super::input(&serde_json::json!(false)));
         object.append("editor.wordWrap", super::input(&serde_json::json!("on")));
@@ -565,7 +565,7 @@ mod tests {
             .unwrap()
             .to_serde_value()
             .unwrap();
-        assert_eq!(settings["citet.openPaper"], false);
+        assert_eq!(settings["citet.openPdf"], false);
         assert_eq!(settings["editor.wordWrap"], "on");
         assert_eq!(
             settings["[latex]"]["editor.defaultFormatter"],
@@ -592,7 +592,7 @@ mod tests {
             .unwrap()
             .to_serde_value()
             .unwrap();
-        assert_eq!(settings["citet.openPaper"], false);
+        assert_eq!(settings["citet.openPdf"], false);
         assert_eq!(settings["editor.wordWrap"], "on");
         assert_eq!(
             settings["[latex]"]["editor.defaultFormatter"],
@@ -706,7 +706,7 @@ mod tests {
         let preview = super::preview(directory.path()).unwrap();
         let settings: serde_json::Value =
             serde_json::from_str(preview["settings"].as_str().unwrap()).unwrap();
-        assert_eq!(settings["citet.openPaper"], true);
+        assert_eq!(settings["citet.openPdf"], true);
         assert!(
             !settings
                 .as_object()
@@ -733,7 +733,7 @@ mod tests {
             settings["citet.texePath"],
             serde_json::json!(std::env::current_exe().unwrap())
         );
-        assert_eq!(settings["citet.openPaper"], true);
+        assert_eq!(settings["citet.openPdf"], true);
         assert_eq!(
             settings["[latex]"]["editor.defaultFormatter"],
             "backmatter.tex-ls"
@@ -765,7 +765,7 @@ mod tests {
         write_manifest(directory.path(), "main.tex");
         fs::create_dir(directory.path().join(".vscode")).unwrap();
         let path = project_settings_path(directory.path());
-        fs::write(&path, r#"{"citet.openPaper":null}"#).unwrap();
+        fs::write(&path, r#"{"citet.openPdf":null}"#).unwrap();
         configure(directory.path(), true).unwrap();
         let tree = super::parse(&fs::read_to_string(&path).unwrap()).unwrap();
         tree.object_value()
@@ -777,7 +777,7 @@ mod tests {
             .unwrap()
             .to_serde_value()
             .unwrap();
-        assert_eq!(value.get("citet.openPaper"), Some(&serde_json::Value::Null));
+        assert_eq!(value.get("citet.openPdf"), Some(&serde_json::Value::Null));
         assert_eq!(value["editor.fontSize"], 17);
         assert!(value.get("citet.texePath").is_none());
     }
@@ -800,10 +800,10 @@ mod tests {
         write_manifest(directory.path(), "main.tex");
         fs::create_dir(directory.path().join(".vscode")).unwrap();
         let path = project_settings_path(directory.path());
-        let original = r#"{"citet.openPaper":false,"editor.wordWrap":"on"}"#;
+        let original = r#"{"citet.openPdf":false,"editor.wordWrap":"on"}"#;
         fs::write(&path, original).unwrap();
         let preview = super::preview(directory.path()).unwrap();
-        assert_eq!(preview["conflicts"], serde_json::json!(["citet.openPaper"]));
+        assert_eq!(preview["conflicts"], serde_json::json!(["citet.openPdf"]));
         assert!(configure(directory.path(), false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert!(
@@ -831,10 +831,10 @@ mod tests {
         write_manifest(directory.path(), "sources/paper.v2.tex");
         configure(directory.path(), false).unwrap();
         let tree = super::parse(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(tree.to_serde_value().unwrap()["citet.openPaper"], true);
+        assert_eq!(tree.to_serde_value().unwrap()["citet.openPdf"], true);
         tree.object_value()
             .unwrap()
-            .get("citet.openPaper")
+            .get("citet.openPdf")
             .unwrap()
             .set_value(false.into());
         tree.object_value()
@@ -847,7 +847,7 @@ mod tests {
             .to_serde_value()
             .unwrap();
         assert_eq!(value["editor.fontSize"], 17);
-        assert_eq!(value["citet.openPaper"], false);
+        assert_eq!(value["citet.openPdf"], false);
         assert!(value.get("citet.texePath").is_none());
     }
 
@@ -892,6 +892,6 @@ mod tests {
         assert!(value.get("latex-workshop.latex.autoBuild.run").is_none());
         assert_eq!(value["texe.allowDownloads"], false);
         assert_eq!(value.get("texe.wasNull"), Some(&serde_json::Value::Null));
-        assert_eq!(value["citet.openPaper"], true);
+        assert_eq!(value["citet.openPdf"], true);
     }
 }
