@@ -55,16 +55,17 @@ pub(super) struct Piece {
 pub(super) fn pieces(text: &str) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut verbatim: Option<String> = None;
-    for (number, line) in (1..).zip(text.lines()) {
+    for (number, all) in (1..).zip(text.lines()) {
         let mut at = 0;
         if let Some(end) = &verbatim {
-            let Some(found) = line.find(end.as_str()) else {
+            let Some(found) = all.find(end.as_str()) else {
                 continue;
             };
             (at, verbatim) = (found, None);
         }
-        let blank = line.trim().is_empty();
-        let line = code(line);
+        let blank = all.trim().is_empty();
+        // A `%` in the verbatim part begins no comment.
+        let mut line = &all[..at + code(&all[at..]).len()];
         if blank {
             let (text, kind) = (String::new(), Kind::Blank);
             let at = (number, 0);
@@ -99,7 +100,7 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
                         } else {
                             Kind::End(name.to_owned())
                         };
-                    } else if name == "\\verb" {
+                    } else if is_inline_code(name, &rest[length..]) {
                         let inner = rest[length..].trim_start_matches('*');
                         let mut letters = inner.char_indices();
                         let mark = letters.next().map(|(_, mark)| mark);
@@ -125,14 +126,34 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
             }
             at += length;
             let text = rest[..length].to_owned();
-            let at = (number, from);
-            pieces.push(Piece { at, text, kind });
-            if verbatim.is_some() {
-                break;
+            let point = (number, from);
+            pieces.push(Piece {
+                at: point,
+                text,
+                kind,
+            });
+            if let Some(end) = &verbatim {
+                let Some(found) = all[at..].find(end.as_str()) else {
+                    break;
+                };
+                (at, verbatim) = (at + found, None);
+                line = &all[..at + code(&all[at..]).len()];
             }
         }
     }
     pieces
+}
+
+/// Whether a command such as `\verb` has its text between two equal characters.
+pub(super) fn is_inline_code(name: &str, rest: &str) -> bool {
+    let mark = rest.trim_start_matches('*').chars().next();
+    match name {
+        "\\verb" => true,
+        "\\Verb" | "\\lstinline" => {
+            mark.is_some_and(|mark| !mark.is_alphanumeric() && !matches!(mark, '{' | '[' | ' '))
+        }
+        _ => false,
+    }
 }
 
 /// An environment or a formula between `\[` and `\]`.
@@ -299,6 +320,19 @@ const BETWEEN: [&str; 9] = [
     "\\newpage",
 ];
 
+/// The optional arguments of such a command by their brackets, and how many it
+/// needs.
+fn arguments(name: &str) -> (&'static [&'static str], usize) {
+    match name {
+        "\\hline" | "\\newpage" => (&[], 0),
+        "\\cline" | "\\cdashline" | "\\noalign" | "\\hhline" => (&[], 1),
+        "\\cmidrule" => (&["[", "("], 1),
+        "\\rowcolor" | "\\arrayrulecolor" => (&["["], 1),
+        "\\specialrule" => (&[], 3),
+        _ => (&["["], 0),
+    }
+}
+
 /// What a file is made of, with the questions that errors are about.
 pub(super) struct Structure<'s> {
     paper: &'s Paper<'s>,
@@ -388,18 +422,25 @@ impl<'s> Structure<'s> {
                 {
                     // If the row before has not ended, that is another mistake.
                     row.clear();
-                    // Its arguments, such as `(lr){2-3}`.
-                    let mut braces = 0;
-                    while pieces
-                        .next_if(|next| {
-                            let opens = matches!(&*next.text, "{" | "(" | "[");
-                            let goes_on = braces > 0 || opens;
-                            braces += i32::from(opens);
-                            braces -= i32::from(matches!(&*next.text, "}" | ")" | "]"));
-                            goes_on
-                        })
-                        .is_some()
-                    {}
+                    // Its arguments, such as `(lr){2-3}`. Other brackets are a cell.
+                    let (optional, mut needed) = arguments(&piece.text);
+                    let is_open = needed == 0 || piece.text == "\\rowcolor";
+                    while let Some(next) = pieces.peek() {
+                        let is_optional = optional.contains(&&*next.text);
+                        match &*next.text {
+                            "{" if needed > 0 => needed -= 1,
+                            _ if is_optional && (is_open || needed > 0) => {}
+                            _ => break,
+                        }
+                        let mut depth = 0;
+                        for next in pieces.by_ref() {
+                            depth += i32::from(matches!(&*next.text, "{" | "(" | "["));
+                            depth -= i32::from(matches!(&*next.text, "}" | ")" | "]"));
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                    }
                     continue;
                 }
                 _ => {}
@@ -476,10 +517,66 @@ impl<'s> Structure<'s> {
         self.span((line, end), 0)
     }
 
+    /// Whether the braces and environments in a formula fit together.
+    fn is_balanced(&self, formula: &Part) -> bool {
+        let mut open: Vec<bool> = Vec::new();
+        let pieces = self.pieces.iter();
+        let pieces = pieces.skip_while(|piece| piece.at <= formula.begin);
+        for piece in pieces.take_while(|piece| formula.end.is_none_or(|end| piece.at < end)) {
+            let fits = match piece.kind {
+                Kind::BraceOpen | Kind::Begin(_) => {
+                    open.push(piece.kind == Kind::BraceOpen);
+                    true
+                }
+                Kind::BraceClose => open.pop() == Some(true),
+                // The last one ends the formula.
+                Kind::End(_) => open.pop() != Some(true),
+                _ => true,
+            };
+            if !fits {
+                return false;
+            }
+        }
+        open.is_empty()
+    }
+
+    /// Whether a command of the author can have `\left` or `\right` in it.
+    fn has_delimiter_macros(&self) -> bool {
+        const DEFINING: [&str; 6] = [
+            "\\newcommand",
+            "\\renewcommand",
+            "\\providecommand",
+            "\\def",
+            "\\gdef",
+            "DocumentCommand",
+        ];
+        let files = self.paper.files(&["tex", "sty", "cls"]);
+        files.iter().any(|file| {
+            let Some(text) = self.paper.text(file) else {
+                return false;
+            };
+            // A definition can go on for some lines, but not in the document.
+            let mut is_preamble = text.contains("\\begin{document}")
+                || [".sty", ".cls"].iter().any(|end| file.ends_with(end));
+            text.lines().map(code).any(|line| {
+                is_preamble &= !line.contains("\\begin{document}");
+                let has = |what: &str| {
+                    let mut places = line.match_indices(what);
+                    places.any(|(at, _)| command(&line[at..]) == Some(what))
+                };
+                (is_preamble || DEFINING.iter().any(|word| line.contains(word)))
+                    && (has("\\left") || has("\\right"))
+            })
+        })
+    }
+
     /// `\left` or `\right` without its partner in the formula around a place.
     fn delimiter(&self, at: Point) -> Option<&Piece> {
         let mut around = self.outline.around(at);
         let formula = around.find(|part| is_formula(&part.name))?;
+        if !self.is_balanced(formula) || self.has_delimiter_macros() {
+            return None;
+        }
         let mut open: Vec<(usize, &Piece)> = Vec::new();
         let mut depth = 0;
         let pieces = self.pieces.iter();
@@ -564,6 +661,24 @@ impl<'s> Structure<'s> {
             .collect()
     }
 
+    /// A `}` in the paragraph up to a place that has no `{`.
+    pub fn stray_brace(&self, at: Point) -> Option<Span> {
+        let from = self.paragraph(at.0);
+        let mut depth = 0;
+        for piece in self.pieces.iter().take_while(|piece| piece.at < at) {
+            match piece.kind {
+                Kind::BraceOpen => depth += 1,
+                Kind::BraceClose if depth > 0 => depth -= 1,
+                Kind::BraceClose => {
+                    let is_near = piece.at.0 >= from;
+                    return self.span(piece.at, 1).filter(|_| is_near);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// The command that the argument at a brace belongs to. Other arguments and
     /// a star can stand between them.
     fn user_of(&self, brace: usize) -> Option<String> {
@@ -610,9 +725,9 @@ impl<'s> Structure<'s> {
     ///
     /// If one `$` is missing, TeX takes the text between two formulas for one.
     /// So this is where the last formula of TeX begins, not always the mistake.
-    pub fn open_math(&self, at: Point) -> Option<(Span, &str)> {
+    fn open_math(&self, at: Point) -> Option<&Piece> {
         let from = self.paragraph(at.0);
-        let mut open = None;
+        let mut open: Option<&Piece> = None;
         let pieces = self.pieces.iter().skip_while(|piece| piece.at.0 < from);
         for piece in pieces.take_while(|piece| piece.at < at) {
             open = match (&piece.kind, &*piece.text) {
@@ -622,8 +737,15 @@ impl<'s> Structure<'s> {
                 _ => continue,
             };
         }
-        let open = open?;
-        Some((self.span(open.at, open.text.len())?, &open.text))
+        open
+    }
+
+    /// The same, if the source has no end of the formula. One that ends later can
+    /// have another mistake in it.
+    pub fn unclosed_math(&self, at: Point) -> Option<(Span, &str)> {
+        let open = self.open_math(at)?;
+        let span = self.span(open.at, open.text.len())?;
+        (!self.has_end(open.at, &open.text)).then_some((span, &open.text))
     }
 
     /// The first `_` or `^` in the text of the paragraph up to a place. TeX
@@ -651,6 +773,10 @@ impl<'s> Structure<'s> {
             "\\paragraph",
             "\\footnote",
         ];
+        // The author can have made them characters like others.
+        if self.paper.has_plain_scripts() {
+            return None;
+        }
         let from = self.paragraph(at.0);
         let pieces = self.pieces.iter().enumerate();
         let pieces = pieces.skip_while(|(_, piece)| piece.at.0 < from);
@@ -679,14 +805,64 @@ impl<'s> Structure<'s> {
         pieces.filter(|piece| piece.text == "$").count()
     }
 
-    /// Whether a `$` is missing in the paragraph up to a place, or one is too
+    /// Whether the formula that begins at a place has an end in its paragraph.
+    fn has_end(&self, (line, from): Point, mark: &str) -> bool {
+        let pieces = self.pieces.iter();
+        let mut rest = pieces
+            .skip_while(|piece| piece.at <= (line, from))
+            .take_while(|piece| piece.kind != Kind::Blank);
+        match mark {
+            // TeX pairs them from the beginning, so one too few is about all.
+            "$" => !self.is_shifted(line),
+            "$$" => rest.any(|piece| piece.text == "$$"),
+            _ => {
+                let end = if mark == "\\(" { "\\)" } else { "\\]" };
+                let next = rest.find(|piece| piece.text == mark || piece.text == end);
+                next.is_some_and(|piece| piece.text == end)
+            }
+        }
+    }
+
+    /// Whether a place is in an argument whose text is no formula, also if the
+    /// command is in one: `$\mbox{a}$`.
+    pub fn is_in_text_argument(&self, at: Point) -> bool {
+        const TEXTS: [&str; 6] = [
+            "\\mbox",
+            "\\fbox",
+            "\\hbox",
+            "\\emph",
+            "\\footnote",
+            "\\caption",
+        ];
+        const STYLES: [&str; 2] = ["\\textcolor", "\\textstyle"];
+        let mut depth = 0;
+        let before = self.pieces.iter().enumerate();
+        let before = before.take_while(|(_, piece)| piece.at < at);
+        let before = before.collect::<Vec<_>>();
+        for (index, piece) in before.into_iter().rev() {
+            match piece.kind {
+                Kind::BraceClose => depth += 1,
+                Kind::BraceOpen if depth > 0 => depth -= 1,
+                Kind::BraceOpen => {
+                    return self.user_of(index).is_some_and(|user| {
+                        let user = &*user;
+                        TEXTS.contains(&user)
+                            || user.starts_with("\\text") && !STYLES.contains(&user)
+                    });
+                }
+                Kind::Math if depth == 0 => return false,
+                Kind::Blank => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether a `$` is missing in the paragraph around a line, or one is too
     /// many. TeX then takes the text between two formulas for one, and the
     /// formulas for text.
-    pub fn is_shifted(&self, at: Point) -> bool {
-        let from = self.paragraph(at.0);
-        let pieces = self.pieces.iter().skip_while(|piece| piece.at.0 < from);
-        let mut before = pieces.take_while(|piece| piece.at < at);
-        self.dollars(at.0) % 2 == 1 && before.any(|piece| piece.text == "$")
+    pub fn is_shifted(&self, line: u32) -> bool {
+        self.dollars(line) % 2 == 1
     }
 
     /// Whether the author has begun a formula before a place.

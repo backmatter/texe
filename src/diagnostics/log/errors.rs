@@ -373,7 +373,12 @@ impl Words<'_> {
         let point = self.point?;
         let line = self.paper.line(&point.file, point.line)?;
         let read = line.get(..point.end?)?.trim_end();
-        let from = read.trim_end_matches('}').rfind('{')? + 1;
+        let inside = read.trim_end_matches('}');
+        let from = inside.rfind('{')? + 1;
+        // One that has ended before something else is no part of the mistake.
+        if inside[from..].contains('}') {
+            return None;
+        }
         let to = line[from..].find('}').map_or(line.len(), |end| from + end);
         let argument = self.paper.part(&point.file, point.line, from, to);
         argument.filter(|_| from < to)
@@ -458,9 +463,15 @@ impl Words<'_> {
                 .at(self.back("}"), "there is no `{` before it")
                 .help("remove the `}`, or add the missing `{`")
         } else if text.starts_with("Extra }, or forgotten $")
-            && let Some((open, mark)) = self.here().and_then(|at| self.structure.open_math(at))
+            && let Some((open, mark)) = self.here().and_then(|at| self.structure.unclosed_math(at))
         {
             self.open_formula(open, mark)
+        } else if text.starts_with("Extra }")
+            && let Some(brace) = self.here().and_then(|at| self.structure.stray_brace(at))
+        {
+            Diagnostic::error("unmatched-brace", "this `}` closes nothing")
+                .at(Some(brace), "there is no `{` before it")
+                .help("remove the `}`, or add the missing `{`")
         } else if text.starts_with("Extra }, or forgotten") || text.starts_with("Missing } ") {
             Diagnostic::error(
                 "mismatched-group",
@@ -925,11 +936,19 @@ impl Words<'_> {
     fn math(&self) -> Diagnostic {
         let read = self.fact.source.as_deref().unwrap_or_default().trim_end();
         let help = "close the formula in the same paragraph, or write `\\$` for a dollar sign";
-        let open = self.here().and_then(|at| self.structure.open_math(at));
+        let open = self.here().and_then(|at| self.structure.unclosed_math(at));
+        // The last command, of which TeX can have read the argument already, as
+        // in `\frac12`.
+        let last = self.last_command();
+        let from = read.rfind('\\');
+        let name = from.and_then(|from| command(&read[from..]));
+        let name = name.filter(|name| last.is_some() && packages::is_math(&name[1..]));
+        let is_at_name = name.is_some_and(|name| read.ends_with(name));
         // TeX has just read the character or the command that needs a formula.
         let sign = ["_", "^"].into_iter().find(|sign| read.ends_with(sign));
         let script = match sign {
             Some(sign) => Some((sign, self.back(sign))),
+            None if is_at_name => None,
             None => self
                 .here()
                 .and_then(|at| self.structure.script_in_text(at))
@@ -943,12 +962,9 @@ impl Words<'_> {
             )
             .at(here.clone(), "this text is not in a formula");
             // With one `$` too few, the formula has the wrong end.
-            let at = here
-                .as_ref()
-                .map(|here| (here.line, here.column as usize - 1));
-            if at.is_some_and(|at| self.structure.is_shifted(at)) {
-                return found
-                    .help("look for a `$` without a partner before this, in the same paragraph");
+            let line = here.as_ref().map(|here| here.line);
+            if line.is_some_and(|line| self.structure.is_shifted(line)) {
+                return found.help("look for a `$` without a partner in this paragraph");
             }
             return found
                 .help(format!(
@@ -964,13 +980,15 @@ impl Words<'_> {
             return Diagnostic::error("unclosed-math", "a formula begins, but does not end")
                 .help(help);
         }
-        // The last command, of which TeX can have read the argument already, as
-        // in `\frac12`.
-        let last = self.last_command();
-        let name = read.rfind('\\').and_then(|from| command(&read[from..]));
-        let name = name.filter(|name| last.is_some() && packages::is_math(&name[1..]));
         // Inside of a formula, TeX says the same for what ends it.
-        let is_text = self.here().is_some_and(|at| !self.structure.is_math(at));
+        let at = last.as_ref().and_then(|span| {
+            let line = self.paper.line(&span.file, span.line)?;
+            let mut letters = line.char_indices();
+            Some((span.line, letters.nth(span.column as usize - 1)?.0))
+        });
+        let is_text = at.or(self.here()).is_some_and(|at| {
+            !self.structure.is_math(at) || self.structure.is_in_text_argument(at)
+        });
         match name.filter(|_| is_text) {
             Some(name) => Diagnostic::error(
                 "math-outside-math-mode",
@@ -1020,7 +1038,7 @@ impl Words<'_> {
         let name = between(line.strip_prefix("\\begin")?, "{", "}")?;
         let here = self.back(&format!("\\begin{{{name}}}"));
         let from = here.as_ref().map_or(at, |here| (here.line, 0));
-        let open = self.structure.open_math(from);
+        let open = self.structure.unclosed_math(from);
         if let Some((open, mark)) = open {
             let label = format!("`{name}` does not work in a formula");
             return Some(self.open_formula(open, mark).related(here, label));
@@ -1040,8 +1058,8 @@ impl Words<'_> {
             // An `\item` can begin a line in the middle of the formula.
             let end = here.as_ref().map_or(at, |here| (here.line, 0));
             self.structure
-                .open_math(at)
-                .or(self.structure.open_math(end))
+                .unclosed_math(at)
+                .or(self.structure.unclosed_math(end))
         });
         if let Some((open, mark)) = open {
             let label = format!("`{name}` does not work in a formula");

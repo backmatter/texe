@@ -2207,7 +2207,7 @@ l.4 Let $a, and $T_
 --- says
 math-outside-math-mode main.tex:4:15 `_` only works in a formula
   here: this text is not in a formula
-  help: look for a `$` without a partner before this, in the same paragraph
+  help: look for a `$` without a partner in this paragraph
 
 === equationinside
 --- main.tex
@@ -2233,3 +2233,205 @@ l.5 \begin{equation}
 math-mode-mismatch main.tex:5:1 `equation` does not work in a formula or in a line of text
   here: this begins a formula of its own
   help: end the formula or the box before it, or use `aligned`, `gathered` or `split` inside of a formula
+
+=== itemclosed
+--- main.tex
+\documentclass{article}
+\begin{document}
+Take $a +
+\item b
+$ here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: LaTeX Error: Command \item invalid in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \item
+          b
+--- says
+wrong-place main.tex:4:1 `\item` does not work in a formula
+  here: a formula is open here
+  help: end the formula before it
+
+=== textclosed
+--- main.tex
+\documentclass{article}
+\begin{document}
+Take $\emph{\alpha}$ here.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 Take $\emph{\alpha}
+                       $ here.
+--- says
+math-outside-math-mode main.tex:3:13 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== braceclosed
+--- main.tex
+\documentclass{article}
+\begin{document}
+Take $x +
+y}
+$ here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Extra }, or forgotten $.
+l.4 y}
+--- says
+unmatched-brace main.tex:4:2 this `}` closes nothing
+  here: there is no `{` before it
+  help: remove the `}`, or add the missing `{`
+
+=== verbatimline
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{verbatim}100% {hi\end{verbatim}
+\begin{align}
+x = 1
+
+y = 2
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Paragraph ended before \align was complete.
+<to be read again>
+                   \par
+l.7
+--- says
+blank-line-in-formula main.tex:7:1 TeX stops at an empty line in `align`
+  here: this line is empty
+  main.tex:5:1: the formula begins here
+  help: remove the empty line, or write `%` on it
+  fix: comment out the empty line with `%` at 7:1
+
+=== plainunderscore
+--- main.tex
+\documentclass{article}
+\catcode`\_=12
+\begin{document}
+Hello foo_bar and \alpha here.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 Hello foo_bar and \alpha
+                             here.
+--- says
+math-outside-math-mode main.tex:4:19 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== columnsbelow
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}
+{z}
+a & b \\
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: LaTeX Error: Illegal character in array arg.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 {z}
+--- says
+unknown-column-type main.tex:4:1 a table has a column of an unknown type
+  help: the usual types are `l`, `c`, `r` and `p{3cm}`
+
+=== leftmacro
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\newcommand{\lp}{\left(}
+\begin{document}
+\begin{align}
+\lp x \right) &= 1 \\
+y &= \textbf{a
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \align.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:7:13 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \align.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:7:13 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+
+=== skipword
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{hello} \vskip foo
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing number, treated as zero.
+<to be read again>
+                   f
+l.3 \textbf{hello} \vskip f
+                           oo
+--- says
+not-a-number main.tex:3:1 expected a number or a length
+  help: write a number, or for a length a number with its unit, such as `2cm`
+
+=== cellinbrackets
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{l}
+\hline
+(a)
+\hline
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Misplaced \noalign.
+\hline ->\noalign
+                  {\ifnum 0=`}\fi \hrule \@height \arrayrulewidth \futurelet...
+l.6 \hline
+--- says
+misplaced-table-command main.tex:6:1 `\hline` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 5:4

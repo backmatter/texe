@@ -95,6 +95,8 @@ pub(crate) struct Paper<'a> {
     /// The main file, by its path from the project's root.
     pub(super) entry: String,
     texts: RefCell<BTreeMap<String, Option<Rc<str>>>>,
+    /// Where the lines of these files begin.
+    starts: RefCell<BTreeMap<String, Rc<Vec<usize>>>>,
 }
 
 impl<'a> Paper<'a> {
@@ -103,6 +105,7 @@ impl<'a> Paper<'a> {
             names,
             entry: entry.to_string_lossy().replace('\\', "/"),
             texts: RefCell::default(),
+            starts: RefCell::default(),
         }
     }
 
@@ -121,8 +124,35 @@ impl<'a> Paper<'a> {
 
     pub(super) fn line(&self, file: &str, line: u32) -> Option<String> {
         let text = self.text(file)?;
-        let line = text.lines().nth(line.checked_sub(1)? as usize)?;
-        Some(line.to_string())
+        let from = *self.starts(file).get(line.checked_sub(1)? as usize)?;
+        text[from..].lines().next().map(str::to_string)
+    }
+
+    fn starts(&self, file: &str) -> Rc<Vec<usize>> {
+        if let Some(known) = self.starts.borrow().get(file) {
+            return known.clone();
+        }
+        let found = Rc::new(self.text(file).map_or_else(Vec::new, |text| starts(&text)));
+        let mut known = self.starts.borrow_mut();
+        known.insert(file.to_string(), found.clone());
+        found
+    }
+
+    /// Whether `_` can be a character like others in the paper.
+    pub(super) fn has_plain_scripts(&self) -> bool {
+        let files = self.files(&["tex", "sty", "cls"]);
+        files.iter().any(|file| {
+            self.text(file).is_some_and(|text| {
+                let mut lines = text.lines().map(code);
+                lines.any(|line| {
+                    let loads = ["\\usepackage", "\\RequirePackage"];
+                    let mut words = line.split(['{', '}', ',', ' ']);
+                    loads.iter().any(|word| line.contains(word))
+                        && words.any(|word| word == "underscore")
+                        || line.contains("\\catcode")
+                })
+            })
+        })
     }
 
     /// `what` on a line: the last one that ends at most at the byte `end`, or
@@ -189,7 +219,7 @@ impl<'a> Paper<'a> {
 
     pub(super) fn last_line(&self, file: &str) -> u32 {
         self.text(file)
-            .map_or(0, |text| text.lines().count() as u32)
+            .map_or(0, |_| self.starts(file).len() as u32)
     }
 
     /// Where a command of the author has itself in its own definition, if this
@@ -266,6 +296,13 @@ impl<'a> Paper<'a> {
         found.sort();
         found
     }
+}
+
+/// Where the lines of a text begin.
+fn starts(text: &str) -> Vec<usize> {
+    let ends = text.match_indices('\n').map(|(end, _)| end + 1);
+    let starts = std::iter::once(0).chain(ends);
+    starts.filter(|start| *start < text.len()).collect()
 }
 
 /// Where `what` begins in a text. A name must not go on behind it.
