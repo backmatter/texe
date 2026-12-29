@@ -1,7 +1,7 @@
 {
-  "version": "0.1.4",
+  "version": "0.1.5",
   "source": "https://citet.eu/api/shipout-runtime",
-  "module": "8457cbe79b09f8bf3d840ae8945825fc18d364e8467b96785b1179351ed5c782",
-  "cold": "1ba0995d28cd75d048d5c59ae6fe3c450c5d2998a33009d69495067f7a183c27",
-  "index": "3e42b68e2875096fded78dffad3fdea8ab68c2434d87b03e1304ae52cb00fb67"
+  "module": "8d2bad4ccab69a8079953743758b508acbdc351173d46601422e96d83e1a7bbf",
+  "cold": "07aace2be9d7aa5cdf2f747768b584a5ce04b66ae84a442d38f0f38fac395a99",
+  "index": "be4f75c8d7d0186ef7238f6920b09226d0243abe51af156d5481fca4c739723c"
 }

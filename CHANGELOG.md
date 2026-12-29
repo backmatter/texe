@@ -6,6 +6,19 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.18](https://github.com/backmatter/texe/compare/v0.1.17...v0.1.18) - 2026-12-29
+
+### Added
+- Name the mistakes that pdfLaTeX, XeLaTeX and LuaLaTeX report with the codes and words of Shipout, such as open formulas, braces and environments, and tables with too many columns. Without a proof in the source, the message stays general
+- Write the state of a build and the folder of its paths into `.texe/build/output/<entry>.diagnostics.json`, so an editor can show what a build outside of it found
+
+### Changed
+- Ship Shipout 0.1.5, which looks for the mistake itself and reads on after it, so one build shows all the real mistakes
+
+### Fixed
+- Open the PDF beside the text again with Citet 0.1.11, which renamed its settings
+- Do not blame verbatim parts, code, addresses or skipped text for a mistake
+
 ## [0.1.17](https://github.com/backmatter/texe/compare/v0.1.16...v0.1.17) - 2026-12-28
 
 ### Changed
