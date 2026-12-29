@@ -128,6 +128,14 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
         if let Some(cause) = facts.last_mut().filter(|_| stopped) {
             cause.line = cause.line.or(fact.line);
             cause.file = cause.file.take().or(fact.file);
+        } else if fact.text.starts_with("job aborted")
+            && facts.last().is_some_and(|cause| {
+                ["File ended while ", "Incomplete \\if"]
+                    .iter()
+                    .any(|start| cause.text.starts_with(start))
+            })
+        {
+            // TeX has already said that it has read all of the file.
         } else {
             facts.push(fact);
         }
@@ -489,6 +497,10 @@ impl Words<'_> {
             self.unclosed(user, text.starts_with("Paragraph"))?
         } else if text.starts_with("Missing { inserted") {
             self.without_braces()
+        } else if text.starts_with("Please use \\mathaccent")
+            && let Some(found) = self.letter()
+        {
+            found
         } else if text.starts_with("Too many }'s") {
             Diagnostic::error("unmatched-brace", "this `}` closes nothing")
                 .at(self.back("}"), "there is no `{` before it")
@@ -884,6 +896,16 @@ impl Words<'_> {
         ];
         let mut shown = shown.into_iter().filter(|text| !text.is_empty());
         let shown = shown.next().unwrap_or_default().trim_end();
+        // The package `url` says it in this way.
+        if let Some((user, _)) = shown.split_once(" used in a moving argument") {
+            let user = user.rsplit_once("->").map_or(user, |(_, user)| user);
+            return Diagnostic::error(
+                "wrong-place",
+                format!("`{user}` cannot have a `%` or `#` in a heading or a caption"),
+            )
+            .at(self.first(user), "this address has one")
+            .help(MOVING);
+        }
         let name = shown.rfind('\\').and_then(|from| command(&shown[from..]));
         let Some(name) = name else {
             return Diagnostic::error("undefined-command", "a command is not defined").help(
@@ -1127,8 +1149,28 @@ impl Words<'_> {
         self.structure.second_script(self.here()?, mark)
     }
 
+    /// A letter such as `ü` that TeX has just read in a formula. It is an accent for
+    /// TeX, or a command.
+    fn letter(&self) -> Option<Diagnostic> {
+        let at = self.point?;
+        let line = self.paper.line(&at.file, at.line)?;
+        let end = at.end?;
+        let last = line.get(..end)?.chars().next_back();
+        let letter = last.filter(|c| !c.is_ascii() && c.is_alphabetic())?;
+        let from = end - letter.len_utf8();
+        let here = self.paper.part(&at.file, at.line, from, end);
+        let message = format!("`{letter}` is text, which a formula cannot have");
+        let found = Diagnostic::error("wrong-place", message)
+            .at(here, "a formula is open here")
+            .help("write text in a formula as `\\text{...}`, with `\\usepackage{amsmath}`");
+        Some(found)
+    }
+
     /// A command that needs a group has none.
     fn without_braces(&self) -> Diagnostic {
+        if let Some(found) = self.letter() {
+            return found;
+        }
         let script = self.here().and_then(|at| self.structure.bare_script(at));
         if let Some((mark, name, here)) = script {
             return Diagnostic::error(
@@ -1294,7 +1336,8 @@ impl Words<'_> {
         open.retain(|(brace, _)| *brace >= begin);
         if is_brace && open.first().is_none_or(|(brace, _)| *brace != begin) {
             // The source seems to have an end of it, so it says nothing about it.
-            open = vec![(begin, None)];
+            let user = Structure::new(self.paper, &file).user_at(begin);
+            open = vec![(begin, user)];
         }
         // The user can be something inside of LaTeX.
         let mut braces = open.iter().rev();
@@ -1303,12 +1346,16 @@ impl Words<'_> {
             return self.wrong_columns(user);
         };
         // A comment can hide the end of a brace while another one stays open.
-        let comment = self.paper.hiding(&file, found.0, open.len(), is_brace);
+        let near = open.iter().filter(|(brace, _)| brace.0 == found.0.0);
+        let comment = self.paper.hiding(&file, found.0, near.count(), is_brace);
         let is_hidden =
             |brace| comment.is_none() && self.paper.hiding(&file, brace, 1, is_brace).is_some();
         let structure = Structure::new(self.paper, &file);
         let taken = structure.taken_brace(found.0);
-        let taken = taken.filter(|(brace, _)| !is_hidden(*brace));
+        let taken = taken.filter(|(brace, _)| match comment {
+            Some(_) => brace.0 == found.0.0,
+            None => !is_hidden(*brace),
+        });
         let first = open.first().filter(|_| is_hidden(found.0)).cloned();
         let ((line, from), command) = first.or(taken).unwrap_or_else(|| found.clone());
         let brace = self.paper.part(&file, line, from, from + 1)?;
@@ -1496,6 +1543,10 @@ impl Words<'_> {
         missing_file(self.paper, name, at)
     }
 }
+
+/// What to do with an address that LaTeX writes to other places.
+const MOVING: &str = "define it in the preamble with `\\urldef{\\address}\\url{...}`, and write \
+                      `\\protect\\address` here";
 
 fn is_list(name: &str) -> bool {
     ["itemize", "enumerate", "description"].contains(&name)

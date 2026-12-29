@@ -4001,3 +4001,492 @@ math-outside-math-mode main.tex:3:15 `_` only works in a formula
   here: this text is not in a formula
   help: write `$...$` around the formula, or `\_` for the character itself
   fix: show the character with `\_` at 3:15
+
+=== accentsinargument
+--- main.tex
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\begin{document}
+\textbf{Über die Theorie \emph{foo}
+
+Next paragraph.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{Über die Theorie \emph {foo} \par Next paragraph. \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:4:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{Über die Theorie \emph {foo} \par Next paragraph. \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:4:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+
+=== quotesinargument
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{“Hello world”
+\emph{ok}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{“Hello world” \emph {ok} \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:5:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{“Hello world” \emph {ok} \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:5:1: TeX has read up to here
+  help: add the missing `}`
+
+=== accentsinparagraph
+--- main.tex
+\documentclass{article}
+\newcommand*\mybox[1]{#1}
+\begin{document}
+\mybox{Über die Theorie \emph{foo}
+
+Next paragraph.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+{Über die Theorie \emph {foo}
+./main.tex:5: Paragraph ended before \mybox was complete.
+<to be read again>
+                   \par
+l.5
+--- says
+unclosed-brace main.tex:4:7 the argument of `\mybox` does not end in its paragraph
+  here: this `{` has no matching `}`
+  help: add the missing `}`, or remove the empty line from the argument
+
+=== braceincomment
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{hello % {hello
+world
+
+Next paragraph.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{hello world \par Next paragraph. \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{hello world \par Next paragraph. \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+
+=== timeinargument
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{At 12:30:00 we observed
+
+Next paragraph.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{At 12:30:00 we observed \par Next paragraph. \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{At 12:30:00 we observed \par Next paragraph. \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+
+=== timeinmessage
+--- main.tex
+\documentclass{article}
+\begin{document}
+\typeout{Build at 12:30:00 done}
+\alpha
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 \alpha
+--- says
+math-outside-math-mode main.tex:4:1 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== commentbeforeanother
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{Increase by 50% of total}
+
+\section{Introduction to our very long section title
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{Increase by 50\par \section {Introduction to our very long section t\ETC.
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:23 the argument of `\textbf` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:3:8: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 3:23
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{Increase by 50\par \section {Introduction to our very long section t\ETC.
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:23 the argument of `\textbf` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:3:8: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 3:23
+
+=== addressbeforeanother
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+\textbf{\url|https://example.com/a%20b|}
+
+\section{Intro
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{\url |https://example.com/a\par \section {Intro \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:4:35 the argument of `\textbf` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:4:8: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 4:35
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{\url |https://example.com/a\par \section {Intro \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:4:35 the argument of `\textbf` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:4:8: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 4:35
+
+=== inlineoption
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+Use \lstinline[escapechar=$]|int x = 0;| and \textbf{a_b} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 ...[escapechar=$]|int x = 0;| and \textbf{a_b}
+                                                   here.
+--- says
+math-outside-math-mode main.tex:4:55 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:55
+
+=== inlineoptionandbrace
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+Use \lstinline[escapechar=$]|int x = 0;| and $x + 1} + 2$.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Extra }, or forgotten $.
+l.4 ...nline[escapechar=$]|int x = 0;| and $x + 1}
+                                                   + 2$.
+--- says
+unmatched-brace main.tex:4:52 this `}` closes nothing
+  here: there is no `{` before it
+  help: remove the `}`, or add the missing `{`
+
+=== settingswithspace
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+\lstset {escapechar=$}
+\begin{equation} x + 1} \end{equation}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Extra }, or forgotten $.
+l.5 \begin{equation} x + 1}
+                            \end{equation}
+--- says
+unmatched-brace main.tex:5:23 this `}` closes nothing
+  here: there is no `{` before it
+  help: remove the `}`, or add the missing `{`
+
+=== shortinlineoption
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+\lstMakeShortInline[escapechar=$] |
+Use |int x = 0;| and \textbf{a_b} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+l.5 Use |int x = 0;| and \textbf{a_b}
+                                      here.
+--- says
+math-outside-math-mode main.tex:5:31 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 5:31
+
+=== movingaddress
+--- main.tex
+\documentclass{article}
+\usepackage{listings,url}
+\begin{document}
+\begin{figure}
+\caption{Use \lstinline{foo} and \url{https://example.com/a\%20b}}
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Undefined control sequence.
+\Url Error ->\url used in a moving argument.
+
+l.5 ...{foo} and \url{https://example.com/a\%20b}}
+--- says
+wrong-place main.tex:5:34 `\url` cannot have a `%` or `#` in a heading or a caption
+  here: this address has one
+  help: define it in the preamble with `\urldef{\address}\url{...}`, and write `\protect\address` here
+
+=== rootwithspace
+--- main.tex
+\documentclass{article}
+\begin{document}
+$x^\sqrt {2}$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+l.3 $x^\sqrt
+             {2}$
+--- says
+missing-left-brace main.tex:3:4 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== operatorwithstar
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+$x^\operatorname*{max}$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing { inserted.
+<to be read again>
+                   \let
+l.4 $x^\operatorname
+                    *{max}$
+--- says
+missing-left-brace main.tex:4:4 the script behind `^` starts with `\operatorname` and has no braces
+  here: this needs braces around it
+  help: put `\operatorname` and its argument in braces: `^{\operatorname ...}`
+
+=== settingsbeforegroup
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+\lstset{basicstyle=\ttfamily} {\small $x$ and \alpha}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 ...asicstyle=\ttfamily} {\small $x$ and \alpha
+                                                  }
+--- says
+math-outside-math-mode main.tex:4:47 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== letterinformula
+--- main.tex
+\documentclass{article}
+\begin{document}
+Hier ist $a_ü + b$ und $ö$.
+\end{document}
+--- log of pdflatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \begingroup
+l.3 Hier ist $a_ü
+                   + b$ und $ö$.
+--- says
+wrong-place main.tex:3:13 `ü` is text, which a formula cannot have
+  here: a formula is open here
+  help: write text in a formula as `\text{...}`, with `\usepackage{amsmath}`
+
+=== lettersinname
+--- main.tex
+\documentclass{article}
+\begin{document}
+Ein Maß größe_änderung ist $a$ groß.
+
+Eine zweite x_größe hier.
+\end{document}
+--- log of pdflatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 Ein Maß größe_
+                     änderung ist $a$ groß.
+--- says
+math-outside-math-mode main.tex:3:14 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:14
+--- log of xelatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 Ein Maß größe_
+                  änderung ist $a$ groß.
+--- says
+math-outside-math-mode main.tex:3:14 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:14

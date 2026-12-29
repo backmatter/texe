@@ -72,7 +72,10 @@ pub(crate) fn file_and_line(line: &str) -> Option<(&str, u32, &str)> {
         let rest = after[digits..].strip_prefix(':')?;
         let file = line[..index].trim();
         let number = after[..digits].parse().ok()?;
-        (!file.is_empty()).then_some((file, number, rest.trim()))
+        // `12:30:00` in a text is no place.
+        let is_file = file.rsplit(['/', '\\']).next()?.contains('.');
+        let is_end = rest.is_empty() || rest.starts_with(' ');
+        (is_file && is_end).then_some((file, number, rest.trim()))
     })
 }
 

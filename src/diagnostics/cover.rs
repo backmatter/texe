@@ -66,14 +66,24 @@ const UNMARKING: [&str; 3] = [
     "\\lstDeleteShortInline",
 ];
 
-/// Commands whose settings are no text, even if they have a `$` in them.
-const SETTING: [&str; 6] = [
-    "\\lstset",
-    "\\lstdefinestyle",
-    "\\lstdefinelanguage",
-    "\\lstnewenvironment",
-    "\\fvset",
-    "\\setminted",
+/// Commands whose settings are no text, even if they have a `$` in them, and how many
+/// arguments they have at least.
+const SETTING: [(&str, usize); 6] = [
+    ("\\lstset", 1),
+    ("\\lstdefinestyle", 2),
+    ("\\lstdefinelanguage", 2),
+    ("\\lstnewenvironment", 3),
+    ("\\fvset", 1),
+    ("\\setminted", 1),
+];
+
+/// Commands with such settings as their option, besides those of [`inline`].
+const OPTIONS: [&str; 5] = [
+    "\\lstinputlisting",
+    "\\inputminted",
+    "\\mint",
+    "\\VerbatimInput",
+    "\\verbatiminput",
 ];
 
 /// Commands with the code of a character, after a backquote.
@@ -150,12 +160,23 @@ enum Until {
     End(String),
     /// The end of `alltt`, in which commands and braces still work.
     AllTt,
-    /// The end of some groups in a row, with so many open braces.
-    Groups(usize),
+    /// The end of some arguments.
+    Groups(Groups),
     /// `\fi`, behind the ends of so many other conditionals.
     Fi(usize),
     /// Nowhere: the document has ended.
     Never,
+}
+
+/// The arguments of a command that are covered.
+#[derive(Clone, Copy)]
+struct Groups {
+    /// How many braces are open.
+    open: usize,
+    /// How many arguments have not ended.
+    left: usize,
+    /// Whether there can be one more: `\lstdefinelanguage{a}[b]{c}{...}`.
+    more: bool,
 }
 
 impl Covers {
@@ -323,16 +344,20 @@ impl Covers {
         let is_mark = MARKING.contains(&name);
         if is_skipping(name, behind) && !is_named() && Until::Fi(0).ends_in(behind, next) {
             state.until = Some(Until::Fi(0));
-        } else if SETTING.contains(&name)
-            && behind.starts_with(['{', '['])
-            && Until::Groups(0).ends_in(behind, next)
-        {
-            state.until = Some(Until::Groups(0));
+        } else if let Some(groups) = settings(name, behind, next) {
+            state.until = Some(Until::Groups(groups));
+        } else if OPTIONS.contains(&name) {
+            let end = behind.len() - option(behind.trim_start()).1.len();
+            hide_option(&behind[..end], to);
+            return (from + end, false);
         } else if is_mark || UNMARKING.contains(&name) {
             if let Some((mark, end)) = mark(behind) {
                 state.marks.retain(|other| *other != mark);
                 state.marks.extend(is_mark.then_some(mark));
-                to.push_str(&behind[..end]);
+                // The mark itself stands behind the option.
+                let option = option(behind.trim_start_matches('*').trim_start()).1.len();
+                hide_option(&behind[..behind.len() - option], to);
+                to.push_str(&behind[behind.len() - option..end]);
                 return (from + end, false);
             }
         } else if CODES.contains(&name) {
@@ -348,7 +373,7 @@ impl Covers {
             let is_read = state.braces.last() == Some(&true);
             let text = if is_read { code(behind) } else { behind };
             if let Some((begin, end)) = inline(name, text) {
-                to.push_str(&text[..begin]);
+                hide_option(&text[..begin], to);
                 if is_read {
                     hide_signs(&text[begin..end], to);
                 } else {
@@ -475,7 +500,7 @@ impl Until {
             Self::End(end) => return text.find(end.as_str()),
             Self::AllTt => return text.find("\\end{alltt}"),
             Self::Never => return None,
-            Self::Groups(open) => return end_of_groups(code(text), open),
+            Self::Groups(groups) => return end_of_groups(code(text), groups),
             Self::Fi(open) => open,
         };
         let text = code(text);
@@ -495,17 +520,37 @@ impl Until {
     }
 }
 
-/// Where some groups in a row end. Before the first one can be an option.
-fn end_of_groups(text: &str, open: &mut usize) -> Option<usize> {
+/// The arguments of a command of [`SETTING`], if all of them have an end.
+fn settings(name: &str, behind: &str, next: &str) -> Option<Groups> {
+    let (_, left) = *SETTING.iter().find(|(other, _)| *other == name)?;
+    let groups = Groups {
+        open: 0,
+        left,
+        more: name == "\\lstdefinelanguage",
+    };
+    // They can begin on the next line.
+    let text = code(behind).trim();
+    let text = if text.is_empty() { next } else { text };
+    let begins = text.trim_start().starts_with(['{', '[']);
+    (begins && Until::Groups(groups).ends_in(behind, next)).then_some(groups)
+}
+
+/// Where the arguments of a command end. Before each can be an option.
+fn end_of_groups(text: &str, groups: &mut Groups) -> Option<usize> {
     let mut escaped = false;
     for (at, c) in text.char_indices() {
         match c {
             _ if escaped => escaped = false,
             '\\' => escaped = true,
-            '{' => *open += 1,
+            '{' => groups.open += 1,
             '}' => {
-                *open = open.saturating_sub(1);
-                if *open == 0 && !text[at + 1..].trim_start().starts_with(['{', '[']) {
+                groups.open = groups.open.saturating_sub(1);
+                if groups.open > 0 {
+                    continue;
+                }
+                groups.left = groups.left.saturating_sub(1);
+                let more = groups.more && text[at + 1..].trim_start().starts_with(['{', '[']);
+                if groups.left == 0 && !more {
                     return Some(at + 1);
                 }
             }
@@ -613,6 +658,20 @@ fn argument(text: &str) -> Option<(&str, usize)> {
     let inside = text.trim_start().strip_prefix('{')?;
     let (argument, rest) = inside.split_once('}')?;
     Some((argument, text.len() - rest.len()))
+}
+
+/// Cover the values of the option in a text, if it has one.
+fn hide_option(text: &str, to: &mut String) {
+    let from = text.find('[').unwrap_or(text.len());
+    to.push_str(&text[..from]);
+    if let (Some(option), rest) = option(&text[from..]) {
+        to.push('[');
+        hide_values(option, to);
+        to.push(']');
+        to.push_str(rest);
+    } else {
+        to.push_str(&text[from..]);
+    }
 }
 
 fn hide(text: &str, to: &mut String) {

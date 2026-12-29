@@ -627,6 +627,12 @@ impl<'s> Structure<'s> {
         None
     }
 
+    /// The command that the argument at a brace belongs to.
+    pub fn user_at(&self, brace: Point) -> Option<String> {
+        let mut pieces = self.pieces.iter();
+        self.user_of(pieces.position(|piece| piece.at == brace)?)
+    }
+
     /// The command that the argument at a brace belongs to. Other arguments and
     /// a star can stand between them.
     fn user_of(&self, brace: usize) -> Option<String> {
