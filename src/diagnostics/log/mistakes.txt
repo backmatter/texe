@@ -2139,3 +2139,97 @@ math-outside-math-mode main.tex:4:19 `_` only works in a formula
   here: this text is not in a formula
   help: write `$...$` around the formula, or `\_` for the character itself
   fix: show the character with `\_` at 4:19
+
+=== dollarequation
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+Take $x and $y$ of
+\begin{equation}
+a = b
+\end{equation}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: LaTeX Error: Bad math environment delimiter.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.5 \begin{equation}
+--- says
+unclosed-math main.tex:4:15 a formula begins, but does not end
+  here: TeX is in the formula that begins here
+  main.tex:5:1: `equation` does not work in a formula
+  help: look for a `$` without a partner in this paragraph: it can be before this one, because TeX pairs them from the beginning
+
+=== dollaralign
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+Take $x and $y$ of
+\begin{align}
+a &= b
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Package amsmath Error: \begin{align} allowed only in paragraph mode.
+
+See the amsmath package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.5 \begin{align}
+--- says
+unclosed-math main.tex:4:15 a formula begins, but does not end
+  here: TeX is in the formula that begins here
+  main.tex:5:1: `align` does not work in a formula
+  help: look for a `$` without a partner in this paragraph: it can be before this one, because TeX pairs them from the beginning
+
+=== dollarscript
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+Let $a, and $T_0$ be numbers.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 Let $a, and $T_
+                   0$ be numbers.
+--- says
+math-outside-math-mode main.tex:4:15 `_` only works in a formula
+  here: this text is not in a formula
+  help: look for a `$` without a partner before this, in the same paragraph
+
+=== equationinside
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{equation}
+\begin{equation}
+a = b
+\end{equation}
+\end{equation}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: LaTeX Error: Bad math environment delimiter.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.5 \begin{equation}
+--- says
+math-mode-mismatch main.tex:5:1 `equation` does not work in a formula or in a line of text
+  here: this begins a formula of its own
+  help: end the formula or the box before it, or use `aligned`, `gathered` or `split` inside of a formula

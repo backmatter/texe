@@ -679,6 +679,16 @@ impl<'s> Structure<'s> {
         pieces.filter(|piece| piece.text == "$").count()
     }
 
+    /// Whether a `$` is missing in the paragraph up to a place, or one is too
+    /// many. TeX then takes the text between two formulas for one, and the
+    /// formulas for text.
+    pub fn is_shifted(&self, at: Point) -> bool {
+        let from = self.paragraph(at.0);
+        let pieces = self.pieces.iter().skip_while(|piece| piece.at.0 < from);
+        let mut before = pieces.take_while(|piece| piece.at < at);
+        self.dollars(at.0) % 2 == 1 && before.any(|piece| piece.text == "$")
+    }
+
     /// Whether the author has begun a formula before a place.
     pub fn is_math(&self, at: Point) -> bool {
         let mut around = self.outline.around(at);

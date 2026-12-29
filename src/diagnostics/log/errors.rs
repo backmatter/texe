@@ -743,6 +743,8 @@ impl Words<'_> {
                         "define it with `\\definecolor{{{name}}}{{RGB}}{{0,0,0}}`; the options \
                      `dvipsnames` and `svgnames` of `xcolor` add more names"
                     ))
+            } else if let Some(found) = self.begins_formula(text) {
+                found
             } else if text.starts_with("Bad math environment delimiter") {
                 Diagnostic::error(
                     "math-mode-mismatch",
@@ -941,9 +943,12 @@ impl Words<'_> {
             )
             .at(here.clone(), "this text is not in a formula");
             // With one `$` too few, the formula has the wrong end.
-            let point = self.point;
-            if point.is_some_and(|at| self.structure.dollars(at.line) % 2 == 1) {
-                return found.help("look for a `$` without a partner in this paragraph");
+            let at = here
+                .as_ref()
+                .map(|here| (here.line, here.column as usize - 1));
+            if at.is_some_and(|at| self.structure.is_shifted(at)) {
+                return found
+                    .help("look for a `$` without a partner before this, in the same paragraph");
             }
             return found
                 .help(format!(
@@ -1000,6 +1005,32 @@ impl Words<'_> {
         found
             .at(Some(open), format!("this `{mark}` has no partner"))
             .help("close the formula in the same paragraph, or write `\\$` for a dollar sign")
+    }
+
+    /// An environment that is a formula of its own begins where none can.
+    fn begins_formula(&self, text: &str) -> Option<Diagnostic> {
+        if !text.starts_with("Bad math environment delimiter")
+            && !text.contains("allowed only in paragraph mode")
+        {
+            return None;
+        }
+        let at = self.here()?;
+        let line = self.paper.text(&self.point?.file)?;
+        let line = line.lines().nth(at.0 as usize - 1)?.trim_start();
+        let name = between(line.strip_prefix("\\begin")?, "{", "}")?;
+        let here = self.back(&format!("\\begin{{{name}}}"));
+        let from = here.as_ref().map_or(at, |here| (here.line, 0));
+        let open = self.structure.open_math(from);
+        if let Some((open, mark)) = open {
+            let label = format!("`{name}` does not work in a formula");
+            return Some(self.open_formula(open, mark).related(here, label));
+        }
+        let message = format!("`{name}` does not work in a formula or in a line of text");
+        let found = Diagnostic::error("math-mode-mismatch", message);
+        Some(found.at(here, "this begins a formula of its own").help(
+            "end the formula or the box before it, or use `aligned`, `gathered` or `split` inside \
+             of a formula",
+        ))
     }
 
     /// `Command \item invalid in math mode`.
