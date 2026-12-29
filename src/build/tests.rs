@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build::artifact::{BuildTimestamp, build_timestamp, publish_artifact};
 use crate::build::engine::{
-    engine_interaction_arguments, write_generated_inputs, write_system_fontconfig,
+    engine_interaction_arguments, entry_argument, write_generated_inputs, write_system_fontconfig,
 };
 use crate::build::environment::{EngineEnvironmentContext, engine_environment};
 use crate::build::filesystem::{
@@ -284,6 +284,20 @@ fn engine_environment_pins_every_observable_clock() {
         environment.get("max_print_line").map(String::as_str),
         Some("10000")
     );
+    // An error shows as much of the text around it as TeX allows.
+    for (name, value) in [("error_line", "254"), ("half_error_line", "127")] {
+        assert_eq!(environment.get(name).map(String::as_str), Some(value));
+    }
+}
+
+#[test]
+fn engines_show_the_text_around_an_error_of_the_entry() {
+    let argument = |entry: &str| entry_argument(entry.as_ref()).into_string().unwrap();
+    assert_eq!(
+        argument("paper/main.tex"),
+        "\\errorcontextlines=50 \\csname @@input\\endcsname paper/main.tex"
+    );
+    assert!(argument("my paper/main.tex").ends_with("\\endcsname \"my paper/main.tex\""));
 }
 
 #[test]

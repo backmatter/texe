@@ -1,17 +1,257 @@
 //! TeX reads an argument as a whole before it looks at what is in it. The place that it
-//! names is then behind the argument, and only the text can show which of several
-//! things in it is wrong. Without a proof, nothing is.
+//! names is then behind the argument. Only what TeX has yet to read of it proves which
+//! of several things in it is wrong. Without this proof, nothing is.
 
-use super::cover::TAKING;
 use super::source::{code, command};
 
+/// What TeX has read last and reads next, as far as it comes from an argument or a macro
+/// and not from the file itself.
+#[derive(Debug, Default)]
+pub(super) struct Around {
+    read: String,
+    unread: String,
+}
+
+/// A character that a cover hides.
+const HIDDEN: char = '\u{1}';
+/// Here TeX shows no more.
+const CUT: char = '\u{2}';
+/// Characters outside of ASCII, which an engine can show as `^^c3`.
+const OTHER: char = '\u{80}';
+
+impl Around {
+    /// The tokens as TeX shows them, those that it has read and the next ones. A list that
+    /// is too long has `...` instead of its end. `read` can be empty if nobody knows it.
+    pub fn new<'t>(read: &str, unread: impl IntoIterator<Item = &'t str>) -> Self {
+        let mut next = String::new();
+        for part in unread {
+            let whole = part.strip_suffix("...");
+            next += &tokens(whole.unwrap_or(part));
+            next.extend(whole.map(|_| CUT));
+        }
+        Self {
+            read: tokens(read),
+            unread: next,
+        }
+    }
+
+    /// What is unread, but not the copies of an argument for the table of contents or the
+    /// head of a page, which say nothing.
+    fn without_copies(&self, argument: &str) -> String {
+        let copies = [argument, last_group(argument), behind_arguments(argument)];
+        copies.iter().fold(self.unread.clone(), |unread, copy| {
+            without(&unread, tokens(copy).trim_matches('\n'))
+        })
+    }
+
+    /// Whether TeX has stopped at this part of an argument. It has read the sign or the
+    /// command, or also the arguments of the command, but not what is behind them.
+    fn is_at(&self, unread: &str, argument: &str, from: usize, to: usize) -> bool {
+        let is_sign = !argument[from..].starts_with('\\');
+        let word = if is_sign {
+            word_before(&argument[..from]).len()
+        } else {
+            0
+        };
+        let shown = tokens(&argument[from - word..to]);
+        let is_read = !is_sign || {
+            let read = self.read.trim_start_matches("...");
+            read.ends_with(&*shown) || read.len() < shown.len() && shown.ends_with(read)
+        };
+        let is_next = |behind: &str| {
+            let (inner, outer) = behind.split_at(end_of_group(behind));
+            let rest = fits(unread, &tokens(inner), 0);
+            rest.is_some_and(|rest| is_ahead(rest, outer))
+        };
+        let behind = &argument[to..];
+        let arguments = match &argument[from..to] {
+            "\\verb" => behind_code(behind),
+            _ => behind_arguments(behind),
+        };
+        // One of them can be without braces.
+        let is_bare = arguments.len() == behind.trim_start_matches([' ', '*', '\n']).len();
+        let is_later = |behind: &str| !is_sign && is_ahead(unread, behind);
+        let is_here = is_read && is_next(behind)
+            || is_later(arguments)
+            || is_bare && is_later(behind_token(arguments));
+        // Another one like this can still be to come.
+        let own = || tokens(&argument[from - word..]);
+        is_here && find(unread, &own(), shown.chars().count()).is_none()
+    }
+}
+
+/// A text as TeX shows its tokens, but without spaces, with one `#` for each pair, and with
+/// a line feed for the end of a paragraph.
+fn tokens(text: &str) -> String {
+    let mut found = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let hex = rest.strip_prefix("^^").and_then(|hex| hex.get(..2));
+        let is_byte = hex.is_some_and(|hex| u8::from_str_radix(hex, 16).is_ok_and(|b| b > 127));
+        if let Some(behind) = rest.strip_prefix("^^M") {
+            rest = behind;
+        } else if is_byte || !c.is_ascii() {
+            rest = &rest[if is_byte { 4 } else { c.len_utf8() }..];
+            if !found.ends_with(OTHER) {
+                found.push(OTHER);
+            }
+        } else if c.is_whitespace() {
+            let behind = rest.trim_start();
+            let lines = rest[..rest.len() - behind.len()].matches('\n').count();
+            found.extend((lines > 1).then_some('\n'));
+            rest = behind;
+        } else if command(rest) == Some("\\par") {
+            found.push('\n');
+            rest = &rest["\\par".len()..];
+        } else {
+            if c != '#' || !found.ends_with('#') {
+                found.push(c);
+            }
+            rest = &rest[1..];
+        }
+    }
+    found
+}
+
+/// What follows if some tokens begin with others. Where TeX shows no more, at least so
+/// many of them must have been there.
+fn fits<'t>(text: &'t str, start: &str, least: usize) -> Option<&'t str> {
+    let (mut rest, mut start) = (text, start);
+    let mut count = 0;
+    while let Some(c) = start.chars().next() {
+        if rest.starts_with(CUT) {
+            return (count >= least).then_some(rest);
+        }
+        if c == HIDDEN {
+            // Some of them can be spaces, which TeX does not show here.
+            let behind = start.trim_start_matches(HIDDEN);
+            let most = start.len() - behind.len();
+            let ends = rest.char_indices().map(|(at, _)| at).chain([rest.len()]);
+            let ends = ends.take(most + 1).collect::<Vec<_>>();
+            let least = least.saturating_sub(count + most);
+            let mut ends = ends.into_iter().rev();
+            return ends.find_map(|end| fits(&rest[end..], behind, least));
+        }
+        rest = rest.strip_prefix(c)?;
+        start = &start[c.len_utf8()..];
+        count += 1;
+    }
+    Some(rest)
+}
+
+/// What follows the first place of some tokens in others.
+fn find<'t>(text: &'t str, what: &str, least: usize) -> Option<&'t str> {
+    let mut places = text.char_indices();
+    places.find_map(|(at, _)| fits(&text[at..], what, least))
+}
+
+/// Some tokens without all places of others.
+fn without(text: &str, what: &str) -> String {
+    let mut found = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let behind = fits(rest, what, usize::MAX).filter(|_| !what.is_empty());
+        rest = behind.unwrap_or_else(|| {
+            found.push(c);
+            &rest[c.len_utf8()..]
+        });
+    }
+    found
+}
+
+/// Whether TeX has yet to read all parts of a text between its braces. A macro can put
+/// something of its own between them.
+fn is_ahead(unread: &str, text: &str) -> bool {
+    let mut rest = unread;
+    let mut parts = text.split(['{', '}']).map(tokens);
+    parts.all(|part| {
+        let behind = find(rest, &part, 0).or(part.is_empty().then_some(rest));
+        rest = behind.unwrap_or_default();
+        behind.is_some()
+    })
+}
+
+/// The characters at the end of a text that TeX surely reads as they are.
+fn word_before(text: &str) -> &str {
+    let is_plain = |c: char| c.is_ascii_graphic() && !"\\{}$&#^_~%*]|".contains(c) || c == ' ';
+    let from = text.trim_end_matches(is_plain).len();
+    let Some(before) = text[..from].strip_suffix('\\') else {
+        return &text[from..];
+    };
+    // The letters behind a backslash are a command, which can take the next one.
+    let name = command(&text[before.len()..]).map_or(1, str::len);
+    let behind = text.get(before.len() + name..).unwrap_or_default();
+    behind.trim_start().get(1..).unwrap_or_default()
+}
+
+/// What is in the last argument, if a text has more than one.
+fn last_group(text: &str) -> &str {
+    let mut open = Vec::new();
+    let mut signs = text.bytes().enumerate();
+    while let Some((at, sign)) = signs.next() {
+        match sign {
+            b'\\' => drop(signs.next()),
+            b'{' => open.push(at + 1),
+            b'}' => drop(open.pop()),
+            _ => {}
+        }
+    }
+    &text[open.pop().unwrap_or(0)..]
+}
+
+/// Where the group ends that is open before a text.
+fn end_of_group(text: &str) -> usize {
+    let mut depth = 0;
+    let mut signs = text.bytes().enumerate();
+    while let Some((at, sign)) = signs.next() {
+        match sign {
+            b'\\' => drop(signs.next()),
+            b'{' => depth += 1,
+            b'}' if depth == 0 => return at,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// A text without the arguments at its beginning.
+fn behind_arguments(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        rest = rest.trim_start_matches([' ', '*', '\n']);
+        rest = if let Some(inner) = rest.strip_prefix('{') {
+            inner[end_of_group(inner)..].strip_prefix('}').unwrap_or("")
+        } else if let Some((_, behind)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            behind
+        } else {
+            return rest;
+        };
+    }
+}
+
+/// A text without the code of a `\verb` at its beginning.
+fn behind_code(text: &str) -> &str {
+    let code = text.strip_prefix('*').unwrap_or(text);
+    let mark = code.chars().next();
+    let rest = mark.and_then(|mark| code[mark.len_utf8()..].split_once(mark));
+    rest.map_or("", |(_, behind)| behind)
+}
+
+/// A text without its first token.
+fn behind_token(text: &str) -> &str {
+    let first = text.chars().next().map_or(0, char::len_utf8);
+    &text[command(text).map_or(first, str::len)..]
+}
+
 /// Which of these places on a line TeX complains about, by the text up to the point where
-/// it is. What it has just read is the one. In an argument, it is the first one that
-/// is wrong by itself, because TeX has stopped there.
+/// it is. What it has just read is the one. In an argument, it is the one that `around`
+/// proves.
 pub(super) fn culprit(
     read: &str,
     places: &[usize],
     length: usize,
+    around: Option<&Around>,
     is_wrong: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let behind = |at: usize| read.get(at + length..).unwrap_or_default();
@@ -19,30 +259,45 @@ pub(super) fn culprit(
     if behind(last).trim().is_empty() || is_call(behind(last)) && is_wrong(last) {
         return Some(last);
     }
-    // A command is wrong wherever TeX reads it, but not a sign.
-    let is_sign = !read[last..].starts_with('\\');
-    let users = |from: usize, at: usize| {
-        let mut users = users(&read[from..at]);
-        users.retain(|user| is_sign || is_defining(user));
-        users
-    };
-    let is_key = |from: usize, at: usize| {
-        users(from, at).iter().any(|user| is_key(user))
-            || read[at..].starts_with('#') && defining(without_parameters(&read[..at])).is_some()
-    };
-    if let Some((from, _)) = last_argument(read).filter(|(_, end)| last < *end) {
-        let inside = places.iter().filter(|at| **at >= from);
-        let mut inside = inside.filter(|at| !is_key(from, **at) && is_wrong(**at));
-        let first = *inside.next()?;
-        // Nobody knows what another command does with its argument.
-        let is_clear = || {
-            let users = users(from, first);
-            users.iter().all(|user| is_of_text(user))
-        };
-        return (inside.next().is_none() || is_clear()).then_some(first);
+    // TeX has said this name itself, and it is there only once.
+    let is_name = read[last..].starts_with(|c: char| c.is_ascii_alphanumeric());
+    if is_name && places.len() == 1 {
+        return Some(last);
+    }
+    if let Some((from, end)) = last_argument(read).filter(|(_, end)| last < *end) {
+        let mut places = places.iter().map(|at| (*at, *at + length));
+        return only(&mut places, read, (from, end), around?).map(|(at, _)| at);
     }
     // Without another command, nothing else can say it.
-    (!behind(last).contains(['\\', '$']) && !is_key(0, last) && is_wrong(last)).then_some(last)
+    (!behind(last).contains(['\\', '$']) && is_wrong(last)).then_some(last)
+}
+
+/// The one of these places at which TeX has stopped in an argument.
+fn only(
+    places: &mut dyn Iterator<Item = (usize, usize)>,
+    read: &str,
+    (from, end): (usize, usize),
+    around: &Around,
+) -> Option<(usize, usize)> {
+    // It has read all of the argument and goes on in the file.
+    if around.unread.is_empty() && !read[end + 1..].trim().is_empty() {
+        return None;
+    }
+    // Who reads an environment as a whole leaves out its beginning and its end.
+    let body = || {
+        let (name, _) = read[from..].strip_prefix("\\begin{")?.split_once('}')?;
+        let begin = from + "\\begin{}".len() + name.len();
+        Some((begin, begin + read.get(begin..end)?.rfind("\\end")?))
+    };
+    let (from, end) = body().unwrap_or((from, end));
+    let argument = &read[from..end];
+    let unread = around.without_copies(argument);
+    let is_at = |(at, to): &(usize, usize)| {
+        *at >= from && *to <= end && around.is_at(&unread, argument, at - from, to - from)
+    };
+    let mut places = places.filter(is_at);
+    let found = places.next()?;
+    places.next().is_none().then_some(found)
 }
 
 /// The commands in whose arguments the end of a text is, from the outside. One is empty
@@ -108,39 +363,6 @@ fn defining(text: &str) -> Option<&str> {
     is_defining(found).then_some(found)
 }
 
-/// Whether the argument of a command is no text for the page, but a key, the name of a file,
-/// a definition or a formula.
-fn is_key(user: &str) -> bool {
-    const KEYS: [&str; 20] = [
-        "\\begin",
-        "\\end",
-        "\\label",
-        "\\input",
-        "\\include",
-        "\\includegraphics",
-        "\\includepdf",
-        "\\includestandalone",
-        "\\subfile",
-        "\\import",
-        "\\subimport",
-        "\\graphicspath",
-        "\\detokenize",
-        "\\ensuremath",
-        "\\string",
-        "\\bibliography",
-        "\\addbibresource",
-        "\\index",
-        "\\url",
-        "\\path",
-    ];
-    let small = user.to_ascii_lowercase();
-    KEYS.contains(&user)
-        || is_defining(user)
-        || small.ends_with("ref") && small != "\\hyperref"
-        || small.starts_with("\\gls")
-        || small.contains("cite")
-}
-
 /// Whether a command defines one, so that TeX does not use what is in its arguments.
 fn is_defining(user: &str) -> bool {
     const PRIMITIVES: [&str; 4] = ["\\def", "\\gdef", "\\edef", "\\xdef"];
@@ -153,20 +375,6 @@ fn is_defining(user: &str) -> bool {
     ];
     let small = user.to_ascii_lowercase();
     PRIMITIVES.contains(&user) || ENDS.iter().any(|end| small.ends_with(end))
-}
-
-/// Whether the definition of a command does this with its argument.
-pub(super) fn defines_key(definition: &str) -> bool {
-    let mut places = definition.match_indices("#1").map(|(at, _)| at);
-    places.any(|at| {
-        let before = &definition[..at];
-        is_in_formula(before) || users(before).iter().any(|user| is_key(user))
-    })
-}
-
-/// Whether a command surely puts its argument on the page. An empty name is a group.
-fn is_of_text(user: &str) -> bool {
-    user.is_empty() || TAKING.contains(&user)
 }
 
 /// Where the arguments begin and end that TeX has read last, by the text up to it. One that
@@ -251,6 +459,13 @@ impl Seen {
         Self { text, first }
     }
 
+    /// The same without a cover.
+    pub fn written(&self, line: impl Fn(u32) -> Option<String>) -> Option<String> {
+        let lines = (self.first..).zip(self.text.split('\n'));
+        let lines = lines.map(|(number, seen)| Some(line(number)?.get(..seen.len())?.to_owned()));
+        Some(lines.collect::<Option<Vec<_>>>()?.join("\n"))
+    }
+
     /// The line and the byte there of a place in the text.
     pub fn point(&self, at: usize) -> (u32, usize) {
         let before = &self.text[..at];
@@ -284,6 +499,7 @@ pub(super) fn is_in_formula(text: &str) -> bool {
 /// nothing else that could.
 pub(super) fn last_call(
     read: &str,
+    around: Option<&Around>,
     uses: impl Fn(&str) -> bool,
     is_wrong: impl Fn(usize) -> bool,
 ) -> Option<(usize, usize)> {
@@ -309,17 +525,26 @@ pub(super) fn last_call(
     };
     let is_user = |&&(from, to): &&(usize, usize)| is_wrong(from) && uses(&read[from..to]);
     let last = calls.iter().rev().filter(is_last);
-    let from = last_argument(read);
-    let inside = |(at, _): &&(usize, usize)| from.is_some_and(|(from, _)| *at >= from);
-    let found = { last.clone() }.find(is_user);
-    let found = found.or_else(|| calls.iter().filter(inside).find(is_user));
-    let found = found.or_else(|| { last }.find(|call| is_simple(call) && is_wrong(call.0)));
-    found.copied()
+    let found = { last.clone() }.find(is_user).copied();
+    let inside = || {
+        let mut calls = calls.iter().copied();
+        let mut calls = calls.by_ref().filter(|(from, to)| uses(&read[*from..*to]));
+        only(&mut calls, read, last_argument(read)?, around?)
+    };
+    let found = found.or_else(inside);
+    found.or_else(|| {
+        let mut last = last.filter(|call| is_simple(call) && is_wrong(call.0));
+        last.next().copied()
+    })
 }
 
 /// The command that begins a script without braces, such as the one of `x^\sqrt{2}`.
 /// Others can stand there: `takes` tells which ones have an argument.
-pub(super) fn bare_script(read: &str, takes: impl Fn(&str) -> bool) -> Option<(usize, usize)> {
+pub(super) fn bare_script(
+    read: &str,
+    around: Option<&Around>,
+    takes: impl Fn(&str) -> bool,
+) -> Option<(usize, usize)> {
     let name = |at: usize| command(&read[at..]).unwrap_or_default();
     let mut places: Vec<_> = read.match_indices('\\').map(|(at, _)| at).collect();
     places.retain(|&at| {
@@ -333,26 +558,31 @@ pub(super) fn bare_script(read: &str, takes: impl Fn(&str) -> bool) -> Option<(u
     let found = if is_call(&read[last + length..]) {
         last
     } else {
-        culprit(read, &places, length, |at| takes(name(at)))?
+        culprit(read, &places, length, around, |at| takes(name(at)))?
     };
     Some((found, found + name(found).len()))
 }
 
-/// A `\verb` in an argument that TeX has read, where it cannot change how TeX reads its
-/// text, if this has one of these signs. A cover hides it in `read`.
-pub(super) fn verb(read: &str, written: &str, signs: &[char]) -> Option<usize> {
-    let (from, _) = last_argument(read)?;
-    let mut places = read.match_indices("\\verb").map(|(at, _)| at);
-    places.find(|&at| {
-        let has = || {
-            let (_, text) = written.get(at..)?.split_at_checked("\\verb".len())?;
-            let text = text.strip_prefix('*').unwrap_or(text);
-            let mark = text.chars().next().filter(|c| !c.is_alphabetic())?;
-            let text = text[mark.len_utf8()..].split(mark).next()?;
-            Some(text.contains(signs))
-        };
-        at >= from && has() == Some(true)
-    })
+/// A `\verb` in an argument, where TeX has stopped at a sign of its text. A cover hides
+/// this in `read`, but not in `written`.
+pub(super) fn verb(read: &str, written: &str, sign: &str, around: &Around) -> Option<usize> {
+    let argument = last_argument(read)?;
+    let begin = |at: usize| {
+        let begin = written[..at].rfind("\\verb")?;
+        let code = &written[begin + "\\verb".len()..at];
+        let code = code.strip_prefix('*').unwrap_or(code);
+        let mark = code.chars().next()?;
+        (code.matches(mark).count() == 1).then_some(begin)
+    };
+    let mut places = written
+        .match_indices(sign)
+        .map(|(at, _)| (at, at + sign.len()))
+        .filter(|(at, to)| {
+            read.get(*at..*to)
+                .is_some_and(|sign| sign.starts_with(HIDDEN))
+        })
+        .filter(|(at, _)| begin(*at).is_some());
+    begin(only(&mut places, written, argument, around)?.0)
 }
 
 /// Whether the text behind a command only has its arguments, also as in `\frac12`.
@@ -410,50 +640,80 @@ pub(super) fn is_extra_cell(read: &str, at: usize) -> bool {
 mod tests {
     use super::*;
 
-    fn found(read: &str, what: &str, is_wrong: impl Fn(usize) -> bool) -> Option<usize> {
+    /// What TeX complains about: the text from there on.
+    fn found<'t>(read: &'t str, what: &str, around: (&str, &str)) -> Option<&'t str> {
         let places: Vec<_> = read.match_indices(what).map(|(at, _)| at).collect();
-        culprit(read, &places, what.len(), is_wrong)
+        let around = Around::new(around.0, [around.1]);
+        let at = culprit(read, &places, what.len(), Some(&around), |_| false);
+        at.map(|at| &read[at..])
     }
 
     #[test]
-    fn in_an_argument_the_first_wrong_one_counts() {
-        assert_eq!(found("a_b and c_", "_", |_| false), Some(9));
+    fn what_tex_has_just_read_is_the_one() {
+        assert_eq!(found("a_b and c_", "_", ("", "")), Some("_"));
+        assert_eq!(found("a_b \\emph{c} \\x", "_", ("", "")), None);
+        let read = "\\emph{a_b} and c";
+        assert_eq!(found(read, "_", ("c", "")), None);
+        assert_eq!(culprit(read, &[7], 1, None, |_| true), None);
+    }
+
+    #[test]
+    fn what_is_unread_proves_the_place_in_an_argument() {
+        let end = "\\check@icr \\egroup \\fi ";
+        let at = |read, before: &str, behind: &str| {
+            found(read, "_", (before, &format!("{behind}{end}")))
+        };
+        let note = "\\emph{See \\ref{a_b} for c_d  and \\cite{e_f}.}";
         assert_eq!(
-            found("$a_1$ \\emph{c_d and $e_f$}", "_", |at| at < 15),
-            Some(13)
+            at(note, "a} for c_", "d and \\cite {e_f}."),
+            Some(&note[note.find("_d").unwrap()..])
         );
-        assert_eq!(found("a_b \\emph{$c_d$}", "_", |at| at < 5), None);
-        assert_eq!(found("a_b \\emph{c} \\x", "_", |_| true), None);
-        assert_eq!(found("\\begin{a}a & b\\end{a}", "&", |_| true), Some(11));
-        assert_eq!(found("\\x[a_b]{c} {d}", "_", |_| true), Some(4));
+        // A key that TeX should not read.
+        assert_eq!(
+            at(note, "a_", "b} for c_d and \\cite {e_f}."),
+            Some(&note[note.find("_b").unwrap()..])
+        );
+        // A macro has the sign.
+        assert_eq!(at("\\emph{\\x{} and c_d}", "c_", "d{} and c_d"), None);
+        assert_eq!(at("\\emph{\\ref{c_d} \\x}", "c_", "d"), None);
+        assert_eq!(at("\\emph{c_d and \\x}", "c_", "d"), None);
+        let twice = "\\emph{\\textbf{a_b} \\textbf{a_b}}";
+        assert_eq!(
+            at(twice, "a_", "b\\fi } \\textbf {a_b}"),
+            Some(&twice[twice.find('_').unwrap()..])
+        );
+        assert_eq!(
+            at(twice, "a_", "b\\fi }"),
+            Some(&twice[twice.rfind('_').unwrap()..])
+        );
+        // Nobody knows which one, because TeX shows no more.
+        assert_eq!(found(twice, "_", ("a_", "b...")), None);
+        let copy = "\\section{A b_c}";
+        assert_eq!(at(copy, "A b_", "c}\\toc {A b_c}"), Some("_c}"));
+        let two = "\\hyperref[a_b]{our a_b}";
+        assert_eq!(at(two, "our a_", "b"), Some("_b}"));
     }
 
     #[test]
-    fn a_key_is_no_text() {
-        fn first<'t>(read: &'t str, what: &str) -> Option<&'t str> {
-            found(read, what, |_| true).map(|at| &read[at..])
-        }
-        let note = "\\footnote{See \\ref{a_b} for c_d.}";
-        assert_eq!(first(note, "_"), Some("_d.}"));
-        assert_eq!(first("\\emph{\\ref{a_b}}", "_"), None);
-        assert_eq!(first("\\emph{\\detokenize{A&B}, C&D}", "&"), Some("&D}"));
-        assert_eq!(first("\\emph{\\textbf{a_b}, c_d}", "_"), Some("_b}, c_d}"));
-        let defines = "\\emph{\\newcommand{\\x}[1]{a #1} b #2 #3}";
-        assert_eq!(first(defines, "#"), Some("#2 #3}"));
-        assert_eq!(first("\\emph{\\def\\x#1{a #1} b #2}", "#"), Some("#2}"));
-        // Another command can do anything with it.
-        assert_eq!(first("\\emph{\\own{a_b}, c_d}", "_"), None);
-        assert_eq!(first("\\emph{\\own{a_b}}", "_"), Some("_b}}"));
+    fn a_command_can_have_read_its_arguments() {
+        let read = "\\emph{$\\bar{a}$ \\bar{b} \\c}";
+        let bar = |behind| found(read, "\\bar", ("", behind));
+        assert_eq!(bar("\\relax \\c \\fi "), Some("\\bar{b} \\c}"));
+        assert_eq!(bar("{b} \\c \\fi "), Some("\\bar{b} \\c}"));
+        assert_eq!(bar("\\relax \\fi "), None);
+        assert_eq!(
+            bar("{a}$ \\bar {b} \\c \\fi "),
+            Some("\\bar{a}$ \\bar{b} \\c}")
+        );
     }
 
     #[test]
-    fn a_macro_can_have_a_key() {
-        assert!(defines_key("}[1]{\\ensuremath{#1}}"));
-        assert!(defines_key("}[1]{\\texttt{\\detokenize{#1}}}"));
-        assert!(defines_key("}[1]{Figure~\\ref{fig:#1}}"));
-        assert!(!defines_key("}[1]{$x$ \\textbf{#1}}"));
-        let group = "\\emph{\\ref{a_b} {\\small c_d} and \\x{e_f}}";
-        assert_eq!(found(group, "_", |_| true), group.find("_d"));
+    fn hidden_characters_can_be_any() {
+        assert!(fits("a|b_c|d", "a\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}d", 0).is_some());
+        assert!(fits("a|b_c|e", "a\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}d", 0).is_none());
+        assert_eq!(tokens("a  ##1\n\n\\foo b ^^c3^^a9 é"), "a#1\n\\foob\u{80}");
+        assert_eq!(word_before("\\foo bar a"), "ar a");
+        assert_eq!(word_before("$x$ big "), " big ");
     }
 
     #[test]
@@ -472,7 +732,7 @@ mod tests {
                 .map(|line| (*line).to_owned())
         };
         let seen = Seen::new(lines[3], 4, line);
-        let at = found(&seen.text, "_", |_| true).unwrap();
+        let at = seen.text.find("_b").unwrap();
         assert_eq!(seen.point(at), (2, 7));
         assert_eq!(Seen::new("a}", 1, line).text, "a}");
         assert_eq!(Seen::new("\\end{center}", 4, line).text, "\\end{center}");
@@ -481,7 +741,9 @@ mod tests {
     #[test]
     fn a_macro_is_only_named_with_a_reason() {
         let uses = |name: &str| name == "\\R";
-        let call = |read| last_call(read, uses, |_| true).map(|(from, to)| &read[from..to]);
+        let around = Around::new("", ["set is a \\emph {set}."]);
+        let call =
+            |read| last_call(read, Some(&around), uses, |_| true).map(|(from, to)| &read[from..to]);
         assert_eq!(call("\\footnote{Here \\R is a \\emph{set}.}"), Some("\\R"));
         assert_eq!(call("\\footnote{Here is a set.}"), None);
         assert_eq!(call("\\R and \\footnote{Here is a set.}"), None);

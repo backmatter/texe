@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use super::argument::{Seen, culprit, defines_key, is_escaped, is_in_formula, users};
+use super::argument::{Around, Seen, culprit, is_escaped, is_in_formula};
 use super::cover::Covers;
 use super::{Diagnostic, Span};
 use crate::build::generated::{self, MAX_METADATA};
@@ -164,58 +164,28 @@ impl<'a> Paper<'a> {
         found
     }
 
-    /// Whether `_` can be a character like others in the paper.
-    pub(super) fn has_plain_scripts(&self) -> bool {
-        let files = self.files(&["tex", "sty", "cls"]);
-        files.iter().any(|file| {
-            self.text(file).is_some_and(|text| {
-                let mut lines = text.lines().map(code);
-                lines.any(|line| {
-                    let loads = ["\\usepackage", "\\RequirePackage"];
-                    let mut words = line.split(['{', '}', ',', ' ']);
-                    loads.iter().any(|word| line.contains(word))
-                        && words.any(|word| word == "underscore")
-                        || line.contains("\\catcode")
-                })
-            })
-        })
+    /// The first `what` on a line.
+    pub(super) fn on_line(&self, file: &str, line: u32, what: &str) -> Option<Span> {
+        let text = self.line(file, line)?;
+        let from = *places(code(&text), what).first()?;
+        span(file, line, &text, from, from + what.len())
     }
 
-    /// `what` on a line: the one that TeX has stopped at, or without a place the first one.
-    pub(super) fn on_line(
-        &self,
-        file: &str,
-        line: u32,
-        what: &str,
-        end: Option<usize>,
-    ) -> Option<Span> {
-        self.culprit(file, line, what, end, |_, _, _| true)
-    }
-
-    /// The same, where some of them can be right: `is_wrong` tells it by the text that
-    /// TeX has read, the byte in it and the place.
+    /// The `what` that TeX has stopped at, if it has read the line up to `end`: `is_wrong`
+    /// tells it by the text that TeX has read, the byte in it and the place.
     pub(super) fn culprit(
         &self,
         file: &str,
-        line: u32,
+        (line, end): (u32, usize),
         what: &str,
-        end: Option<usize>,
+        around: Option<&Around>,
         is_wrong: impl Fn(&str, usize, (u32, usize)) -> bool,
     ) -> Option<Span> {
-        let Some(end) = end else {
-            let text = self.line(file, line)?;
-            let from = *places(code(&text), what).first()?;
-            return span(file, line, &text, from, from + what.len());
-        };
         let seen = self.seen(file, line, end)?;
         let found = places(&seen.text, what);
-        let is_sign = !what.starts_with('\\');
-        let is_key = |at| {
-            let users = users(&seen.text[..at]);
-            is_sign && users.into_iter().any(|user| self.has_key(user))
-        };
-        let is_wrong = |at| is_wrong(&seen.text, at, seen.point(at)) && !is_key(at);
-        let (line, from) = seen.point(culprit(&seen.text, &found, what.len(), is_wrong)?);
+        let is_wrong = |at| is_wrong(&seen.text, at, seen.point(at));
+        let found = culprit(&seen.text, &found, what.len(), around, is_wrong)?;
+        let (line, from) = seen.point(found);
         self.part(file, line, from, from + what.len())
     }
 
@@ -246,11 +216,6 @@ impl<'a> Paper<'a> {
         !what.is_empty() && self.is_defined_as(name, uses)
     }
 
-    /// The same for a command whose argument is no text.
-    fn has_key(&self, name: &str) -> bool {
-        !name.is_empty() && self.is_defined_as(name, defines_key)
-    }
-
     /// Whether the author has defined a command.
     pub(super) fn is_defined(&self, name: &str) -> bool {
         self.is_defined_as(name, |_| true)
@@ -267,6 +232,20 @@ impl<'a> Paper<'a> {
         let files = self.files(&["tex", "sty", "cls"]);
         let mut texts = files.iter().filter_map(|file| self.text(file));
         texts.any(|text| text.lines().any(defines))
+    }
+
+    /// Whether the paper loads a package.
+    pub(super) fn has_package(&self, name: &str) -> bool {
+        let loads = |line: &str| {
+            let line = code(line);
+            ["\\usepackage", "\\RequirePackage"]
+                .iter()
+                .any(|c| line.contains(c))
+                && line.split(['{', '}', ',', ' ']).any(|word| word == name)
+        };
+        let files = self.files(&["tex", "sty", "cls"]);
+        let mut texts = files.iter().filter_map(|file| self.text(file));
+        texts.any(|text| text.lines().any(loads))
     }
 
     /// The last `what` up to a line.

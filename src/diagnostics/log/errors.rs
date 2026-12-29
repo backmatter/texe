@@ -1,7 +1,7 @@
 //! What stopped TeX.
 
 use super::{Files, between, continuation, file_and_line, sentence, unwrap_log};
-use crate::diagnostics::argument::{self, is_extra_cell, is_in_environment};
+use crate::diagnostics::argument::{self, Around, is_extra_cell, is_in_environment};
 use crate::diagnostics::source::{code, command};
 use crate::diagnostics::structure::{LINES, Point as Place, Structure, arity};
 use crate::diagnostics::{Diagnostic, Paper, Span, cover, packages};
@@ -22,6 +22,11 @@ struct Fact {
     first: String,
     /// The same for the line of the source.
     source: Option<String>,
+    /// What TeX had read of each argument and macro, the innermost first, and what comes
+    /// behind it. Nothing if the log does not show all of them.
+    around: Option<Vec<(String, String)>>,
+    /// The token that TeX has put back before its repair.
+    again: Option<String>,
     /// The file of the paper that TeX was in, by the parentheses of the log.
     inside: String,
     /// The files of the paper that TeX had read until then.
@@ -37,6 +42,8 @@ struct Point {
     line: u32,
     /// How far TeX had read the line, in bytes.
     end: Option<usize>,
+    /// What tells the place in an argument.
+    around: Option<Around>,
 }
 
 /// The errors of an engine that has failed, at least one.
@@ -113,7 +120,7 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
             }
             context.push(*line);
             next += 1;
-            if context.len() > 60 {
+            if context.len() > 200 {
                 break;
             }
         }
@@ -124,6 +131,12 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
         }) {
             fact.first = (*first).to_string();
         }
+        fact.around = around(&context);
+        let mut lines = context.iter();
+        fact.again = lines
+            .find(|line| line.starts_with("<to be read again>"))
+            .and_then(|_| lines.next())
+            .map(|token| token.trim().to_string());
         index = next;
         // Nobody answers a question about a missing file, and so TeX stops.
         let stopped = fact.text.starts_with("Emergency stop");
@@ -143,6 +156,48 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
         }
     }
     facts
+}
+
+/// What TeX has read and what comes next in each argument, with nothing for one that is in
+/// a macro. Each has two lines, and the second one begins below the end of the first.
+fn around(context: &[&str]) -> Option<Vec<(String, String)>> {
+    // These are not in the paper.
+    const OTHERS: [&str; 4] = [
+        "<inserted text>",
+        "<to be read again>",
+        "<recently read>",
+        "<template>",
+    ];
+    /// What is in no source.
+    const NOTHING: &str = "\u{2}";
+    let mut levels = Vec::new();
+    let mut lines = context.iter().peekable();
+    while let Some(line) = lines.next() {
+        // TeX has left out some of them.
+        if *line == "..." && !levels.is_empty() {
+            levels.push((String::new(), "...".to_string()));
+            break;
+        }
+        let behind = lines.next_if(|line| line.is_empty() || line.starts_with(' '));
+        // LaTeX keeps a text such as that of a slide in a macro of its own.
+        let own = line.split_once("->").filter(|(name, _)| {
+            let name = name.trim_end();
+            levels.is_empty() && name.starts_with('\\') && name.contains('@') && !name.contains('#')
+        });
+        let is_macro = line.contains("->") || line.contains(" ...");
+        if line.starts_with('\\') && is_macro && own.is_none() {
+            if levels.is_empty() {
+                levels.push((NOTHING.to_string(), String::new()));
+            }
+        } else if let Some((_, read)) = own.or_else(|| line.strip_prefix('<')?.split_once("> "))
+            && !OTHERS.iter().any(|list| line.starts_with(list))
+        {
+            let behind = behind.map_or("", |line| line.trim_start());
+            levels.push((read.to_string(), behind.to_string()));
+        }
+    }
+    let is_unknown = levels.is_empty() && context.contains(&"...");
+    (!is_unknown).then_some(levels)
 }
 
 /// The beginning of an error, and the line after its message.
@@ -225,7 +280,16 @@ fn explain(paper: &Paper<'_>, fact: &Fact) -> Diagnostic {
     let point = if let (Some(file), Some(line)) = (own, line) {
         let shown = fact.source.as_deref();
         let end = shown.and_then(|shown| read_up_to(&paper.written(&file, line)?, shown));
-        Some(Point { file, line, end })
+        let around = fact.around.as_ref().map(|levels| {
+            let read = levels.first().map_or("", |(read, _)| read);
+            Around::new(read, levels.iter().map(|(_, unread)| &**unread))
+        });
+        Some(Point {
+            file,
+            line,
+            end,
+            around,
+        })
     } else {
         // The place in a package tells an author little. The line that loads
         // the package is in the paper.
@@ -240,6 +304,7 @@ fn explain(paper: &Paper<'_>, fact: &Fact) -> Diagnostic {
             file: span.file,
             line: span.line,
             end: None,
+            around: None,
         })
     };
     let words = Words {
@@ -384,7 +449,18 @@ impl Words<'_> {
     fn is_hash_in_latex(&self, text: &str) -> bool {
         let name = text.split_once("arameter number in definition of ");
         let name = name.and_then(|(_, name)| name.split_whitespace().next());
-        name.is_some_and(|name| !self.paper.is_defined(name)) && self.back("#").is_some()
+        name.is_some_and(|name| !self.paper.is_defined(name)) && self.hash().is_some()
+    }
+
+    /// The `#` in a text. TeX has read the digit behind it as well.
+    fn hash(&self) -> Option<Span> {
+        let digit = self.fact.again.as_deref();
+        let digit = digit.filter(|token| token.bytes().all(|c| c.is_ascii_digit()));
+        let found = self.back(&format!("#{}", digit.unwrap_or_default()))?;
+        Some(Span {
+            end_column: found.column + 1,
+            ..found
+        })
     }
 
     /// The same for an `&`, as `is_wrong` tells it from the text that TeX has read.
@@ -420,11 +496,11 @@ impl Words<'_> {
             let is_defined = || self.paper.is_in_definition(place) == Some(true);
             place.line == point.line || (from..point.line).contains(&place.line) && !is_defined()
         });
-        if point.end.is_some() {
-            let (file, line) = (&point.file, point.line);
-            let found = self.paper.culprit(file, line, what, point.end, &is_wrong);
+        if let Some(end) = point.end {
+            let (at, around) = ((point.line, end), point.around.as_ref());
+            let found = self.paper.culprit(&point.file, at, what, around, &is_wrong);
             // TeX stops at a sign as soon as it reads it. If it is not here, a macro has it.
-            let is_here = places.iter().any(|place| place.line == line);
+            let is_here = places.iter().any(|place| place.line == point.line);
             if found.is_some() || is_here || !what.starts_with('\\') {
                 return found;
             }
@@ -453,8 +529,8 @@ impl Words<'_> {
             let last = last.as_deref().filter(|_| before.is_empty());
             !last.unwrap_or(before).trim_end().ends_with("\\protect")
         };
-        let (file, line) = (&point.file, point.line);
-        self.paper.culprit(file, line, name, point.end, is_wrong)
+        let (at, around) = ((point.line, point.end?), point.around.as_ref());
+        self.paper.culprit(&point.file, at, name, around, is_wrong)
     }
 
     /// The last command that TeX has read on the line.
@@ -464,8 +540,9 @@ impl Words<'_> {
         let read = line.get(..point.end?)?.trim_end();
         let from = read.rfind('\\')?;
         let name = command(&read[from..])?;
+        let at = (point.line, from + name.len());
         self.paper
-            .on_line(&point.file, point.line, name, Some(from + name.len()))
+            .culprit(&point.file, at, name, None, |_, _, _| true)
     }
 
     /// The macro that has used something that needs a formula and is not on the line.
@@ -474,7 +551,7 @@ impl Words<'_> {
         let seen = self.paper.seen(&point.file, point.line, point.end?)?;
         let uses = |name: &str| self.paper.uses(name, what);
         let is_wrong = |at| self.structure.is_text(seen.point(at));
-        let (from, to) = argument::last_call(&seen.text, uses, is_wrong)?;
+        let (from, to) = argument::last_call(&seen.text, point.around.as_ref(), uses, is_wrong)?;
         let (line, at) = seen.point(from);
         let span = self.paper.part(&point.file, line, at, at + to - from)?;
         Some((seen.text[from..to].to_string(), span))
@@ -565,7 +642,7 @@ impl Words<'_> {
         } else if text.starts_with("Misplaced \\") {
             self.misplaced(text)
         } else if text.contains("macro parameter character #") || self.is_hash_in_latex(text) {
-            let here = self.back("#");
+            let here = self.hash();
             Diagnostic::error(
                 "misplaced-parameter",
                 "`#` only works in the definition of a command",
@@ -660,7 +737,7 @@ impl Words<'_> {
             let line = line.and_then(|line| line.trim_end_matches('.').parse().ok());
             let begin = line
                 .zip(self.point)
-                .and_then(|(line, at)| self.paper.on_line(&at.file, line, conditional, None));
+                .and_then(|(line, at)| self.paper.on_line(&at.file, line, conditional));
             Diagnostic::error(
                 "unclosed-conditional",
                 format!("`{conditional}` has no matching `\\fi`"),
@@ -1100,32 +1177,52 @@ impl Words<'_> {
     fn math(&self) -> Diagnostic {
         let read = self.fact.source.as_deref().unwrap_or_default().trim_end();
         let help = "close the formula in the same paragraph, or write `\\$` for a dollar sign";
-        // The last command, of which TeX can have read the argument already, as
-        // in `\frac12`.
-        let last = self.last_command();
-        let from = read.rfind('\\');
-        let name = from.and_then(|from| command(&read[from..]));
-        let name = name.filter(|name| last.is_some() && packages::is_math(&name[1..]));
-        let is_at_name = name.is_some_and(|name| read.ends_with(name));
-        // In an argument, another one can be in a formula.
+        // The character or the command that needs a formula. TeX is in none if it stops at
+        // this, whatever the source looks like.
+        let again = self.fact.again.as_deref();
+        let sign = ["_", "^"].into_iter().find(|sign| match again {
+            Some(token) => token == *sign,
+            None => read.ends_with(sign),
+        });
+        let name = match again {
+            Some(token) => command(token),
+            None => None,
+        };
+        let is_math = |name: &&str| packages::is_math(&name[1..]);
+        let name = name.filter(is_math);
+        let is_text = sign.is_some() || name.is_some();
+        // It can be in the definition of the last command, of which TeX can have read the
+        // argument already, as in `\frac12`.
+        let last = || command(&read[read.rfind('\\')?..]).filter(is_math);
+        let name = name.or_else(|| last().filter(|_| sign.is_none()));
+        let is_text = is_text || name.is_some_and(|name| read.ends_with(name));
         let last = match name {
             Some(name) => self.outside_math(name),
-            None => last,
+            None => self.last_command(),
         };
-        // TeX has just read the character or the command that needs a formula, so it is
-        // in none, whatever the source looks like.
-        let sign = ["_", "^"].into_iter().find(|sign| read.ends_with(sign));
-        let is_text = is_at_name || sign.is_some();
+        let name = name.filter(|_| is_text || last.is_some());
         let open = self.here().filter(|_| !is_text);
         let open = open.and_then(|at| self.structure.unclosed_math(at));
-        let script = match sign {
-            Some(sign) => Some((sign, self.outside_math(sign))),
-            None if is_at_name => None,
-            None => self
-                .here()
-                .and_then(|at| self.structure.script_in_text(at))
-                .map(|(sign, span)| (sign, Some(span))),
+        let outside = |name: &str, here: Option<Span>| {
+            let is_shifted = self.here().is_some_and(|at| self.is_shifted(at));
+            Diagnostic::error(
+                "math-outside-math-mode",
+                format!("`{name}` only works in a formula"),
+            )
+            .at(here, "this text is not in a formula")
+            .help(if is_shifted {
+                LOOK_FOR_DOLLAR
+            } else {
+                "put the formula between `$` and `$`, or `\\[` and `\\]`"
+            })
         };
+        // A macro can have it.
+        let what = sign.or(name).filter(|_| again.is_some());
+        let what = what.filter(|what| self.outside_math(what).is_none());
+        if let Some((name, call)) = what.and_then(|what| self.last_call(what)) {
+            return outside(&name, Some(call));
+        }
+        let script = sign.map(|sign| (sign, self.outside_math(sign)));
         if let Some((sign, here)) = script.filter(|_| open.is_none()) {
             let plain = if sign == "_" { "\\_" } else { "\\^{}" };
             let found = Diagnostic::error(
@@ -1162,16 +1259,7 @@ impl Words<'_> {
                 !self.structure.is_math(at) || self.structure.is_in_text_argument(at)
             });
         match name.filter(|_| is_text) {
-            Some(name) => {
-                let help = "put the formula between `$` and `$`, or `\\[` and `\\]`";
-                let is_shifted = self.here().is_some_and(|at| self.is_shifted(at));
-                Diagnostic::error(
-                    "math-outside-math-mode",
-                    format!("`{name}` only works in a formula"),
-                )
-                .at(last, "this text is not in a formula")
-                .help(if is_shifted { LOOK_FOR_DOLLAR } else { help })
-            }
+            Some(name) => outside(name, last),
             None => Diagnostic::error(
                 "math-mode-mismatch",
                 "a formula begins or ends where TeX does not expect it",
@@ -1288,7 +1376,8 @@ impl Words<'_> {
             return found;
         }
         let read = self.read().unwrap_or_default();
-        let script = argument::bare_script(&read, |name| arity(name) != usize::MAX);
+        let around = self.point.and_then(|point| point.around.as_ref());
+        let script = argument::bare_script(&read, around, |name| arity(name) != usize::MAX);
         let script = script.and_then(|(from, to)| {
             let point = self.point?;
             let mark = &read[..from].trim_end()[read[..from].trim_end().len() - 1..];
@@ -1493,7 +1582,7 @@ impl Words<'_> {
         let first = open.first().filter(|_| is_hidden(found.0)).cloned();
         let ((line, from), command) = first.or(taken).unwrap_or_else(|| found.clone());
         let brace = self.paper.part(&file, line, from, from + 1)?;
-        let message = match (command, paragraph) {
+        let message = match (command.as_deref(), paragraph) {
             (Some(command), true) => {
                 format!("the argument of `{command}` does not end in its paragraph")
             }
@@ -1509,6 +1598,17 @@ impl Words<'_> {
                     "this `%` begins a comment, which hides the `}`",
                 )
                 .related(Some(brace), "the `{` without a `}`");
+            // It would show the backslash.
+            let is_literal = match command.as_deref() {
+                Some("\\url") => !self.paper.has_package("hyperref"),
+                user => user == Some("\\path"),
+            };
+            if is_literal {
+                return Some(found.help(
+                    "in an argument, an address cannot have a `%`: define it in the preamble \
+                     with `\\urldef{\\address}\\url{...}`, and write `\\address` here",
+                ));
+            }
             return Some(if is_sign {
                 found.help("write `\\%` for the character itself").fix(
                     "show the character",
@@ -1643,23 +1743,15 @@ impl Words<'_> {
 
     /// `\verb` in an argument, where TeX has read its text as if it was no code.
     fn verb(&self) -> Option<Diagnostic> {
-        let at = self.point?;
-        let line = self.paper.line(&at.file, at.line)?;
-        let written = self.paper.written(&at.file, at.line)?;
-        let begin = argument::verb(line.get(..at.end?)?, &written, &['_', '^'])?;
-        // TeX stops at the first mistake.
-        let place = (at.line, begin);
-        if self.structure.script_in_text(place).is_some() {
-            return None;
-        }
-        let mut around = self
-            .structure
-            .open_braces(at.line.checked_sub(1)?)
-            .into_iter();
-        let is_box = line[..begin].contains("\\hbox")
-            || around.any(|(_, user)| user.as_deref() == Some("\\hbox"));
-        (!is_box && self.structure.is_in_text_argument(place))
-            .then(|| verb_in_argument(self.paper.part(&at.file, at.line, begin, begin + 5)))
+        let (point, around) = self.point.and_then(|at| Some((at, at.around.as_ref()?)))?;
+        let seen = self.paper.seen(&point.file, point.line, point.end?)?;
+        let written = seen.written(|line| self.paper.written(&point.file, line))?;
+        let signs = ["_", "^"].into_iter();
+        let mut begins =
+            signs.filter_map(|sign| argument::verb(&seen.text, &written, sign, around));
+        let (line, at) = seen.point(begins.next()?);
+        let verb = self.paper.part(&point.file, line, at, at + "\\verb".len());
+        Some(verb_in_argument(verb))
     }
 
     /// `\cline{2}` without its last column.
@@ -1701,11 +1793,10 @@ impl Words<'_> {
         // The line can be in another file than the end.
         let start = self.point.zip(line).and_then(|(at, line)| {
             let what = format!("\\begin{{{begin}}}");
-            let here = self.paper.on_line(&at.file, line, &what, None);
+            let here = self.paper.on_line(&at.file, line, &what);
             here.or_else(|| {
                 let files = self.fact.read.iter();
-                let mut places =
-                    files.filter_map(|file| self.paper.on_line(file, line, &what, None));
+                let mut places = files.filter_map(|file| self.paper.on_line(file, line, &what));
                 places.next().filter(|_| places.next().is_none())
             })
         });
@@ -1845,7 +1936,7 @@ fn argument(paper: &Paper<'_>, commands: &[&str], name: &str) -> Option<Span> {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     files.find_map(|file| {
         let calls = commands.iter().flat_map(|command| paper.all(file, command));
-        let mut names = calls.filter_map(|call| paper.on_line(file, call.line, stem, None));
+        let mut names = calls.filter_map(|call| paper.on_line(file, call.line, stem));
         names.next()
     })
 }

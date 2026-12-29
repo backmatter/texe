@@ -695,3 +695,30 @@ fn a_full_line_before_an_error_has_ended() {
     let log = format!("{}\n! Undefined control sequence.", "a".repeat(79));
     assert_eq!(unwrap_log(&log), log);
 }
+
+#[test]
+fn what_tex_has_yet_to_read_proves_the_place_in_an_argument() {
+    let source = "\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\n\
+        See\\footnote{the \\hyperref[sec:our_model]{our train_set} of 2025} and more.\n\
+        \\end{document}\n";
+    let log = r"! Missing $ inserted.
+<inserted text> 
+                $
+<to be read again> 
+                   _
+<argument> our train_
+                     set
+\label@@hyperref ...warning {Hyper reference `#2' undefined}\begingroup \hyperrefundefinedlink {#3}
+                                                                                                  \endgroup 
+<argument> ...ignorespaces the \hyperref [sec:our_model]{our train_set}
+                                                                        of 2025
+l.4 See\footnote{the \hyperref[sec:our_model]{our train_set} of 2025}
+                                                                      and more.
+";
+    assert_eq!(place(&diagnose(log, source)), "main.tex:4:52");
+    // Without what is around the error, any `_` could be the one.
+    let start = log.find("<argument>").unwrap();
+    let end = log.find("l.4 ").unwrap();
+    let short = format!("{}...\n{}", &log[..start], &log[end..]);
+    assert_eq!(place(&diagnose(&short, source)), "main.tex:4:1");
+}

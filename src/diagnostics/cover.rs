@@ -328,9 +328,12 @@ impl Covers {
     ) -> (usize, bool) {
         let mut name = command(&line[at..]).unwrap_or("\\");
         // The mark of `\verb@code@` is a letter in packages.
-        let is_verb = name.starts_with("\\verb@");
-        if is_verb && line[at + "\\verb@".len()..].contains('@') {
-            name = "\\verb";
+        for verb in ["\\verb", "\\Verb", "\\lstinline"] {
+            let behind = line[at..].strip_prefix(verb);
+            let code = behind.and_then(|behind| behind.strip_prefix('@'));
+            if code.is_some_and(|code| code.contains('@')) {
+                name = verb;
+            }
         }
         let from = at + name.len();
         let behind = &line[from..];
