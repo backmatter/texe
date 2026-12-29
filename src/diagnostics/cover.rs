@@ -9,7 +9,7 @@
 use super::source::{code, command};
 
 /// Environments whose text TeX does not read as usual.
-const VERBATIM: [&str; 13] = [
+const VERBATIM: [&str; 22] = [
     "verbatim",
     "verbatim*",
     "Verbatim",
@@ -23,6 +23,26 @@ const VERBATIM: [&str; 13] = [
     "filecontents*",
     "luacode",
     "luacode*",
+    "alltt",
+    "tcblisting",
+    "Highlighting",
+    "boxedverbatim",
+    "verbatimtab",
+    "asy",
+    "pycode",
+    "sageblock",
+    "sagesilent",
+];
+
+/// How an environment of the author begins one of them.
+const BEGINNING: [&str; 7] = [
+    "\\verbatim",
+    "\\Verbatim",
+    "\\VerbatimEnvironment",
+    "\\lstlisting",
+    "\\minted",
+    "\\comment",
+    "\\alltt",
 ];
 
 /// Commands that define another one of them, with its name as their argument.
@@ -62,7 +82,8 @@ enum Until {
 impl Covers {
     /// Learn what a file of the paper defines.
     pub fn learn(&mut self, text: &str) {
-        for line in text.lines().map(code) {
+        let lines: Vec<_> = text.lines().map(code).collect();
+        for (number, line) in lines.iter().enumerate() {
             for (at, _) in line.match_indices('\\') {
                 let Some(name) = command(&line[at..]) else {
                     continue;
@@ -73,6 +94,17 @@ impl Covers {
                 if DEFINING.contains(&name) {
                     let found = argument.split('}').next().unwrap_or_default();
                     self.environments.push(found.trim().to_owned());
+                } else if matches!(name, "\\newenvironment" | "\\renewenvironment") {
+                    // Its text can go on for some lines.
+                    let next = lines[number + 1..].iter().take(3).copied();
+                    let is_code = std::iter::once(argument).chain(next).any(|line| {
+                        let mut places = line.match_indices('\\');
+                        places.any(|(at, _)| {
+                            command(&line[at..]).is_some_and(|name| BEGINNING.contains(&name))
+                        })
+                    });
+                    let found = argument.split('}').next().filter(|_| is_code);
+                    self.environments.extend(found.map(str::to_owned));
                 } else if name == "\\newminted" {
                     let language = argument.split('}').next().unwrap_or_default();
                     let own = option.map(str::to_owned);
@@ -93,7 +125,9 @@ impl Covers {
         let mut until = None;
         // Whether each open brace is in the argument of a command.
         let mut braces: Vec<bool> = Vec::new();
+        let mut from = 0;
         for all in text.split_inclusive('\n') {
+            from += all.len();
             let line = all.trim_end_matches(['\n', '\r']);
             if line.trim().is_empty() {
                 braces.clear();
@@ -102,13 +136,20 @@ impl Covers {
             if line.is_empty() && until.is_some() {
                 to.push(sign(1));
             }
-            self.line(line, &mut until, &mut braces, &mut to);
+            self.line(line, &text[from..], &mut until, &mut braces, &mut to);
             to.push_str(&all[line.len()..]);
         }
         to
     }
 
-    fn line(&self, line: &str, until: &mut Option<Until>, braces: &mut Vec<bool>, to: &mut String) {
+    fn line(
+        &self,
+        line: &str,
+        next: &str,
+        until: &mut Option<Until>,
+        braces: &mut Vec<bool>,
+        to: &mut String,
+    ) {
         let mut at = 0;
         // Whether a brace here would begin an argument.
         let mut takes = false;
@@ -143,7 +184,11 @@ impl Covers {
                             length = rest.len() - option(&rest[length..]).1.len();
                             *until = Some(Until::End(format!("\\end{{{name}}}")));
                         }
-                    } else if name == "\\iffalse" {
+                    } else if is_skipping(name, behind)
+                        // `\let\ifdraft\iffalse` only gives it another name.
+                        && !["\\let", "\\def"].iter().any(|word| line[..at].contains(word))
+                        && Until::Fi(0).ends_in(behind, next)
+                    {
                         *until = Some(Until::Fi(0));
                     } else if let Some((from, end)) = inline(name, behind)
                         // In an argument, TeX has read the address as text.
@@ -181,7 +226,20 @@ impl Covers {
     }
 }
 
+/// Whether TeX skips what is behind a command: `\iffalse`, or `\if0` alone.
+fn is_skipping(name: &str, rest: &str) -> bool {
+    let zero = rest.trim_start().strip_prefix('0');
+    name == "\\iffalse"
+        || name == "\\if" && zero.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
 impl Until {
+    /// Whether the end is in the rest of a line or in the text behind it.
+    fn ends_in(mut self, line: &str, next: &str) -> bool {
+        let mut lines = std::iter::once(line).chain(next.lines());
+        lines.any(|line| self.find(line).is_some())
+    }
+
     /// Where the covered part ends, if it is in this text.
     fn find(&mut self, text: &str) -> Option<usize> {
         let open = match self {
@@ -232,9 +290,10 @@ fn inline(name: &str, rest: &str) -> Option<(usize, usize)> {
         });
         return end.map(|(end, _)| (from + 1, from + end));
     }
-    // A definition can have the bare name of the command.
+    // A definition can have the bare name of the command, and TikZ has a `\path`
+    // with its own text behind it.
     let is_mark = !mark.is_alphanumeric() && !mark.is_whitespace() && !matches!(mark, '\\' | '}');
-    if !is_mark || is_address && name != "\\path" {
+    if !is_mark || is_address && (name, mark) != ("\\path", '|') {
         return None;
     }
     let length = mark.len_utf8();
@@ -315,6 +374,27 @@ mod tests {
                 "\\iffalse~~\n~~~~~~~~~~~~~~~~\n\\fi $",
             ),
             (r"\iffalse $ \else a\fi", r"\iffalse~~~\else a\fi"),
+            ("\\if0\n$\n\\fi $", "\\if~\n~\n\\fi $"),
+            (r"\if0\a $\fi", r"\if0\a $\fi"),
+            (
+                "\\let\\ifa\\iffalse\n$\\ifa a\\fi",
+                "\\let\\ifa\\iffalse\n$\\ifa a\\fi",
+            ),
+            // Without its end, nobody knows what the author wants to skip.
+            ("\\iffalse {\n$", "\\iffalse {\n$"),
+            (
+                r"\path[->](a) edge node{$x$} (b)",
+                r"\path[->](a) edge node{$x$} (b)",
+            ),
+            (r"\path|a_b| \path{a_b}", r"\path~~~~~ \path{~~~}"),
+            (
+                "\\newenvironment{own}\n{\\Verbatim}{}\n\\begin{own}$\\end{own}",
+                "\\newenvironment{own}\n{\\Verbatim}{}\n\\begin{own}~\\end{own}",
+            ),
+            (
+                "\\newenvironment{own}{\\small}{}\n\\begin{own}$\\end{own}",
+                "\\newenvironment{own}{\\small}{}\n\\begin{own}$\\end{own}",
+            ),
             ("\\end{document} {\n}", "\\end{document}~~\n~"),
             (
                 "\\lstnewenvironment{code}{}{}\n\\begin{code}$\\end{code}",
