@@ -1,11 +1,12 @@
 //! The files of the paper, as far as diagnostics need them.
 #![allow(clippy::cast_possible_truncation)] // No paper has 2^32 lines.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
+use super::cover::Covers;
 use super::{Diagnostic, Span};
 use crate::build::generated::{self, MAX_METADATA};
 
@@ -94,6 +95,8 @@ pub(crate) struct Paper<'a> {
     names: &'a Names<'a>,
     /// The main file, by its path from the project's root.
     pub(super) entry: String,
+    covers: OnceCell<Covers>,
+    /// Covered, if they have TeX code.
     texts: RefCell<BTreeMap<String, Option<Rc<str>>>>,
     /// Where the lines of these files begin.
     starts: RefCell<BTreeMap<String, Rc<Vec<usize>>>>,
@@ -104,6 +107,7 @@ impl<'a> Paper<'a> {
         Self {
             names,
             entry: entry.to_string_lossy().replace('\\', "/"),
+            covers: OnceCell::new(),
             texts: RefCell::default(),
             starts: RefCell::default(),
         }
@@ -117,8 +121,21 @@ impl<'a> Paper<'a> {
     }
 
     pub(super) fn text(&self, file: &str) -> Option<Rc<str>> {
+        let root = self.names.project_root;
+        let covers = self.covers.get_or_init(|| {
+            let mut covers = Covers::default();
+            let files = self.files(&["tex", "sty", "cls"]).into_iter();
+            for text in files.filter_map(|file| text(root, &file)) {
+                covers.learn(&text);
+            }
+            covers
+        });
         let mut texts = self.texts.borrow_mut();
-        let read = || text(self.names.project_root, file).map(Into::into);
+        let read = || {
+            let text = text(root, file)?;
+            let is_code = Path::new(file).extension().is_none_or(|end| end != "bib");
+            Some(if is_code { covers.cover(&text) } else { text }.into())
+        };
         texts.entry(file.to_string()).or_insert_with(read).clone()
     }
 
@@ -258,12 +275,34 @@ impl<'a> Paper<'a> {
         })
     }
 
-    /// The `}` that a comment hides on the line of a brace, by its `%`.
-    pub(super) fn hidden_brace(&self, brace: &Span) -> Option<Span> {
-        let line = self.line(&brace.file, brace.line)?;
-        let from = code(&line).len();
-        let hidden = line[from..].contains('}');
-        hidden.then(|| span(&brace.file, brace.line, &line, from, from + 1))?
+    /// The `%` of a comment that hides the end of so many open braces, of which this
+    /// is the last one. And whether it can be meant as a character, as in `50%` and
+    /// `50 %`.
+    pub(super) fn hiding(
+        &self,
+        file: &str,
+        (number, brace): (u32, usize),
+        open: usize,
+    ) -> Option<(Span, bool)> {
+        let line = self.line(file, number)?;
+        let text = code(&line);
+        let from = text.len();
+        let (mut open, mut depth) = (open, 0);
+        for c in line[from..].chars() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth > 0 => depth -= 1,
+                '}' => open = open.saturating_sub(1),
+                _ => {}
+            }
+        }
+        // In `{b$ 5 % }`, the `}` belongs before the `$`.
+        let is_formula = text.get(brace..)?.matches('$').count() % 2 == 1;
+        let hides = open == 0 && !is_formula;
+        let is_sign = !text.ends_with(char::is_whitespace)
+            || text.trim_end().ends_with(|c: char| c.is_ascii_digit());
+        let percent = span(file, number, &line, from, from + 1)?;
+        hides.then_some((percent, is_sign))
     }
 
     /// The files of the project with one of these extensions.

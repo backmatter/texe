@@ -1261,12 +1261,17 @@ impl Words<'_> {
         // The user can be something inside of LaTeX.
         let mut braces = open.iter().rev();
         let brace = braces.find(|(_, command)| command.as_deref() == user && user.is_some());
-        let Some((brace, command)) = brace.or(open.first()).cloned() else {
+        let Some(found) = brace.or(open.first()) else {
             return self.wrong_columns(user);
         };
+        // A comment can hide the end of a brace while another one stays open.
+        let comment = self.paper.hiding(&file, found.0, open.len());
+        let is_hidden = |brace| comment.is_none() && self.paper.hiding(&file, brace, 1).is_some();
         let structure = Structure::new(self.paper, &file);
-        let taken = structure.taken_brace(brace);
-        let ((line, from), command) = taken.unwrap_or((brace, command));
+        let taken = structure.taken_brace(found.0);
+        let taken = taken.filter(|(brace, _)| !is_hidden(*brace));
+        let first = open.first().filter(|_| is_hidden(found.0)).cloned();
+        let ((line, from), command) = first.or(taken).unwrap_or_else(|| found.clone());
         let brace = self.paper.part(&file, line, from, from + 1)?;
         let message = match (command, paragraph) {
             (Some(command), true) => {
@@ -1277,17 +1282,22 @@ impl Words<'_> {
             (None, false) => "a `{` has no matching `}`".to_string(),
         };
         let found = Diagnostic::error("unclosed-brace", message);
-        if let Some(percent) = self.paper.hidden_brace(&brace) {
-            return Some(
-                found
-                    .at(
-                        Some(percent.clone()),
-                        "this `%` begins a comment, which hides the `}`",
-                    )
-                    .related(Some(brace), "the `{` without a `}`")
-                    .help("write `\\%` for the character itself")
-                    .fix("show the character", Some(percent), "\\%"),
-            );
+        if let Some((percent, is_sign)) = comment {
+            let found = found
+                .at(
+                    Some(percent.clone()),
+                    "this `%` begins a comment, which hides the `}`",
+                )
+                .related(Some(brace), "the `{` without a `}`");
+            return Some(if is_sign {
+                found.help("write `\\%` for the character itself").fix(
+                    "show the character",
+                    Some(percent),
+                    "\\%",
+                )
+            } else {
+                found.help("put the `}` before the comment")
+            });
         }
         let gave_up = if paragraph {
             "the paragraph ends here, but not the argument"

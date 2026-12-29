@@ -11,19 +11,6 @@ use super::{Diagnostic, Span};
 /// A line from 1, and the byte in it.
 pub(super) type Point = (u32, usize);
 
-/// Environments with text that is not TeX.
-const VERBATIM: [&str; 9] = [
-    "verbatim",
-    "verbatim*",
-    "Verbatim",
-    "lstlisting",
-    "minted",
-    "comment",
-    "filecontents",
-    "filecontents*",
-    "luacode",
-];
-
 /// Something in the source that matters for its structure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -51,22 +38,13 @@ pub(super) struct Piece {
     pub kind: Kind,
 }
 
-/// Read a text without its comments and verbatim parts.
+/// Read a covered text without its comments.
 pub(super) fn pieces(text: &str) -> Vec<Piece> {
     let mut pieces = Vec::new();
-    let mut verbatim: Option<String> = None;
     for (number, all) in (1..).zip(text.lines()) {
         let mut at = 0;
-        if let Some(end) = &verbatim {
-            let Some(found) = all.find(end.as_str()) else {
-                continue;
-            };
-            (at, verbatim) = (found, None);
-        }
-        let blank = all.trim().is_empty();
-        // A `%` in the verbatim part begins no comment.
-        let mut line = &all[..at + code(&all[at..]).len()];
-        if blank {
+        let line = code(all);
+        if all.trim().is_empty() {
             let (text, kind) = (String::new(), Kind::Blank);
             let at = (number, 0);
             pieces.push(Piece { at, text, kind });
@@ -93,21 +71,10 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
                     if let ("\\begin" | "\\end", Some(name)) = (name, argument) {
                         length = rest.find('}').expect("the end of the name") + 1;
                         kind = if rest.starts_with("\\begin") {
-                            if VERBATIM.contains(&name) {
-                                verbatim = Some(format!("\\end{{{name}}}"));
-                            }
                             Kind::Begin(name.to_owned())
                         } else {
                             Kind::End(name.to_owned())
                         };
-                    } else if is_inline_code(name, &rest[length..]) {
-                        let inner = rest[length..].trim_start_matches('*');
-                        let mut letters = inner.char_indices();
-                        let mark = letters.next().map(|(_, mark)| mark);
-                        let end = letters.find(|(_, c)| Some(*c) == mark);
-                        let end = end.map_or(inner.len(), |(i, c)| i + c.len_utf8());
-                        length = rest.len() - inner.len() + end;
-                        kind = Kind::Text;
                     }
                 }
                 '{' => kind = Kind::BraceOpen,
@@ -132,28 +99,9 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
                 text,
                 kind,
             });
-            if let Some(end) = &verbatim {
-                let Some(found) = all[at..].find(end.as_str()) else {
-                    break;
-                };
-                (at, verbatim) = (at + found, None);
-                line = &all[..at + code(&all[at..]).len()];
-            }
         }
     }
     pieces
-}
-
-/// Whether a command such as `\verb` has its text between two equal characters.
-pub(super) fn is_inline_code(name: &str, rest: &str) -> bool {
-    let mark = rest.trim_start_matches('*').chars().next();
-    match name {
-        "\\verb" => true,
-        "\\Verb" | "\\lstinline" => {
-            mark.is_some_and(|mark| !mark.is_alphanumeric() && !matches!(mark, '{' | '[' | ' '))
-        }
-        _ => false,
-    }
 }
 
 /// An environment or a formula between `\[` and `\]`.
@@ -785,7 +733,10 @@ impl<'s> Structure<'s> {
             match piece.kind {
                 Kind::BraceOpen => {
                     let user = self.user_of(index);
-                    texts.push(user.is_none_or(|user| TEXTS.contains(&&*user)));
+                    // Others before the text are a color, a size or a number.
+                    let is_text =
+                        |user: String| TEXTS.contains(&&*user) && !self.has_next_argument(index);
+                    texts.push(user.is_none_or(is_text));
                 }
                 Kind::BraceClose => drop(texts.pop()),
                 Kind::Script if texts.iter().all(|text| *text) && !self.is_math(piece.at) => {
@@ -795,6 +746,20 @@ impl<'s> Structure<'s> {
             }
         }
         None
+    }
+
+    /// Whether another argument follows that of a brace.
+    fn has_next_argument(&self, brace: usize) -> bool {
+        let mut depth = 0;
+        let mut rest = self.pieces[brace..].iter().skip_while(|piece| {
+            match piece.kind {
+                Kind::BraceOpen => depth += 1,
+                Kind::BraceClose => depth -= 1,
+                _ => {}
+            }
+            depth > 0
+        });
+        rest.nth(1).is_some_and(|next| next.kind == Kind::BraceOpen)
     }
 
     /// How many `$` the paragraph around a line has.

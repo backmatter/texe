@@ -2435,3 +2435,491 @@ misplaced-table-command main.tex:6:1 `\hline` must come directly after the end o
   here: the row before has not ended
   help: end the row before with `\\`
   fix: end the row with ` \\` at 5:4
+
+=== widespace
+--- main.tex
+\documentclass{article}
+\begin{document}
+Hello x_1 world.
+\end{document}
+--- log of pdflatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 Hello x_
+             1 world.
+--- says
+math-outside-math-mode main.tex:3:8 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:8
+--- log of xelatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 Hello x_
+            1 world.
+--- says
+math-outside-math-mode main.tex:3:8 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:8
+
+=== verbsign
+--- main.tex
+\documentclass{article}
+\begin{document}
+\verb*§a§
+\textbf{hello
+
+world
+\end{document}
+--- log of pdflatex
+(./main.tex
+./main.tex:3: LaTeX Error: Invalid UTF-8 byte "A7.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \verb*§
+            a§
+--- says
+latex-error main.tex:3:1 invalid UTF-8 byte "A7
+--- log of xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:4:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:4:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+
+=== verbpercent
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\verb|100%| \begin{align}
+x = 1
+
+y = 2
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Paragraph ended before \align was complete.
+<to be read again>
+                   \par
+l.6
+--- says
+blank-line-in-formula main.tex:6:1 TeX stops at an empty line in `align`
+  here: this line is empty
+  main.tex:4:13: the formula begins here
+  help: remove the empty line, or write `%` on it
+  fix: comment out the empty line with `%` at 6:1
+
+=== verbatimpercent
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{verbatim}100%\end{verbatim} \textbf{hello
+
+world
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:43 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:43 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+
+=== commentafter
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{hello % see \ref{eq:1}
+
+world
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+
+=== commentbrace
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{hello % old}
+
+world
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:15 the argument of `\textbf` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:3:8: the `{` without a `}`
+  help: put the `}` before the comment
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:15 the argument of `\textbf` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:3:8: the `{` without a `}`
+  help: put the `}` before the comment
+
+=== columnwidth
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{p{2cm} z}
+a & b
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: Illegal character in array arg.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \begin{tabular}{p{2cm} z}
+--- says
+unknown-column-type main.tex:3:1 a table has a column of an unknown type
+  help: the usual types are `l`, `c`, `r` and `p{3cm}`
+
+=== columnrepeat
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{@{}*{2}{l} z@{}}
+a & b & c
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: Illegal character in array arg.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \begin{tabular}{@{}*{2}{l} z@{}}
+--- says
+unknown-column-type main.tex:3:1 a table has a column of an unknown type
+  help: the usual types are `l`, `c`, `r` and `p{3cm}`
+
+=== columnstar
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular*}{\textwidth}{l z}
+a & b
+\end{tabular*}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: Illegal character in array arg.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \begin{tabular*}{\textwidth}{l z}
+--- says
+unknown-column-type main.tex:3:1 a table has a column of an unknown type
+  help: the usual types are `l`, `c`, `r` and `p{3cm}`
+
+=== columnarray
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+\begin{tabular}{>{\bfseries}l m{2cm} z}
+a & b & c
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Package array Error:  Illegal pream-token (z): `c' used.
+
+See the array package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \begin{tabular}{>{\bfseries}l m{2cm} z}
+--- says
+unknown-column-type main.tex:4:1 there is no column type `z`
+  help: the usual types are `l`, `c`, `r` and `p{3cm}`
+
+=== columntabularx
+--- main.tex
+\documentclass{article}
+\usepackage{tabularx}
+\begin{document}
+\begin{tabularx}{\textwidth}{X z}
+a & b
+\end{tabularx}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Package array Error:  Illegal pream-token (z): `c' used.
+
+See the array package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.6 \end{tabularx}
+--- says
+unknown-column-type main.tex:6:1 there is no column type `z`
+  help: the usual types are `l`, `c`, `r` and `p{3cm}`
+
+=== colorname
+--- main.tex
+\documentclass{article}
+\usepackage{xcolor}
+\definecolor{my_color}{RGB}{10,20,30}
+\begin{document}
+\textcolor{my_color}{hello \alpha}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+l.5 \textcolor{my_color}{hello \alpha}
+--- says
+math-outside-math-mode main.tex:5:28 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== textinformula
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+Take $\text{\alpha}$ here.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 Take $\text{\alpha}
+                       $ here.
+--- says
+math-outside-math-mode main.tex:4:13 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== skipped
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\iffalse old {text with $ \fi
+\begin{align}
+x = 1
+
+y = 2
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Paragraph ended before \align was complete.
+<to be read again>
+                   \par
+l.7
+--- says
+blank-line-in-formula main.tex:7:1 TeX stops at an empty line in `align`
+  here: this line is empty
+  main.tex:5:1: the formula begins here
+  help: remove the empty line, or write `%` on it
+  fix: comment out the empty line with `%` at 7:1
+
+=== ownverbatim
+--- main.tex
+\documentclass{article}
+\usepackage{fancyvrb}
+\usepackage{amsmath}
+\DefineVerbatimEnvironment{code}{Verbatim}{}
+\begin{document}
+\begin{code}
+if a { $x
+
+\end{code}
+\begin{align}
+x = 1
+
+y = 2
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:12: Paragraph ended before \align was complete.
+<to be read again>
+                   \par
+l.12
+--- says
+blank-line-in-formula main.tex:12:1 TeX stops at an empty line in `align`
+  here: this line is empty
+  main.tex:10:1: the formula begins here
+  help: remove the empty line, or write `%` on it
+  fix: comment out the empty line with `%` at 12:1
+
+=== address
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+\url{https://a.eu/b%20c} \textbf{hello
+
+world
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:4:33 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:4:33 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+
+=== addressinside
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+Text\footnote{See \url{https://a.eu/b%20c}} here.
+
+world
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \@footnotetext.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:4:38 the argument of `\url` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:4:23: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 4:38
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \@footnotetext.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:4:38 the argument of `\url` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:4:23: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 4:38
