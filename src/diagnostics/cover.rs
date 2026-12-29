@@ -99,7 +99,7 @@ const CODES: [&str; 7] = [
 
 /// Commands that surely read their text before they do anything with it. A `%` in an
 /// address there begins a comment. The braces behind others can be a group.
-const TAKING: [&str; 32] = [
+pub(super) const TAKING: [&str; 32] = [
     "\\textbf",
     "\\textit",
     "\\texttt",
@@ -326,7 +326,12 @@ impl Covers {
         state: &mut State,
         to: &mut String,
     ) -> (usize, bool) {
-        let name = command(&line[at..]).unwrap_or("\\");
+        let mut name = command(&line[at..]).unwrap_or("\\");
+        // The mark of `\verb@code@` is a letter in packages.
+        let is_verb = name.starts_with("\\verb@");
+        if is_verb && line[at + "\\verb@".len()..].contains('@') {
+            name = "\\verb";
+        }
         let from = at + name.len();
         let behind = &line[from..];
         if let ("\\begin" | "\\end", Some((environment, length))) = (name, argument(behind)) {
@@ -615,10 +620,10 @@ fn inline(name: &str, rest: &str) -> Option<(usize, usize)> {
     // A definition can have the bare name of the command, and TikZ has a `\path`
     // with its own text behind it.
     let is_mark = match name {
-        "\\path" => mark == '|',
+        "\\path" => "|!+\"/=".contains(mark),
         "\\href" => false,
         "\\url" | "\\nolinkurl" => "|!+\"/@*~$&^_<>-?".contains(mark),
-        _ => !mark.is_alphanumeric() && !mark.is_whitespace() && !matches!(mark, '\\' | '}'),
+        _ => !mark.is_alphabetic() && !mark.is_whitespace() && !matches!(mark, '\\' | '}'),
     };
     let length = mark.len_utf8();
     let end = text[length..].find(mark);

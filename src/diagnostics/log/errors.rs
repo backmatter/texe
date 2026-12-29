@@ -380,6 +380,13 @@ impl Words<'_> {
         self.find(what, |places| (places.len() == 1).then_some(0), is_text)
     }
 
+    /// Whether a `#` is in a text that LaTeX puts into a definition of its own.
+    fn is_hash_in_latex(&self, text: &str) -> bool {
+        let name = text.split_once("arameter number in definition of ");
+        let name = name.and_then(|(_, name)| name.split_whitespace().next());
+        name.is_some_and(|name| !self.paper.is_defined(name)) && self.back("#").is_some()
+    }
+
     /// The same for an `&`, as `is_wrong` tells it from the text that TeX has read.
     fn cell(&self, is_wrong: impl Fn(&str, usize) -> bool) -> Option<Span> {
         let is_wrong = |read: &str, at, _| is_wrong(read, at);
@@ -413,14 +420,24 @@ impl Words<'_> {
             let is_defined = || self.paper.is_in_definition(place) == Some(true);
             place.line == point.line || (from..point.line).contains(&place.line) && !is_defined()
         });
+        if point.end.is_some() {
+            let (file, line) = (&point.file, point.line);
+            let found = self.paper.culprit(file, line, what, point.end, &is_wrong);
+            // TeX stops at a sign as soon as it reads it. If it is not here, a macro has it.
+            let is_here = places.iter().any(|place| place.line == line);
+            if found.is_some() || is_here || !what.starts_with('\\') {
+                return found;
+            }
+            places.retain(|place| {
+                let line = self.paper.line(&point.file, place.line).unwrap_or_default();
+                let at = line.char_indices().nth(place.column as usize - 1);
+                at.is_some_and(|(at, _)| is_wrong(&line, at, (place.line, at)))
+            });
+        }
         let here = places.iter().filter(|place| place.line == point.line);
         let here = here.cloned().collect::<Vec<_>>();
         if here.is_empty() {
             return places.get(which(&places)?).cloned();
-        }
-        if point.end.is_some() {
-            let (file, line) = (&point.file, point.line);
-            return self.paper.culprit(file, line, what, point.end, is_wrong);
         }
         here.get(which(&here)?).cloned()
     }
@@ -547,7 +564,7 @@ impl Words<'_> {
             .fix("show the character", here, "\\&")
         } else if text.starts_with("Misplaced \\") {
             self.misplaced(text)
-        } else if text.contains("macro parameter character #") {
+        } else if text.contains("macro parameter character #") || self.is_hash_in_latex(text) {
             let here = self.back("#");
             Diagnostic::error(
                 "misplaced-parameter",

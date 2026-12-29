@@ -5960,8 +5960,10 @@ R&D
                                                   D \begin {tabular}{ll}a&b\...
 l.8 \end{frame}
 --- says
-misplaced-ampersand main.tex:8:1 `&` only works in a table or a matrix
+misplaced-ampersand main.tex:6:2 `&` only works in a table or a matrix
+  here: no table is open here
   help: write `\&` for the character itself
+  fix: show the character with `\&` at 6:2
 
 === unknownreferenceinitalic
 --- main.tex
@@ -5980,3 +5982,198 @@ undefined-command main.tex:3:11 `\cref` is not defined
   here: no command has this name
   help: the package `cleveref` defines it: add `\usepackage{cleveref}`
   fix: load `cleveref` with `\usepackage{cleveref}` at 2:1
+
+=== verbwithat
+--- main.tex
+\documentclass{article}
+\begin{document}
+\verb@100%@ then $x^\sqrt{2}$.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+l.3 \verb@100%@ then $x^\sqrt
+                             {2}$.
+--- says
+missing-left-brace main.tex:3:21 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== keyandnameinnote
+--- main.tex
+\documentclass{article}
+\begin{document}
+\section{Model}\label{sec:our_model}
+Results\footnote{See Section~\ref{sec:our_model} for train_set details.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 ...\ref{sec:our_model} for train_set details.}
+--- says
+math-outside-math-mode main.tex:4:59 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:59
+
+=== codeandampersandinbold
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{\detokenize{A&B} and R&D}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Misplaced alignment tab character &.
+<argument> \detokenize {A&B} and R&
+                                   D
+l.3 \textbf{\detokenize{A&B} and R&D}
+--- says
+misplaced-ampersand main.tex:3:31 `&` only works in a table or a matrix
+  here: no table is open here
+  help: write `\&` for the character itself
+  fix: show the character with `\&` at 3:31
+
+=== definitionandhashinnote
+--- main.tex
+\documentclass{article}
+\begin{document}
+\footnote{\newcommand{\temp}[1]{Test #1} Issue #2.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: You can't use `macro parameter character #' in horizontal mode.
+<argument> ...mmand {\temp }[1]{Test ##1} Issue ##
+                                                  2.\@finalstrut \strutbox
+l.3 ...e{\newcommand{\temp}[1]{Test #1} Issue #2.}
+--- says
+misplaced-parameter main.tex:3:48 `#` only works in the definition of a command
+  here: no definition is open here
+  help: write `\#` for the character itself
+  fix: show the character with `\#` at 3:48
+
+=== macroaftertable
+--- main.tex
+\documentclass{article}
+\newcommand{\Team}{R&D}
+\begin{document}
+\begin{tabular}{lr}
+Name & Score\\
+\end{tabular}
+Produced by \Team.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Misplaced alignment tab character &.
+\Team ->R&
+          D
+l.7 Produced by \Team
+                     .
+--- says
+misplaced-ampersand main.tex:7:1 `&` only works in a table or a matrix
+  help: write `\&` for the character itself
+
+=== formulainlateritem
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{itemize}
+\item Use \texttt{train_set}.
+
+\item Report \mathbf{y}.
+\end{itemize}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 \item Use \texttt{train_set}
+                                .
+--- says
+math-outside-math-mode main.tex:4:24 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:24
+
+=== hashincaption
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{figure}\caption{$\alpha_i^2$ Nr #2 \texttt{a}}\end{figure}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Illegal parameter number in definition of \reserved@a.
+<to be read again>
+                   2
+l.3 ...ure}\caption{$\alpha_i^2$ Nr #2 \texttt{a}}
+                                                  \end{figure}
+--- says
+misplaced-parameter main.tex:3:40 `#` only works in the definition of a command
+  here: no definition is open here
+  help: write `\#` for the character itself
+  fix: show the character with `\#` at 3:40
+
+=== macrowithkeyinitalic
+--- main.tex
+\documentclass{article}
+\newcommand{\file}[1]{\texttt{\detokenize{#1}}}
+\begin{document}
+\emph{\file{a_b} and c_d}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 \emph{\file{a_b} and c_d}
+--- says
+math-outside-math-mode main.tex:4:23 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:23
+
+=== unknowncommandoverlines
+--- main.tex
+\documentclass{article}
+\begin{document}
+\emph{see \cref{fig:a_b}
+and more.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Undefined control sequence.
+<argument> see \cref
+                     {fig:a_b} and more.
+l.4 and more.}
+--- says
+undefined-command main.tex:3:11 `\cref` is not defined
+  here: no command has this name
+  help: the package `cleveref` defines it: add `\usepackage{cleveref}`
+  fix: load `cleveref` with `\usepackage{cleveref}` at 2:1
+
+=== textinformulainbold
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+\textbf{$\text{if $x_1$}$ and y_2}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Missing $ inserted.
+<inserted text>
+                $
+l.6 \textbf{$\text{if $x_1$}$ and y_2}
+--- says
+math-outside-math-mode main.tex:6:32 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 6:32

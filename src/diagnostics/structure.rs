@@ -939,12 +939,19 @@ impl<'s> Structure<'s> {
 
     /// Whether something that needs a formula is wrong at a place.
     pub fn is_text(&self, at: Point) -> bool {
-        !self.is_math(at) || self.is_in_text_argument(at)
+        let in_argument = self.signs_in_text_argument(at);
+        in_argument.map_or_else(|| !self.is_math(at), |signs| signs % 2 == 0)
     }
 
-    /// Whether a place is in an argument whose text is no formula, also if the
-    /// command is in one: `$\mbox{a}$`.
+    /// Whether a place is in the text of such an argument.
     pub fn is_in_text_argument(&self, at: Point) -> bool {
+        self.signs_in_text_argument(at)
+            .is_some_and(|signs| signs % 2 == 0)
+    }
+
+    /// How many signs begin or end a formula before a place in an argument whose text is
+    /// no formula, also if the command is in one: `$\mbox{a}$`.
+    fn signs_in_text_argument(&self, at: Point) -> Option<usize> {
         const TEXTS: [&str; 6] = [
             "\\mbox",
             "\\fbox",
@@ -954,7 +961,7 @@ impl<'s> Structure<'s> {
             "\\caption",
         ];
         const STYLES: [&str; 2] = ["\\textcolor", "\\textstyle"];
-        let mut depth = 0;
+        let (mut depth, mut signs) = (0, 0);
         let before = self.pieces.iter().enumerate();
         let before = before.take_while(|(_, piece)| piece.at < at);
         let before = before.collect::<Vec<_>>();
@@ -963,18 +970,19 @@ impl<'s> Structure<'s> {
                 Kind::BraceClose => depth += 1,
                 Kind::BraceOpen if depth > 0 => depth -= 1,
                 Kind::BraceOpen => {
-                    return self.user_of(index).is_some_and(|user| {
+                    let is_text = self.user_of(index).is_some_and(|user| {
                         let user = &*user;
                         TEXTS.contains(&user)
                             || user.starts_with("\\text") && !STYLES.contains(&user)
                     });
+                    return is_text.then_some(signs);
                 }
-                Kind::Math if depth == 0 => return false,
-                Kind::Blank => return false,
+                Kind::Math if depth == 0 => signs += 1,
+                Kind::Blank => return None,
                 _ => {}
             }
         }
-        false
+        None
     }
 
     /// Whether a `$` is missing in the paragraph around a line, or one is too

@@ -2,6 +2,7 @@
 //! names is then behind the argument, and only the text can show which of several
 //! things in it is wrong. Without a proof, nothing is.
 
+use super::cover::TAKING;
 use super::source::{code, command};
 
 /// Which of these places on a line TeX complains about, by the text up to the point where
@@ -18,12 +19,154 @@ pub(super) fn culprit(
     if behind(last).trim().is_empty() || is_call(behind(last)) && is_wrong(last) {
         return Some(last);
     }
+    // A command is wrong wherever TeX reads it, but not a sign.
+    let is_sign = !read[last..].starts_with('\\');
+    let users = |from: usize, at: usize| {
+        let mut users = users(&read[from..at]);
+        users.retain(|user| is_sign || is_defining(user));
+        users
+    };
+    let is_key = |from: usize, at: usize| {
+        users(from, at).iter().any(|user| is_key(user))
+            || read[at..].starts_with('#') && defining(without_parameters(&read[..at])).is_some()
+    };
     if let Some((from, _)) = last_argument(read).filter(|(_, end)| last < *end) {
-        let mut inside = places.iter().filter(|at| **at >= from);
-        return inside.find(|at| is_wrong(**at)).copied();
+        let inside = places.iter().filter(|at| **at >= from);
+        let mut inside = inside.filter(|at| !is_key(from, **at) && is_wrong(**at));
+        let first = *inside.next()?;
+        // Nobody knows what another command does with its argument.
+        let is_clear = || {
+            let users = users(from, first);
+            users.iter().all(|user| is_of_text(user))
+        };
+        return (inside.next().is_none() || is_clear()).then_some(first);
     }
     // Without another command, nothing else can say it.
-    (!behind(last).contains(['\\', '$']) && is_wrong(last)).then_some(last)
+    (!behind(last).contains(['\\', '$']) && !is_key(0, last) && is_wrong(last)).then_some(last)
+}
+
+/// The commands in whose arguments the end of a text is, from the outside. One is empty
+/// if a brace only begins a group, and one of a definition is that which defines.
+pub(super) fn users(text: &str) -> Vec<&str> {
+    let (mut open, mut groups) = (Vec::new(), Vec::new());
+    let mut signs = text.bytes().enumerate();
+    while let Some((at, sign)) = signs.next() {
+        match sign {
+            b'\\' => drop(signs.next()),
+            b'{' => open.push(at),
+            b'}' => groups.extend(open.pop().map(|from| (from, at))),
+            _ => {}
+        }
+    }
+    let user = |brace: usize| {
+        let mut end = brace;
+        let mut before = text[..brace].trim_end_matches([' ', '*', '\n']);
+        loop {
+            let sign = before.len().checked_sub(1);
+            let begin = if before.ends_with(']') {
+                before.rfind('[')
+            } else {
+                let mut groups = groups.iter();
+                groups
+                    .find(|(_, end)| Some(*end) == sign)
+                    .map(|(from, _)| *from)
+            };
+            let Some(begin) = begin else { break };
+            // A group often follows an argument and a space.
+            if before.len() < end {
+                return "";
+            }
+            end = begin;
+            before = before[..begin].trim_end_matches([' ', '*', '\n']);
+        }
+        let head = without_parameters(before);
+        match last_name(head) {
+            Some(from) => defining(head)
+                .or_else(|| (head.len() == before.len()).then(|| &head[from..]))
+                .unwrap_or_default(),
+            None => "",
+        }
+    };
+    open.into_iter().map(user).collect()
+}
+
+/// A text without the parameters at its end, as in `\def\a#1#2`.
+fn without_parameters(text: &str) -> &str {
+    text.trim_end_matches(|c: char| c == '#' || c.is_ascii_digit())
+}
+
+/// Where the command at the end of a text begins.
+fn last_name(text: &str) -> Option<usize> {
+    let from = text.rfind('\\')?;
+    (from + command(&text[from..])?.len() == text.len()).then_some(from)
+}
+
+/// The command that defines the one at the end of a text.
+fn defining(text: &str) -> Option<&str> {
+    let before = text[..last_name(text)?].trim_end();
+    let found = &before[last_name(before)?..];
+    is_defining(found).then_some(found)
+}
+
+/// Whether the argument of a command is no text for the page, but a key, the name of a file,
+/// a definition or a formula.
+fn is_key(user: &str) -> bool {
+    const KEYS: [&str; 20] = [
+        "\\begin",
+        "\\end",
+        "\\label",
+        "\\input",
+        "\\include",
+        "\\includegraphics",
+        "\\includepdf",
+        "\\includestandalone",
+        "\\subfile",
+        "\\import",
+        "\\subimport",
+        "\\graphicspath",
+        "\\detokenize",
+        "\\ensuremath",
+        "\\string",
+        "\\bibliography",
+        "\\addbibresource",
+        "\\index",
+        "\\url",
+        "\\path",
+    ];
+    let small = user.to_ascii_lowercase();
+    KEYS.contains(&user)
+        || is_defining(user)
+        || small.ends_with("ref") && small != "\\hyperref"
+        || small.starts_with("\\gls")
+        || small.contains("cite")
+}
+
+/// Whether a command defines one, so that TeX does not use what is in its arguments.
+fn is_defining(user: &str) -> bool {
+    const PRIMITIVES: [&str; 4] = ["\\def", "\\gdef", "\\edef", "\\xdef"];
+    const ENDS: [&str; 5] = [
+        "newcommand",
+        "providecommand",
+        "robustcommand",
+        "documentcommand",
+        "mathoperator",
+    ];
+    let small = user.to_ascii_lowercase();
+    PRIMITIVES.contains(&user) || ENDS.iter().any(|end| small.ends_with(end))
+}
+
+/// Whether the definition of a command does this with its argument.
+pub(super) fn defines_key(definition: &str) -> bool {
+    let mut places = definition.match_indices("#1").map(|(at, _)| at);
+    places.any(|at| {
+        let before = &definition[..at];
+        is_in_formula(before) || users(before).iter().any(|user| is_key(user))
+    })
+}
+
+/// Whether a command surely puts its argument on the page. An empty name is a group.
+fn is_of_text(user: &str) -> bool {
+    user.is_empty() || TAKING.contains(&user)
 }
 
 /// Where the arguments begin and end that TeX has read last, by the text up to it. One that
@@ -129,6 +272,13 @@ fn is_whole(read: &str) -> bool {
     name.is_none_or(|name| name.contains('}') || WHOLE.contains(&name.trim_end_matches('*')))
 }
 
+/// Whether the end of a definition's text up to a point is in a formula of its own.
+pub(super) fn is_in_formula(text: &str) -> bool {
+    let dollars = text.match_indices('$');
+    let dollars = dollars.filter(|(at, _)| !is_escaped(&text[..*at]));
+    dollars.count() % 2 == 1 || users(text).contains(&"\\ensuremath")
+}
+
 /// The macro of the paper that has used something which is not on the line: one with it
 /// in its definition, as `uses` tells, or a command behind which there is
 /// nothing else that could.
@@ -147,7 +297,7 @@ pub(super) fn last_call(
             // The second character of `\\` begins no command.
             let _ = signs.nth(name.chars().count() - 2);
             // What ends an environment is never what somebody has to repair.
-            if name != "\\end" {
+            if name != "\\end" && !users(&read[..at]).iter().any(|user| is_defining(user)) {
                 calls.push((at, at + name.len()));
             }
         }
@@ -276,6 +426,41 @@ mod tests {
         assert_eq!(found("a_b \\emph{c} \\x", "_", |_| true), None);
         assert_eq!(found("\\begin{a}a & b\\end{a}", "&", |_| true), Some(11));
         assert_eq!(found("\\x[a_b]{c} {d}", "_", |_| true), Some(4));
+    }
+
+    #[test]
+    fn a_key_is_no_text() {
+        fn first<'t>(read: &'t str, what: &str) -> Option<&'t str> {
+            found(read, what, |_| true).map(|at| &read[at..])
+        }
+        let note = "\\footnote{See \\ref{a_b} for c_d.}";
+        assert_eq!(first(note, "_"), Some("_d.}"));
+        assert_eq!(first("\\emph{\\ref{a_b}}", "_"), None);
+        assert_eq!(first("\\emph{\\detokenize{A&B}, C&D}", "&"), Some("&D}"));
+        assert_eq!(first("\\emph{\\textbf{a_b}, c_d}", "_"), Some("_b}, c_d}"));
+        let defines = "\\emph{\\newcommand{\\x}[1]{a #1} b #2 #3}";
+        assert_eq!(first(defines, "#"), Some("#2 #3}"));
+        assert_eq!(first("\\emph{\\def\\x#1{a #1} b #2}", "#"), Some("#2}"));
+        // Another command can do anything with it.
+        assert_eq!(first("\\emph{\\own{a_b}, c_d}", "_"), None);
+        assert_eq!(first("\\emph{\\own{a_b}}", "_"), Some("_b}}"));
+    }
+
+    #[test]
+    fn a_macro_can_have_a_key() {
+        assert!(defines_key("}[1]{\\ensuremath{#1}}"));
+        assert!(defines_key("}[1]{\\texttt{\\detokenize{#1}}}"));
+        assert!(defines_key("}[1]{Figure~\\ref{fig:#1}}"));
+        assert!(!defines_key("}[1]{$x$ \\textbf{#1}}"));
+        let group = "\\emph{\\ref{a_b} {\\small c_d} and \\x{e_f}}";
+        assert_eq!(found(group, "_", |_| true), group.find("_d"));
+    }
+
+    #[test]
+    fn a_definition_can_have_a_formula() {
+        assert!(is_in_formula("}{$"));
+        assert!(is_in_formula("}[1]{\\ensuremath{\\bar"));
+        assert!(!is_in_formula("}{\\$ $x$ "));
     }
 
     #[test]

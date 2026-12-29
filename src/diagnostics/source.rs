@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use super::argument::{Seen, culprit, is_escaped};
+use super::argument::{Seen, culprit, defines_key, is_escaped, is_in_formula, users};
 use super::cover::Covers;
 use super::{Diagnostic, Span};
 use crate::build::generated::{self, MAX_METADATA};
@@ -209,7 +209,12 @@ impl<'a> Paper<'a> {
         };
         let seen = self.seen(file, line, end)?;
         let found = places(&seen.text, what);
-        let is_wrong = |at| is_wrong(&seen.text, at, seen.point(at));
+        let is_sign = !what.starts_with('\\');
+        let is_key = |at| {
+            let users = users(&seen.text[..at]);
+            is_sign && users.into_iter().any(|user| self.has_key(user))
+        };
+        let is_wrong = |at| is_wrong(&seen.text, at, seen.point(at)) && !is_key(at);
         let (line, from) = seen.point(culprit(&seen.text, &found, what.len(), is_wrong)?);
         self.part(file, line, from, from + what.len())
     }
@@ -234,17 +239,34 @@ impl<'a> Paper<'a> {
 
     /// Whether the author has defined a command with this in its text.
     pub(super) fn uses(&self, name: &str, what: &str) -> bool {
+        let uses = |text: &str| {
+            let mut found = places(text, what).into_iter();
+            found.any(|at| !is_in_formula(&text[..at]))
+        };
+        !what.is_empty() && self.is_defined_as(name, uses)
+    }
+
+    /// The same for a command whose argument is no text.
+    fn has_key(&self, name: &str) -> bool {
+        !name.is_empty() && self.is_defined_as(name, defines_key)
+    }
+
+    /// Whether the author has defined a command.
+    pub(super) fn is_defined(&self, name: &str) -> bool {
+        self.is_defined_as(name, |_| true)
+    }
+
+    fn is_defined_as(&self, name: &str, is_so: impl Fn(&str) -> bool) -> bool {
         let defines = |line: &str| {
             let line = code(line);
             places(line, name).into_iter().any(|at| {
                 let head = line[..at].trim_end_matches(['{', '*', ' ']);
-                DEFINING.iter().any(|word| head.ends_with(word))
-                    && !places(&line[at + name.len()..], what).is_empty()
+                DEFINING.iter().any(|word| head.ends_with(word)) && is_so(&line[at + name.len()..])
             })
         };
         let files = self.files(&["tex", "sty", "cls"]);
         let mut texts = files.iter().filter_map(|file| self.text(file));
-        !what.is_empty() && texts.any(|text| text.lines().any(defines))
+        texts.any(|text| text.lines().any(defines))
     }
 
     /// The last `what` up to a line.
