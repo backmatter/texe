@@ -4490,3 +4490,513 @@ math-outside-math-mode main.tex:3:14 `_` only works in a formula
   here: this text is not in a formula
   help: write `$...$` around the formula, or `\_` for the character itself
   fix: show the character with `\_` at 3:14
+
+=== openoption
+--- main.tex
+\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+\begin{figure}
+\includegraphics[width=\textwidth{a.png}
+\caption{A}
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+width=\textwidth {a.png} \caption {A} \end {figure} \end {document}
+! File ended while scanning use of \Gin@ii.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-bracket main.tex:5:17 the option of `\includegraphics` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+width=\textwidth {a.png} \caption {A} \end {figure} \end {document}
+! File ended while scanning use of \Gin@ii.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-bracket main.tex:5:17 the option of `\includegraphics` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== openplacement
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{figure}[ht
+\centering
+Text
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+ht \centering Text \end {figure} \end {document}
+! File ended while scanning use of \@xfloat.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-bracket main.tex:3:15 the option of `\begin{figure}` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+ht \centering Text \end {figure} \end {document}
+! File ended while scanning use of \@xfloat.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-bracket main.tex:3:15 the option of `\begin{figure}` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== openbraceinequation
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{equation}
+a_{1 = b
+\end{equation}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: You can't use `\eqno' in math mode.
+\eqno ->\@kernel@eqno
+                      \aftergroup \ignorespaces
+l.5 \end{equation}
+--- says
+unclosed-brace main.tex:4:3 a `{` has no matching `}`
+  here: this `{` has no matching `}`
+  help: add the missing `}` before the end of the formula
+
+=== emptylineinbold
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{Absatz eins.
+
+Absatz zwei.}
+
+Text \emph{gut}.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+{Absatz eins.
+./main.tex:5: Paragraph ended before \text@command was complete.
+<to be read again>
+                   \par
+l.5 Absatz zwei.}
+--- says
+unclosed-brace main.tex:3:8 the argument of `\textbf` does not end in its paragraph
+  here: this `{` has no matching `}`
+  main.tex:5:1: the paragraph ends here, but not the argument
+  help: add the missing `}`, or remove the empty line from the argument
+
+=== verbinfootnote
+--- main.tex
+\documentclass{article}
+\begin{document}
+\footnote{\verb|a_b|} Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 \footnote{\verb|a_b|}
+                          Text.
+--- says
+unclosed-verb main.tex:3:11 `\verb` does not work in an argument of another command
+  help: write `\texttt{...}` with `\_`, `\%` and so on for the special characters
+
+=== verbinemph
+--- main.tex
+\documentclass{article}
+\begin{document}
+\emph{\verb|a^b| ist}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 \emph{\verb|a^b| ist}
+--- says
+unclosed-verb main.tex:3:7 `\verb` does not work in an argument of another command
+  help: write `\texttt{...}` with `\_`, `\%` and so on for the special characters
+
+=== verbandformula
+--- main.tex
+\documentclass{article}
+\begin{document}
+{\bfseries \verb|a_b| $x}
+
+Text.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:3: Extra }, or forgotten $.
+l.3 {\bfseries \verb|a_b| $x}
+--- says
+unclosed-math main.tex:3:23 a formula begins, but does not end
+  here: this `$` has no partner
+  help: close the formula in the same paragraph, or write `\$` for a dollar sign
+
+=== openbraceindisplay
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\[ a_{1 = b \]
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing } inserted.
+<inserted text>
+                }
+l.4 \[ a_{1 = b \]
+--- says
+unclosed-brace main.tex:4:6 a `{` has no matching `}`
+  here: this `{` has no matching `}`
+  help: add the missing `}` before the end of the formula
+
+=== openbracebeforeend
+--- main.tex
+\documentclass{article}
+\begin{document}
+{\large
+\begin{equation}
+x = \mathbf{1
+\end{equation}
+}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: You can't use `\eqno' in math mode.
+\eqno ->\@kernel@eqno
+                      \aftergroup \ignorespaces
+l.7 }
+--- says
+unclosed-brace main.tex:5:12 the argument of `\mathbf` is never closed
+  here: this `{` has no matching `}`
+  help: add the missing `}` before the end of the formula
+
+=== openroot
+--- main.tex
+\documentclass{article}
+\begin{document}
+$\sqrt{x$ ist.
+
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing } inserted.
+<inserted text>
+                }
+l.3 $\sqrt{x$
+              ist.
+--- says
+unclosed-brace main.tex:3:7 the argument of `\sqrt` is never closed
+  here: this `{` has no matching `}`
+  help: add the missing `}` before the end of the formula
+
+=== openbraceinalign
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{align}
+a_{1 &= b \\
+c &= d
+\end{align}
+Text.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+ a_{1 &= b \\ c &= d \end {align} Text. \end {document}
+! File ended while scanning use of \align.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:5:3 a `{` has no matching `}`
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+ a_{1 &= b \\ c &= d \end {align} Text. \end {document}
+! File ended while scanning use of \align.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:5:3 a `{` has no matching `}`
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+
+=== opensectionoption
+--- main.tex
+\documentclass{article}
+\begin{document}
+\section[Kurz{Lang}
+Text.
+
+Mehr.
+\end{document}
+--- log of xelatex, lualatex
+(./main.tex
+Runaway argument?
+Kurz{Lang} Text.
+./main.tex:5: Paragraph ended before \@sect was complete.
+<to be read again>
+                   \par
+l.5
+--- says
+unclosed-bracket main.tex:3:9 the option of `\section` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== openitemoption
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{description}
+\item[a Text
+
+\item[b] Text
+\end{description}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+a Text
+./main.tex:5: Paragraph ended before \@item was complete.
+<to be read again>
+                   \par
+l.5
+--- says
+unclosed-bracket main.tex:4:6 the option of `\item` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== openrowoption
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{l}
+a \\[2pt
+b
+\end{tabular}
+
+Mehr.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+2pt b \end {tabular}
+./main.tex:7: Paragraph ended before \@argtabularcr was complete.
+<to be read again>
+                   \par
+l.7
+--- says
+unclosed-bracket main.tex:4:5 a `[` has no matching `]`
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== openplacementoftwo
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{figure}[ht
+Text
+\end{figure}
+
+\begin{figure}[ht]
+Text
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+ht Text \end {figure}
+./main.tex:6: Paragraph ended before \@xfloat was complete.
+<to be read again>
+                   \par
+l.6
+--- says
+unclosed-bracket main.tex:3:15 the option of `\begin{figure}` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== openoptionoftwo
+--- main.tex
+\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+\begin{figure}[ht]
+\includegraphics[width=5cm{a.png}
+\end{figure}
+
+\begin{figure}[ht]
+Text
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+width=5cm{a.png} \end {figure}
+./main.tex:7: Paragraph ended before \Gin@ii was complete.
+<to be read again>
+                   \par
+l.7
+--- says
+unclosed-bracket main.tex:5:17 the option of `\includegraphics` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== openbraceinoption
+--- main.tex
+\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+\includegraphics[width={5cm]{a.png}
+Text.
+
+Mehr.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+width={5cm]{a.png} Text.
+./main.tex:6: Paragraph ended before \Gin@ii was complete.
+<to be read again>
+                   \par
+l.6
+--- says
+unclosed-brace main.tex:4:24 a `{` has no matching `}` in its paragraph
+  here: this `{` has no matching `}`
+  help: add the missing `}`, or remove the empty line from the argument
+
+=== optionincomment
+--- main.tex
+\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+\includegraphics[width=5cm % ]{a.png}
+Text.
+
+Mehr.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+width=5cm Text.
+./main.tex:6: Paragraph ended before \Gin@ii was complete.
+<to be read again>
+                   \par
+l.6
+--- says
+unclosed-bracket main.tex:4:17 the option of `\includegraphics` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== openciteoption
+--- main.tex
+\documentclass{article}
+\begin{document}
+Siehe \cite[S.~5{a} dort.
+
+Mehr [siehe] dort.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+S.~5{a} dort.
+./main.tex:4: Paragraph ended before \@citex@checkblank was complete.
+<to be read again>
+                   \par
+l.4
+--- says
+unclosed-bracket main.tex:3:12 the option of `\cite` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== emptylineinitalic
+--- main.tex
+\documentclass{article}
+\begin{document}
+Vor \textit{Eins \textbf{zwei}
+
+drei} und {\bf vier}.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+{Eins \textbf {zwei}
+./main.tex:5: Paragraph ended before \text@command was complete.
+<to be read again>
+                   \par
+l.5 drei}
+          und {\bf vier}.
+--- says
+unclosed-brace main.tex:3:12 the argument of `\textit` does not end in its paragraph
+  here: this `{` has no matching `}`
+  main.tex:5:1: the paragraph ends here, but not the argument
+  help: add the missing `}`, or remove the empty line from the argument
+
+=== formulaintext
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+$a \text{wenn $b$ gilt$ und.
+
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+{wenn $b$ gilt$ und.
+./main.tex:5: Paragraph ended before \text@ was complete.
+<to be read again>
+                   \par
+l.5
+--- says
+unclosed-brace main.tex:4:9 the argument of `\text` does not end in its paragraph
+  here: this `{` has no matching `}`
+  help: add the missing `}`, or remove the empty line from the argument

@@ -281,6 +281,75 @@ fn arguments(name: &str) -> (&'static [&'static str], usize) {
     }
 }
 
+/// The last `{` in the last formula of a paragraph up to a place, if the formula ends
+/// while it is still open.
+pub(super) fn open_in_formula(
+    pieces: &[Piece],
+    at: Point,
+    user: impl Fn(usize) -> Option<String>,
+) -> Option<(Point, Option<String>)> {
+    // The formulas around a piece, each with its first sign and its open braces.
+    let mut formulas: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut last = None;
+    let is_text = |brace: Option<&usize>| {
+        brace.and_then(|brace| user(*brace)).is_some_and(|user| {
+            let texts = ["\\mbox", "\\fbox", "\\hbox", "\\intertext", "\\tag"];
+            texts.contains(&&*user) || user.starts_with("\\text")
+        })
+    };
+    for (index, piece) in pieces.iter().enumerate() {
+        if piece.at >= at {
+            break;
+        }
+        let (mark, begins) = match (&piece.kind, &*piece.text) {
+            (Kind::Blank, _) => {
+                formulas.clear();
+                last = None;
+                continue;
+            }
+            (Kind::BraceOpen, _) => {
+                if let Some((_, braces)) = formulas.last_mut() {
+                    braces.push(index);
+                }
+                continue;
+            }
+            (Kind::BraceClose, _) => {
+                // One that has begun in this argument has no end in it.
+                while let Some((_, braces)) = formulas.last_mut() {
+                    if braces.pop().is_some() {
+                        break;
+                    }
+                    formulas.pop();
+                }
+                continue;
+            }
+            (Kind::Begin(name), _) if is_formula(name) => (&**name, true),
+            (Kind::End(name), _) if is_formula(name) => (&**name, false),
+            (Kind::Math, "\\(" | "\\[") => (&*piece.text, true),
+            (Kind::Math, "\\)") => ("\\(", false),
+            (Kind::Math, "\\]") => ("\\[", false),
+            (Kind::Math, mark) => {
+                let open = formulas.last();
+                let is_end =
+                    open.is_some_and(|(open, braces)| *open == mark && !is_text(braces.last()));
+                (mark, !is_end)
+            }
+            _ => continue,
+        };
+        if begins {
+            formulas.push((mark, Vec::new()));
+            continue;
+        }
+        // Another end is a mistake of its own.
+        last = match formulas.pop() {
+            Some((open, braces)) if open == mark => braces.last().copied(),
+            _ => None,
+        };
+    }
+    let brace = last?;
+    Some((pieces[brace].at, user(brace)))
+}
+
 /// What a file is made of, with the questions that errors are about.
 pub(super) struct Structure<'s> {
     paper: &'s Paper<'s>,
@@ -834,6 +903,11 @@ impl<'s> Structure<'s> {
     /// formulas for text.
     pub fn is_shifted(&self, line: u32) -> bool {
         self.dollars(line) % 2 == 1
+    }
+
+    /// A `{` that is still open where the last formula up to a place ends.
+    pub fn open_in_formula(&self, at: Point) -> Option<(Point, Option<String>)> {
+        open_in_formula(&self.pieces, at, |brace| self.user_of(brace))
     }
 
     /// Whether the author has begun a formula before a place.

@@ -1,7 +1,7 @@
 //! What stopped TeX.
 
 use super::{Files, between, continuation, file_and_line, sentence, unwrap_log};
-use crate::diagnostics::source::command;
+use crate::diagnostics::source::{code, command};
 use crate::diagnostics::structure::{LINES, Point as Place, Structure};
 use crate::diagnostics::{Diagnostic, Paper, Span, packages};
 
@@ -447,7 +447,11 @@ impl Words<'_> {
         Some(if text.starts_with("Undefined control sequence") {
             self.undefined()
         } else if text.starts_with("Missing $ inserted") {
-            self.math()
+            self.verb().unwrap_or_else(|| self.math())
+        } else if text.contains("eqno' in math mode")
+            && let Some(found) = self.open_in_formula()
+        {
+            found
         } else if text.starts_with("Double su") {
             let kind = if text.contains("superscript") {
                 ("superscript", "^")
@@ -515,6 +519,10 @@ impl Words<'_> {
             Diagnostic::error("unmatched-brace", "this `}` closes nothing")
                 .at(Some(brace), "there is no `{` before it")
                 .help("remove the `}`, or add the missing `{`")
+        } else if text.starts_with("Missing } inserted")
+            && let Some(found) = self.open_in_formula()
+        {
+            found
         } else if text.starts_with("Extra }, or forgotten") || text.starts_with("Missing } ") {
             Diagnostic::error(
                 "mismatched-group",
@@ -1330,6 +1338,9 @@ impl Words<'_> {
             // TeX has read no brace of the source here.
             return self.wrong_columns(user);
         };
+        if !is_brace && let Some(found) = self.open_bracket(&file, begin) {
+            return Some(found);
+        }
         // This is what TeX has read, and the others are around it.
         let last = if file == at.file { at.line } else { u32::MAX };
         let mut open = Structure::new(self.paper, &file).open_braces(last);
@@ -1415,6 +1426,104 @@ impl Words<'_> {
             let last = if *file == at.file { at.line } else { u32::MAX };
             let found = self.paper.shown(file, shown, last, is_paragraph)?;
             Some((file.clone(), found, shown.starts_with('{')))
+        })
+    }
+
+    /// An option that TeX has begun to read behind this `[`, without a `]` up to its end.
+    fn open_bracket(&self, file: &str, from: Place) -> Option<Diagnostic> {
+        let at = self.point?;
+        let (line, start) = from;
+        let start = start.checked_sub(1)?;
+        if self.paper.written(file, line)?.as_bytes().get(start) != Some(&b'[') {
+            return None;
+        }
+        let lines = if file == at.file { at.line } else { u32::MAX };
+        let mut depth = 0_u32;
+        for number in line..=lines {
+            let Some(text) = self.paper.line(file, number) else {
+                break;
+            };
+            let mut signs = code(&text).bytes().enumerate();
+            while let Some((at, sign)) = signs.next() {
+                match sign {
+                    b'\\' => drop(signs.next()),
+                    _ if (number, at) <= (line, start) => {}
+                    b'{' => depth += 1,
+                    // With an end here, TeX looks for something else.
+                    b'}' => depth = depth.checked_sub(1)?,
+                    b']' if depth == 0 => return None,
+                    _ => {}
+                }
+            }
+        }
+        // An open brace in it is what hides the `]`.
+        (depth == 0).then_some(())?;
+        let text = self.paper.line(file, line)?;
+        let user = code(&text).get(..start)?.trim_end();
+        let user = user.rfind('\\').and_then(|at| match command(&user[at..])? {
+            "\\begin" => Some(user[at..].to_string()),
+            name => (at + name.len() == user.len()).then(|| name.to_string()),
+        });
+        let message = match user {
+            Some(user) => format!("the option of `{user}` does not end"),
+            None => "a `[` has no matching `]`".to_string(),
+        };
+        Some(
+            Diagnostic::error("unclosed-bracket", message)
+                .at(
+                    self.paper.part(file, line, start, start + 1),
+                    "this `[` has no matching `]`",
+                )
+                .help("add the missing `]`"),
+        )
+    }
+
+    /// The `{` in a formula that is still open where the formula ends.
+    fn open_in_formula(&self) -> Option<Diagnostic> {
+        let at = self.point?;
+        let ((line, from), user) = self.structure.open_in_formula(self.here()?)?;
+        let message = match user {
+            Some(user) => format!("the argument of `{user}` is never closed"),
+            None => "a `{` has no matching `}`".to_string(),
+        };
+        Some(
+            Diagnostic::error("unclosed-brace", message)
+                .at(
+                    self.paper.part(&at.file, line, from, from + 1),
+                    "this `{` has no matching `}`",
+                )
+                .help("add the missing `}` before the end of the formula"),
+        )
+    }
+
+    /// `\verb` in an argument, where TeX has read its text as if it was no code.
+    fn verb(&self) -> Option<Diagnostic> {
+        let at = self.point?;
+        let line = self.paper.line(&at.file, at.line)?;
+        let written = self.paper.written(&at.file, at.line)?;
+        let read = line.get(..at.end?)?;
+        let begin = read.rfind("\\verb")?;
+        let is_last = !read[begin + 1..].contains('\\');
+        // Only the covered text has it, and TeX has read more than this text.
+        let has = |text: &str| text[begin..].contains(['_', '^']);
+        let is_code = has(written.get(..at.end?)?) && !has(read) && read.trim_end().ends_with('}');
+        if !is_last || !is_code || command(&line[begin..])? != "\\verb" {
+            return None;
+        }
+        let place = (at.line, begin);
+        let mut around = self
+            .structure
+            .open_braces(at.line.checked_sub(1)?)
+            .into_iter();
+        let is_box = line[..begin].contains("\\hbox")
+            || around.any(|(_, user)| user.as_deref() == Some("\\hbox"));
+        (!is_box && self.structure.is_in_text_argument(place)).then(|| {
+            Diagnostic::error(
+                "unclosed-verb",
+                "`\\verb` does not work in an argument of another command",
+            )
+            .at(self.paper.part(&at.file, at.line, begin, begin + 5), "")
+            .help("write `\\texttt{...}` with `\\_`, `\\%` and so on for the special characters")
         })
     }
 
