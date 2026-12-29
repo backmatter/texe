@@ -1208,8 +1208,10 @@ Hello \emph{x}
                                     \let \typeout \@font@info \try@load@font...
 l.4 Hello \emph{x}
 --- says
-runaway-document main.tex:4:1 the document never ends
-  help: look for a command or a file that uses itself, such as `\newcommand{\a}{\a}`
+runaway-document main.tex:2:33 `\emph` never ends, because it uses itself
+  here: here it begins again
+  main.tex:4:7: TeX was here
+  help: take `\emph` out of its own definition, or let a condition end it
 --- log of xelatex
 (./main.tex
 ./main.tex:4: TeX capacity exceeded, sorry [save size=200000].
@@ -1217,8 +1219,10 @@ runaway-document main.tex:4:1 the document never ends
                                                   \ifx \reserved@a \@empty \...
 l.4 Hello \emph{x}
 --- says
-runaway-document main.tex:4:1 the document never ends
-  help: look for a command or a file that uses itself, such as `\newcommand{\a}{\a}`
+runaway-document main.tex:2:33 `\emph` never ends, because it uses itself
+  here: here it begins again
+  main.tex:4:7: TeX was here
+  help: take `\emph` out of its own definition, or let a condition end it
 --- log of lualatex
 (./main.tex
 ./main.tex:4: TeX capacity exceeded, sorry [save size=200000].
@@ -1226,8 +1230,10 @@ runaway-document main.tex:4:1 the document never ends
                                                   \series@maybe@drop@one@m \...
 l.4 Hello \emph{x}
 --- says
-runaway-document main.tex:4:1 the document never ends
-  help: look for a command or a file that uses itself, such as `\newcommand{\a}{\a}`
+runaway-document main.tex:2:33 `\emph` never ends, because it uses itself
+  here: here it begins again
+  main.tex:4:7: TeX was here
+  help: take `\emph` out of its own definition, or let a condition end it
 
 === rowend
 --- main.tex
@@ -5435,3 +5441,542 @@ l.3 $x^\sqrt
 missing-left-brace main.tex:3:4 the script behind `^` starts with `\sqrt` and has no braces
   here: this needs braces around it
   help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== verbandformulainnote
+--- main.tex
+\documentclass{article}
+\begin{document}
+\footnote{Use \verb|a_b| and $x_1$.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 \footnote{Use \verb|a_b| and $x_1$.}
+--- says
+unclosed-verb main.tex:3:15 `\verb` does not work in an argument of another command
+  help: write `\texttt{...}` with `\_`, `\%` and so on for the special characters
+
+=== filenameandformulainnote
+--- main.tex
+\documentclass{article}
+\begin{document}
+\footnote{We used \texttt{train_set} to estimate $x_i$.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 ...used \texttt{train_set} to estimate $x_i$.}
+--- says
+math-outside-math-mode main.tex:3:32 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:32
+
+=== commandandformulainbold
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{Test \alpha and $\alpha$}.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 \textbf{Test \alpha and $\alpha$}
+                                     .
+--- says
+math-outside-math-mode main.tex:3:14 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== escapedampersandinbold
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{R&D and M\&A}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Misplaced alignment tab character &.
+<argument> R&
+             D and M\&A
+l.3 \textbf{R&D and M\&A}
+--- says
+misplaced-ampersand main.tex:3:10 `&` only works in a table or a matrix
+  here: no table is open here
+  help: write `\&` for the character itself
+  fix: show the character with `\&` at 3:10
+
+=== escapedhashinitalic
+--- main.tex
+\documentclass{article}
+\begin{document}
+\emph{Issue #1 and \#2}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: You can't use `macro parameter character #' in horizontal mode.
+<argument> Issue ##
+                   1 and \#2
+l.3 \emph{Issue #1 and \#2}
+--- says
+misplaced-parameter main.tex:3:13 `#` only works in the definition of a command
+  here: no definition is open here
+  help: write `\#` for the character itself
+  fix: show the character with `\#` at 3:13
+
+=== matrixandampersandinnote
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+\footnote{We used A & B and $\begin{matrix} x & y \end{matrix}$.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Misplaced alignment tab character &.
+<argument> ...ootnotesep \ignorespaces We used A &
+                                                   B and $\begin {matrix} x ...
+l.6 ...B and $\begin{matrix} x & y \end{matrix}$.}
+--- says
+misplaced-ampersand main.tex:6:21 `&` only works in a table or a matrix
+  here: no table is open here
+  help: write `\&` for the character itself
+  fix: show the character with `\&` at 6:21
+
+=== macroinnote
+--- main.tex
+\documentclass{article}
+\newcommand{\R}{\mathbf{R}}
+\begin{document}
+\footnote{Here \R denotes the real numbers.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: LaTeX Error: \mathbf allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \footnote{Here \R denotes the real numbers.}
+--- says
+math-outside-math-mode main.tex:4:16 `\R` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== macroinsection
+--- main.tex
+\documentclass{article}
+\newcommand{\R}{\mathbf{R}}
+\begin{document}
+\section{On \R}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: LaTeX Error: \mathbf allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \section{On \R}
+--- says
+math-outside-math-mode main.tex:4:13 `\R` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== urlbeforesection
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+Data at \url{https://a.org}.
+\section{See \url{https://b.org}}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Undefined control sequence.
+\Url Error ->\url used in a moving argument.
+
+l.7 \section{See \url{https://b.org}}
+--- says
+wrong-place main.tex:7:14 `\url` does not work in a heading or a caption without `\protect`
+  here: nothing protects this one
+  help: write `\protect\url{...}`; for an address with a `%` or `#`, define it in the preamble with `\urldef{\address}\url{...}`, and write `\protect\address` here
+
+=== protectonlinebefore
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+\section{See \protect
+\url{https://a.org} and \url{https://b.org}}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Undefined control sequence.
+\Url Error ->\url used in a moving argument.
+
+l.7 \url{https://a.org} and \url{https://b.org}}
+--- says
+wrong-place main.tex:7:25 `\url` does not work in a heading or a caption without `\protect`
+  here: nothing protects this one
+  help: write `\protect\url{...}`; for an address with a `%` or `#`, define it in the preamble with `\urldef{\address}\url{...}`, and write `\protect\address` here
+
+=== formulainnextparagraph
+--- main.tex
+\documentclass{article}
+\begin{document}
+Use \texttt{train_set} for training.
+
+We estimate $x+1.
+
+The experiment ends here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 Use \texttt{train_set}
+                           for training.
+--- says
+math-outside-math-mode main.tex:3:18 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:18
+
+=== braceinnextitem
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{itemize}\item \mathbf{x}.
+
+\item Now extra}.
+\end{itemize}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: \mathbf allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \begin{itemize}\item \mathbf{x}
+                                   .
+--- says
+math-outside-math-mode main.tex:3:22 `\mathbf` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== letterandbrace
+--- main.tex
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\begin{document}
+$a_ü$ and $x}$.
+\end{document}
+--- log of pdflatex
+(./main.tex
+./main.tex:4: Missing { inserted.
+<to be read again>
+                   \begingroup
+l.4 $a_ü
+         $ and $x}$.
+--- says
+wrong-place main.tex:4:4 `ü` is text, which a formula cannot have
+  here: a formula is open here
+  help: write text in a formula as `\text{...}`, with `\usepackage{amsmath}`
+--- log of xelatex
+(./main.tex
+./main.tex:4: Extra }, or forgotten $.
+l.4 $a_ü$ and $x}
+                 $.
+--- says
+unmatched-brace main.tex:4:13 this `}` closes nothing
+  here: there is no `{` before it
+  help: remove the `}`, or add the missing `{`
+--- log of lualatex
+(./main.tex
+./main.tex:4: Extra }, or forgotten $.
+l.4 $a_ü$ and $x}
+                  $.
+--- says
+unmatched-brace main.tex:4:13 this `}` closes nothing
+  here: there is no `{` before it
+  help: remove the `}`, or add the missing `{`
+
+=== starredverb
+--- main.tex
+\documentclass{article}
+\begin{document}
+Code: \verb*|int *p;
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: \verb ended by end of line.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 Code: \verb*|int *p;
+--- says
+unclosed-verb main.tex:3:7 `\verb` does not end on its line
+  here: the text begins here
+  help: repeat the character behind `\verb` after the text; it cannot stand in an argument of another command
+
+=== rootonnextline
+--- main.tex
+\documentclass{article}
+\begin{document}
+$x^\sqrt
+{a}$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+l.3 $x^\sqrt
+--- says
+missing-left-brace main.tex:3:4 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== scriptsinitalic
+--- main.tex
+\documentclass{article}
+\begin{document}
+\emph{$x^\sqrt{2}$ and $y^\alpha$}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+l.3 \emph{$x^\sqrt{2}$ and $y^\alpha$}
+--- says
+missing-left-brace main.tex:3:10 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== casescolumns
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+\begin{equation}\begin{cases} a & b \\ c & d & e \end{cases}\end{equation}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Extra alignment tab has been changed to \cr.
+<template> $\hfil $$\endtemplate
+
+l.6 \begin{equation}\begin{cases} a & b \\ c & d &
+                                                   e \end{cases}\end{equation}
+--- says
+too-many-columns main.tex:6:46 this row has more cells than the table has columns
+  here: a cell too many begins here
+  help: remove an `&`, add a column where the table begins, or end the row before with `\\`; write `\&` for the character itself
+
+=== twofractionsopen
+--- main.tex
+\documentclass{article}
+\begin{document}
+$\frac{a}{b$ and text.
+
+Here $\sqrt{x$ ends.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{b$ and text. \par Here $\sqrt {x$ ends. \end {document}
+! File ended while scanning use of \frac .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:10 the argument of `\frac` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{b$ and text. \par Here $\sqrt {x$ ends. \end {document}
+! File ended while scanning use of \frac .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:10 the argument of `\frac` is never closed
+  here: this `{` has no matching `}`
+  main.tex:6:1: TeX has read up to here
+  help: add the missing `}`
+
+=== sectionoptionwithspace
+--- main.tex
+\documentclass{article}
+\begin{document}
+\section[ {Results for the revised baseline and the proposed model across datasets before and after transfer}{Analysis}
+
+Text
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+ {Results for the revised baseline and the proposed model across data\ETC.
+./main.tex:4: Paragraph ended before \@sect was complete.
+<to be read again>
+                   \par
+l.4
+--- says
+unclosed-bracket main.tex:3:9 the option of `\section` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== scriptinlongitalic
+--- main.tex
+\documentclass{article}
+\begin{document}
+Text \emph{We use a_b
+and $x_1$ more}.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 and $x_1$ more}
+                   .
+--- says
+math-outside-math-mode main.tex:3:20 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:20
+
+=== ampersandinlongbold
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+Text \textbf{R \& D, A&B
+and $\begin{matrix}1&2\end{matrix}$ more}.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Misplaced alignment tab character &.
+<argument> R \& D, A&
+                     B and $\begin {matrix}1&2\end {matrix}$ more
+l.7 and $\begin{matrix}1&2\end{matrix}$ more}
+                                             .
+--- says
+misplaced-ampersand main.tex:6:23 `&` only works in a table or a matrix
+  here: no table is open here
+  help: write `\&` for the character itself
+  fix: show the character with `\&` at 6:23
+
+=== macroinlongitalic
+--- main.tex
+\documentclass{article}
+\newcommand{\R}{\mathbf{R}}
+\begin{document}
+Text \emph{the \R{} set
+and $\R$ more}.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: LaTeX Error: \mathbf allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.5 and $\R$ more}
+                  .
+--- says
+math-outside-math-mode main.tex:4:16 `\R` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== scriptinframe
+--- main.tex
+\documentclass{beamer}
+\begin{document}
+\begin{frame}{T}
+We use x_1
+\end{frame}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+l.5 \end{frame}
+--- says
+math-outside-math-mode main.tex:4:9 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:9
+
+=== ampersandinframe
+--- main.tex
+\documentclass{beamer}
+\begin{document}
+\begin{frame}{T}
+Price $x_1$
+
+R&D
+\begin{tabular}{ll}a&b\end{tabular}
+\end{frame}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:8: Misplaced alignment tab character &.
+\beamer@doifinframe ...ide}{T} Price $x_1$ \par R&
+                                                  D \begin {tabular}{ll}a&b\...
+l.8 \end{frame}
+--- says
+misplaced-ampersand main.tex:8:1 `&` only works in a table or a matrix
+  help: write `\&` for the character itself
+
+=== unknownreferenceinitalic
+--- main.tex
+\documentclass{article}
+\begin{document}
+\emph{see \cref{a_b}}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Undefined control sequence.
+<argument> see \cref
+                     {a_b}
+l.3 \emph{see \cref{a_b}}
+--- says
+undefined-command main.tex:3:11 `\cref` is not defined
+  here: no command has this name
+  help: the package `cleveref` defines it: add `\usepackage{cleveref}`
+  fix: load `cleveref` with `\usepackage{cleveref}` at 2:1

@@ -937,6 +937,11 @@ impl<'s> Structure<'s> {
         }
     }
 
+    /// Whether something that needs a formula is wrong at a place.
+    pub fn is_text(&self, at: Point) -> bool {
+        !self.is_math(at) || self.is_in_text_argument(at)
+    }
+
     /// Whether a place is in an argument whose text is no formula, also if the
     /// command is in one: `$\mbox{a}$`.
     pub fn is_in_text_argument(&self, at: Point) -> bool {
@@ -1014,20 +1019,6 @@ impl<'s> Structure<'s> {
         });
         let span = self.begin(table)?;
         is_bare.then(|| (table.name.clone(), span))
-    }
-
-    /// The script before a place that starts with a command, such as the one of
-    /// `x^\sqrt{2}`: its mark, the command and the place of this.
-    pub fn bare_script(&self, at: Point) -> Option<(&str, &str, Span)> {
-        let before = self.pieces.iter().take_while(|piece| piece.at < at);
-        let before = before.collect::<Vec<_>>();
-        let index = before
-            .iter()
-            .rposition(|piece| piece.kind == Kind::Script)?;
-        let command = before.get(index + 1)?;
-        let is_near = command.kind == Kind::Command && command.at.0 == at.0;
-        let span = self.span(command.at, command.text.len())?;
-        is_near.then_some((&before[index].text, &command.text, span))
     }
 
     /// The last command before a place, up to the paragraph that it is in,

@@ -46,7 +46,13 @@ pub(crate) fn unwrap_log(log: &str) -> String {
     let mut wrapped = false;
     let mut is_cut = false;
     for line in log.lines() {
-        let goes_on = wrapped && continuation(line).is_none() && !line.starts_with("! ");
+        // `l.6 ...`, up to which TeX has read, follows the text of a macro.
+        let is_source = line.strip_prefix("l.").is_some_and(|rest| {
+            let text = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            text.len() < rest.len() && text.starts_with(' ')
+        });
+        let is_new = is_source || line.starts_with("! ") || continuation(line).is_some();
+        let goes_on = wrapped && !is_new;
         if !result.is_empty() && !goes_on {
             result.push('\n');
         }

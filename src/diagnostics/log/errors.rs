@@ -1,8 +1,9 @@
 //! What stopped TeX.
 
 use super::{Files, between, continuation, file_and_line, sentence, unwrap_log};
-use crate::diagnostics::source::{code, command, is_call};
-use crate::diagnostics::structure::{LINES, Point as Place, Structure};
+use crate::diagnostics::argument::{self, is_extra_cell, is_in_environment};
+use crate::diagnostics::source::{code, command};
+use crate::diagnostics::structure::{LINES, Point as Place, Structure, arity};
 use crate::diagnostics::{Diagnostic, Paper, Span, cover, packages};
 
 /// For something that is outside of a formula only because TeX pairs the `$` in
@@ -366,42 +367,77 @@ impl Words<'_> {
     /// at the end of an argument or a formula, and this can be before it in the
     /// same paragraph. It must be the only one there.
     fn back(&self, what: &str) -> Option<Span> {
-        self.find(what, |places| (places.len() == 1).then_some(0))
+        self.find(
+            what,
+            |places| (places.len() == 1).then_some(0),
+            |_, _, _| true,
+        )
+    }
+
+    /// The same for something that needs a formula, where TeX is in none.
+    fn outside_math(&self, what: &str) -> Option<Span> {
+        let is_text = |_: &str, _, at| self.structure.is_text(at);
+        self.find(what, |places| (places.len() == 1).then_some(0), is_text)
+    }
+
+    /// The same for an `&`, as `is_wrong` tells it from the text that TeX has read.
+    fn cell(&self, is_wrong: impl Fn(&str, usize) -> bool) -> Option<Span> {
+        let is_wrong = |read: &str, at, _| is_wrong(read, at);
+        self.find("&", |places| (places.len() == 1).then_some(0), is_wrong)
+    }
+
+    /// The line up to the point where TeX is.
+    fn read(&self) -> Option<String> {
+        let point = self.point?;
+        let line = self.paper.line(&point.file, point.line)?;
+        Some(line.get(..point.end?)?.to_string())
     }
 
     /// The same for something at which TeX stops each time, so that it is the
     /// first one.
     fn first(&self, what: &str) -> Option<Span> {
-        self.find(what, |_| Some(0))
+        self.find(what, |_| Some(0), |_, _, _| true)
     }
 
-    fn find(&self, what: &str, which: impl Fn(&[Span]) -> Option<usize>) -> Option<Span> {
+    fn find(
+        &self,
+        what: &str,
+        which: impl Fn(&[Span]) -> Option<usize>,
+        is_wrong: impl Fn(&str, usize, Place) -> bool,
+    ) -> Option<Span> {
         let point = self.point?;
         let from = self.structure.paragraph(point.line);
         let mut places = self.paper.all(&point.file, what);
-        places.retain(|place| (from..=point.line).contains(&place.line));
+        places.retain(|place| {
+            // The definition of a macro is no use of what is in it.
+            let is_defined = || self.paper.is_in_definition(place) == Some(true);
+            place.line == point.line || (from..point.line).contains(&place.line) && !is_defined()
+        });
         let here = places.iter().filter(|place| place.line == point.line);
         let here = here.cloned().collect::<Vec<_>>();
         if here.is_empty() {
             return places.get(which(&places)?).cloned();
         }
         if point.end.is_some() {
-            return self.paper.on_line(&point.file, point.line, what, point.end);
+            let (file, line) = (&point.file, point.line);
+            return self.paper.culprit(file, line, what, point.end, is_wrong);
         }
         here.get(which(&here)?).cloned()
     }
 
-    /// The first place of a command in the paragraph that has no `\protect`.
+    /// A command in the argument that TeX has read last, without a `\protect`.
     fn unprotected(&self, name: &str) -> Option<Span> {
         let point = self.point?;
-        let from = self.structure.paragraph(point.line);
-        let mut all = self.paper.all(&point.file, name).into_iter();
-        all.find(|span| {
-            let line = self.paper.line(&span.file, span.line).unwrap_or_default();
-            let before = line.chars().take(span.column as usize - 1);
-            let before = before.collect::<String>();
-            (from..=point.line).contains(&span.line) && !before.trim_end().ends_with("\\protect")
-        })
+        let is_wrong = |_: &str, _, (number, from): Place| {
+            let line = self.paper.line(&point.file, number).unwrap_or_default();
+            let last = number.checked_sub(1);
+            let last = last.and_then(|last| self.paper.line(&point.file, last));
+            let before = line[..from].trim_end();
+            let last = last.as_deref().filter(|_| before.is_empty());
+            !last.unwrap_or(before).trim_end().ends_with("\\protect")
+        };
+        let (file, line) = (&point.file, point.line);
+        self.paper.culprit(file, line, name, point.end, is_wrong)
     }
 
     /// The last command that TeX has read on the line.
@@ -415,19 +451,16 @@ impl Words<'_> {
             .on_line(&point.file, point.line, name, Some(from + name.len()))
     }
 
-    /// The last command, if TeX has read nothing but its arguments behind it.
-    fn last_call(&self) -> Option<(String, Span)> {
+    /// The macro that has used something that needs a formula and is not on the line.
+    fn last_call(&self, what: &str) -> Option<(String, Span)> {
         let point = self.point?;
-        let line = self.paper.line(&point.file, point.line)?;
-        let read = line.get(..point.end?)?;
-        // The command can have others in its arguments, and is around them.
-        let places = read.rmatch_indices('\\').map(|(at, _)| at);
-        let mut calls = places.filter_map(|at| Some((at, command(&read[at..])?)));
-        let (from, name) = calls.find(|(at, name)| is_call(&read[at + name.len()..]))?;
-        let span = self
-            .paper
-            .part(&point.file, point.line, from, from + name.len())?;
-        Some((name.to_string(), span))
+        let seen = self.paper.seen(&point.file, point.line, point.end?)?;
+        let uses = |name: &str| self.paper.uses(name, what);
+        let is_wrong = |at| self.structure.is_text(seen.point(at));
+        let (from, to) = argument::last_call(&seen.text, uses, is_wrong)?;
+        let (line, at) = seen.point(from);
+        let span = self.paper.part(&point.file, line, at, at + to - from)?;
+        Some((seen.text[from..to].to_string(), span))
     }
 
     /// The last argument in braces that TeX has read, or still reads.
@@ -498,13 +531,13 @@ impl Words<'_> {
                 "too-many-columns",
                 "this row has more cells than the table has columns",
             )
-            .at(self.back("&"), "a cell too many begins here")
+            .at(self.cell(is_extra_cell), "a cell too many begins here")
             .help(
                 "remove an `&`, add a column where the table begins, or end the row before with \
                  `\\\\`; write `\\&` for the character itself",
             )
         } else if text.starts_with("Misplaced alignment tab") {
-            let here = self.back("&");
+            let here = self.cell(|read, at| !is_in_environment(read, at));
             Diagnostic::error(
                 "misplaced-ampersand",
                 "`&` only works in a table or a matrix",
@@ -588,7 +621,11 @@ impl Words<'_> {
                 "unclosed-math",
                 "a displayed formula ends with only one `$`",
             )
-            .at(self.back("$$"), "it begins with `$$`")
+            .at(
+                self.point
+                    .and_then(|at| self.paper.before(&at.file, at.line, "$$")),
+                "it begins with `$$`",
+            )
             .help("write `\\[` before the formula and `\\]` after it")
         } else if text.starts_with("Use of ") {
             let name = user("Use of ").unwrap_or("a command");
@@ -846,9 +883,11 @@ impl Words<'_> {
                 let command = command(text)?;
                 let environment = between(text, "\\begin{", "}");
                 let name = environment.unwrap_or(command);
-                let here = self.back(command);
+                let here = self.outside_math(command);
                 // A macro of the paper can use it.
-                let user = here.as_ref().map_or_else(|| self.last_call(), |_| None);
+                let user = here
+                    .as_ref()
+                    .map_or_else(|| self.last_call(command), |_| None);
                 let name = user.as_ref().map_or(name, |(name, _)| name);
                 Diagnostic::error(
                     "math-outside-math-mode",
@@ -1051,6 +1090,11 @@ impl Words<'_> {
         let name = from.and_then(|from| command(&read[from..]));
         let name = name.filter(|name| last.is_some() && packages::is_math(&name[1..]));
         let is_at_name = name.is_some_and(|name| read.ends_with(name));
+        // In an argument, another one can be in a formula.
+        let last = match name {
+            Some(name) => self.outside_math(name),
+            None => last,
+        };
         // TeX has just read the character or the command that needs a formula, so it is
         // in none, whatever the source looks like.
         let sign = ["_", "^"].into_iter().find(|sign| read.ends_with(sign));
@@ -1058,7 +1102,7 @@ impl Words<'_> {
         let open = self.here().filter(|_| !is_text);
         let open = open.and_then(|at| self.structure.unclosed_math(at));
         let script = match sign {
-            Some(sign) => Some((sign, self.back(sign))),
+            Some(sign) => Some((sign, self.outside_math(sign))),
             None if is_at_name => None,
             None => self
                 .here()
@@ -1226,7 +1270,14 @@ impl Words<'_> {
         if let Some(found) = self.letter() {
             return found;
         }
-        let script = self.here().and_then(|at| self.structure.bare_script(at));
+        let read = self.read().unwrap_or_default();
+        let script = argument::bare_script(&read, |name| arity(name) != usize::MAX);
+        let script = script.and_then(|(from, to)| {
+            let point = self.point?;
+            let mark = &read[..from].trim_end()[read[..from].trim_end().len() - 1..];
+            let here = self.paper.part(&point.file, point.line, from, to)?;
+            Some((mark, &read[from..to], here))
+        });
         if let Some((mark, name, here)) = script {
             return Diagnostic::error(
                 "missing-left-brace",
@@ -1412,6 +1463,8 @@ impl Words<'_> {
             |brace| comment.is_none() && self.paper.hiding(&file, brace, 1, is_brace).is_some();
         let structure = Structure::new(self.paper, &file);
         let taken = structure.taken_brace(found.0);
+        // One in another paragraph is a mistake of its own.
+        let taken = taken.filter(|((line, _), _)| structure.paragraph(*line) <= found.0.0);
         let taken = taken.filter(|((line, from), _)| {
             let text = self.paper.written(&file, *line);
             !text.is_some_and(|text| cover::is_code(&text, *from))
@@ -1475,38 +1528,43 @@ impl Words<'_> {
         // TeX notices the end of a file when it is back in the one before.
         let others = self.fact.read.iter().rev();
         let others = others.filter(|file| !is_paragraph && **file != at.file);
-        std::iter::once(&at.file).chain(others).find_map(|file| {
+        let mut found: Vec<(&String, Place)> = Vec::new();
+        for file in std::iter::once(&at.file).chain(others) {
+            if found.iter().any(|(known, _)| *known == file) {
+                continue;
+            }
             let last = if *file == at.file { at.line } else { u32::MAX };
-            let mut all = self.paper.shown(file, shown, last, is_paragraph);
-            let from = self.structure.paragraph(at.line);
-            if is_paragraph && all.iter().any(|place| place.0 >= from) {
-                all.retain(|place| place.0 >= from);
-            }
-            // Two titles can begin with the same words, and one of them is right.
-            if all.len() > 1 {
+            let all = self.paper.shown(file, shown, last, is_paragraph);
+            found.extend(all.into_iter().map(|place| (file, place)));
+        }
+        let from = self.structure.paragraph(at.line);
+        if is_paragraph && found.iter().any(|(_, place)| place.0 >= from) {
+            found.retain(|(_, place)| place.0 >= from);
+        }
+        // Two titles can begin with the same words, and one of them is right.
+        if found.len() > 1 {
+            found.retain(|(file, place)| {
+                let last = if **file == at.file { at.line } else { u32::MAX };
                 let open = Structure::new(self.paper, file).open_braces(last);
-                all.retain(|place| open.iter().any(|(brace, _)| brace == place));
-            }
-            if all.len() > 1 {
-                return None;
-            }
-            let found = all.pop()?;
-            // In `\item[{a} b`, TeX looks for the `]`.
-            let written = self.paper.written(file, found.0)?;
-            let is_option = written.get(..found.1)?.ends_with('[');
-            let is_brace = shown.starts_with('{') && !is_option && !ends(shown);
-            Some((file.clone(), found, is_brace))
-        })
+                open.iter().any(|(brace, _)| brace == place)
+            });
+        }
+        let [(file, found)] = found[..] else {
+            return None;
+        };
+        // In `\item[{a} b`, TeX looks for the `]`.
+        let written = self.paper.written(file, found.0)?;
+        let is_option = written.get(..found.1)?.trim_end().ends_with('[');
+        let is_brace = shown.starts_with('{') && !is_option && !ends(shown);
+        Some((file.clone(), found, is_brace))
     }
 
     /// An option that TeX has begun to read behind this `[`, without a `]` up to its end.
     fn open_bracket(&self, file: &str, from: Place) -> Option<Diagnostic> {
         let at = self.point?;
         let (line, start) = from;
-        let start = start.checked_sub(1)?;
-        if self.paper.written(file, line)?.as_bytes().get(start) != Some(&b'[') {
-            return None;
-        }
+        let written = self.paper.written(file, line)?;
+        let start = written.get(..start)?.trim_end().strip_suffix('[')?.len();
         let lines = if file == at.file { at.line } else { u32::MAX };
         let mut depth = 0_u32;
         for number in line..=lines {
@@ -1571,16 +1629,12 @@ impl Words<'_> {
         let at = self.point?;
         let line = self.paper.line(&at.file, at.line)?;
         let written = self.paper.written(&at.file, at.line)?;
-        let read = line.get(..at.end?)?;
-        let begin = read.rfind("\\verb")?;
-        let is_last = !read[begin + 1..].contains('\\');
-        // Only the covered text has it, and TeX has read more than this text.
-        let has = |text: &str| text[begin..].contains(['_', '^']);
-        let is_code = has(written.get(..at.end?)?) && !has(read) && read.trim_end().ends_with('}');
-        if !is_last || !is_code || command(&line[begin..])? != "\\verb" {
+        let begin = argument::verb(line.get(..at.end?)?, &written, &['_', '^'])?;
+        // TeX stops at the first mistake.
+        let place = (at.line, begin);
+        if self.structure.script_in_text(place).is_some() {
             return None;
         }
-        let place = (at.line, begin);
         let mut around = self
             .structure
             .open_braces(at.line.checked_sub(1)?)
@@ -1872,7 +1926,7 @@ fn missing_file(paper: &Paper<'_>, name: &str, at: Option<Span>) -> Diagnostic {
 /// Whether the text of a `\verb` has its last letter on the line. `from` counts the
 /// letters before its first one.
 fn verb_ends(line: &str, from: usize) -> bool {
-    let mut letters = line.chars().skip(from);
+    let mut letters = line.chars().skip(from).skip_while(|c| *c == '*');
     letters
         .next()
         .is_some_and(|mark| letters.any(|c| c == mark))

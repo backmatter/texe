@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
+use super::argument::{Seen, culprit, is_escaped};
 use super::cover::Covers;
 use super::{Diagnostic, Span};
 use crate::build::generated::{self, MAX_METADATA};
@@ -180,8 +181,7 @@ impl<'a> Paper<'a> {
         })
     }
 
-    /// `what` on a line: the last one that ends at most at the byte `end`, or
-    /// the first one.
+    /// `what` on a line: the one that TeX has stopped at, or without a place the first one.
     pub(super) fn on_line(
         &self,
         file: &str,
@@ -189,16 +189,62 @@ impl<'a> Paper<'a> {
         what: &str,
         end: Option<usize>,
     ) -> Option<Span> {
+        self.culprit(file, line, what, end, |_, _, _| true)
+    }
+
+    /// The same, where some of them can be right: `is_wrong` tells it by the text that
+    /// TeX has read, the byte in it and the place.
+    pub(super) fn culprit(
+        &self,
+        file: &str,
+        line: u32,
+        what: &str,
+        end: Option<usize>,
+        is_wrong: impl Fn(&str, usize, (u32, usize)) -> bool,
+    ) -> Option<Span> {
+        let Some(end) = end else {
+            let text = self.line(file, line)?;
+            let from = *places(code(&text), what).first()?;
+            return span(file, line, &text, from, from + what.len());
+        };
+        let seen = self.seen(file, line, end)?;
+        let found = places(&seen.text, what);
+        let is_wrong = |at| is_wrong(&seen.text, at, seen.point(at));
+        let (line, from) = seen.point(culprit(&seen.text, &found, what.len(), is_wrong)?);
+        self.part(file, line, from, from + what.len())
+    }
+
+    /// What TeX has read up to a point.
+    pub(super) fn seen(&self, file: &str, line: u32, end: usize) -> Option<Seen> {
         let text = self.line(file, line)?;
-        let found = places(code(&text), what);
-        let near = found.iter().rfind(|from| Some(*from + what.len()) <= end);
-        // Without a place, the first one. TeX has not read those behind it.
-        let from = *near.or(found.first().filter(|_| end.is_none()))?;
-        let behind = end.and_then(|end| text.get(from + what.len()..end));
-        if behind.is_some_and(|behind| !is_read_last(what, behind)) {
-            return None;
-        }
-        span(file, line, &text, from, from + what.len())
+        let lines = |number| self.line(file, number);
+        Some(Seen::new(text.get(..end)?, line, lines))
+    }
+
+    /// Whether a place is behind the name in the definition of a command.
+    pub(super) fn is_in_definition(&self, place: &Span) -> Option<bool> {
+        let line = self.line(&place.file, place.line)?;
+        let (at, _) = line.char_indices().nth(place.column as usize - 1)?;
+        Some(
+            DEFINING
+                .iter()
+                .any(|word| !places(&line[..at], word).is_empty()),
+        )
+    }
+
+    /// Whether the author has defined a command with this in its text.
+    pub(super) fn uses(&self, name: &str, what: &str) -> bool {
+        let defines = |line: &str| {
+            let line = code(line);
+            places(line, name).into_iter().any(|at| {
+                let head = line[..at].trim_end_matches(['{', '*', ' ']);
+                DEFINING.iter().any(|word| head.ends_with(word))
+                    && !places(&line[at + name.len()..], what).is_empty()
+            })
+        };
+        let files = self.files(&["tex", "sty", "cls"]);
+        let mut texts = files.iter().filter_map(|file| self.text(file));
+        !what.is_empty() && texts.any(|text| text.lines().any(defines))
     }
 
     /// The last `what` up to a line.
@@ -255,15 +301,6 @@ impl<'a> Paper<'a> {
     /// Where a command of the author has itself in its own definition, if this
     /// is on one line.
     pub(super) fn uses_itself(&self, near: &str, name: &str) -> Option<Span> {
-        const DEFINING: [&str; 7] = [
-            "\\newcommand",
-            "\\renewcommand",
-            "\\providecommand",
-            "\\NewDocumentCommand",
-            "\\RenewDocumentCommand",
-            "\\def",
-            "\\gdef",
-        ];
         let files = [near, &self.entry];
         files.into_iter().find_map(|file| {
             let mut places = self.all(file, name).into_iter().peekable();
@@ -452,6 +489,19 @@ fn tokens(text: &str) -> String {
     found
 }
 
+/// The commands behind which the name of a new one stands.
+const DEFINING: [&str; 9] = [
+    "\\newcommand",
+    "\\renewcommand",
+    "\\providecommand",
+    "\\DeclareRobustCommand",
+    "\\DeclareMathOperator",
+    "\\NewDocumentCommand",
+    "\\RenewDocumentCommand",
+    "\\def",
+    "\\gdef",
+];
+
 /// Where the lines of a text begin.
 fn starts(text: &str) -> Vec<usize> {
     let ends = text.match_indices('\n').map(|(end, _)| end + 1);
@@ -477,7 +527,10 @@ fn places(text: &str, what: &str) -> Vec<usize> {
             } else {
                 name(after)
             };
-            !(name(last) && goes_on || name(first) && name(before))
+            let sign = matches!(what, "_" | "^" | "&" | "#" | "$" | "{" | "}");
+            !(name(last) && goes_on
+                || name(first) && name(before)
+                || sign && is_escaped(&text[..*from]))
         })
         .collect()
 }
@@ -519,54 +572,6 @@ pub(super) fn command(text: &str) -> Option<&str> {
         end
     };
     Some(&text[..=end])
-}
-
-/// Whether the text behind a command only has its arguments, also as in `\frac12`.
-pub(super) fn is_call(behind: &str) -> bool {
-    if behind.len() < 3 && behind.chars().all(|letter| letter.is_ascii_digit()) {
-        return true;
-    }
-    let mut depth = 0;
-    let mut letters = behind.chars();
-    while let Some(letter) = letters.next() {
-        match letter {
-            '{' | '[' => depth += 1,
-            '}' | ']' if depth > 0 => depth -= 1,
-            '\\' if depth > 0 => drop(letters.next()),
-            '*' | ' ' => {}
-            _ if depth > 0 => {}
-            _ => return false,
-        }
-    }
-    true
-}
-
-/// Whether TeX was at the end of something that it has read last, by the text behind it:
-/// nothing, or the end of the arguments that it is in. Anything else has been read
-/// before, so that what TeX says comes from a macro, such as `\R` in `$\mathbf{x}$ \R`.
-pub(super) fn is_read_last(what: &str, behind: &str) -> bool {
-    let behind = behind.trim_end();
-    let is_sign = matches!(what, "_" | "^") || command(what) == Some(what) && what.len() > 2;
-    // Without another command, nothing else can say it.
-    if !behind.contains(['\\', '$']) || is_call(behind) {
-        return true;
-    }
-    // TeX reads some environments as a whole.
-    if behind.is_empty() || !is_sign || behind.contains("\\end{") {
-        return true;
-    }
-    let (mut depth, mut least) = (0, 0);
-    let mut letters = behind.chars();
-    while let Some(letter) = letters.next() {
-        match letter {
-            '\\' => drop(letters.next()),
-            '{' | '[' => depth += 1,
-            '}' | ']' => depth -= 1,
-            _ => {}
-        }
-        least = least.min(depth);
-    }
-    depth < 0 && depth == least && behind.ends_with(['}', ']'])
 }
 
 /// How much of a line is not a comment.
