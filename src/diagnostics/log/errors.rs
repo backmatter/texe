@@ -1,9 +1,9 @@
 //! What stopped TeX.
 
 use super::{Files, between, continuation, file_and_line, sentence, unwrap_log};
-use crate::diagnostics::source::{code, command};
+use crate::diagnostics::source::{code, command, is_call};
 use crate::diagnostics::structure::{LINES, Point as Place, Structure};
-use crate::diagnostics::{Diagnostic, Paper, Span, packages};
+use crate::diagnostics::{Diagnostic, Paper, Span, cover, packages};
 
 /// For something that is outside of a formula only because TeX pairs the `$` in
 /// another way than the author.
@@ -116,10 +116,11 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
                 break;
             }
         }
-        if let Some(first) = context
-            .iter()
-            .find(|line| line.starts_with('<') || line.starts_with('\\') && line.contains("->"))
-        {
+        if let Some(first) = context.iter().find(|line| {
+            // A long macro has `...` instead of its beginning.
+            let is_macro = line.contains("->") || line.contains(" ...");
+            line.starts_with('<') || line.starts_with('\\') && is_macro
+        }) {
             fact.first = (*first).to_string();
         }
         index = next;
@@ -390,6 +391,19 @@ impl Words<'_> {
         here.get(which(&here)?).cloned()
     }
 
+    /// The first place of a command in the paragraph that has no `\protect`.
+    fn unprotected(&self, name: &str) -> Option<Span> {
+        let point = self.point?;
+        let from = self.structure.paragraph(point.line);
+        let mut all = self.paper.all(&point.file, name).into_iter();
+        all.find(|span| {
+            let line = self.paper.line(&span.file, span.line).unwrap_or_default();
+            let before = line.chars().take(span.column as usize - 1);
+            let before = before.collect::<String>();
+            (from..=point.line).contains(&span.line) && !before.trim_end().ends_with("\\protect")
+        })
+    }
+
     /// The last command that TeX has read on the line.
     fn last_command(&self) -> Option<Span> {
         let point = self.point?;
@@ -399,6 +413,21 @@ impl Words<'_> {
         let name = command(&read[from..])?;
         self.paper
             .on_line(&point.file, point.line, name, Some(from + name.len()))
+    }
+
+    /// The last command, if TeX has read nothing but its arguments behind it.
+    fn last_call(&self) -> Option<(String, Span)> {
+        let point = self.point?;
+        let line = self.paper.line(&point.file, point.line)?;
+        let read = line.get(..point.end?)?;
+        // The command can have others in its arguments, and is around them.
+        let places = read.rmatch_indices('\\').map(|(at, _)| at);
+        let mut calls = places.filter_map(|at| Some((at, command(&read[at..])?)));
+        let (from, name) = calls.find(|(at, name)| is_call(&read[at + name.len()..]))?;
+        let span = self
+            .paper
+            .part(&point.file, point.line, from, from + name.len())?;
+        Some((name.to_string(), span))
     }
 
     /// The last argument in braces that TeX has read, or still reads.
@@ -817,15 +846,32 @@ impl Words<'_> {
                 let command = command(text)?;
                 let environment = between(text, "\\begin{", "}");
                 let name = environment.unwrap_or(command);
+                let here = self.back(command);
+                // A macro of the paper can use it.
+                let user = here.as_ref().map_or_else(|| self.last_call(), |_| None);
+                let name = user.as_ref().map_or(name, |(name, _)| name);
                 Diagnostic::error(
                     "math-outside-math-mode",
                     format!("`{name}` only works in a formula"),
                 )
-                .at(self.back(command), "this text is not in a formula")
-                .help("put the formula between `$` and `$`, or `\\[` and `\\]`")
+                .at(
+                    here.or(user.as_ref().map(|(_, span)| span.clone())),
+                    "this text is not in a formula",
+                )
+                .help(if self.here().is_some_and(|at| self.is_shifted(at)) {
+                    LOOK_FOR_DOLLAR
+                } else {
+                    "put the formula between `$` and `$`, or `\\[` and `\\]`"
+                })
             } else if text.starts_with("\\verb ") {
+                let here = self.back("\\verb");
+                let line = |at: &Span| self.paper.written(&at.file, at.line);
+                let ends = |at: &Span| Some(verb_ends(&line(at)?, at.end_column as usize - 1));
+                if here.as_ref().and_then(ends) == Some(true) {
+                    return Some(verb_in_argument(here));
+                }
                 Diagnostic::error("unclosed-verb", "`\\verb` does not end on its line")
-                .at(self.back("\\verb"), "the text begins here")
+                .at(here, "the text begins here")
                 .help(
                     "repeat the character behind `\\verb` after the text; it cannot stand in an \
                      argument of another command",
@@ -909,9 +955,9 @@ impl Words<'_> {
             let user = user.rsplit_once("->").map_or(user, |(_, user)| user);
             return Diagnostic::error(
                 "wrong-place",
-                format!("`{user}` cannot have a `%` or `#` in a heading or a caption"),
+                format!("`{user}` does not work in a heading or a caption without `\\protect`"),
             )
-            .at(self.first(user), "this address has one")
+            .at(self.unprotected(user), "nothing protects this one")
             .help(MOVING);
         }
         let name = shown.rfind('\\').and_then(|from| command(&shown[from..]));
@@ -926,6 +972,7 @@ impl Words<'_> {
             .fact
             .first
             .split_once("->")
+            .or(self.fact.first.split_once(" ..."))
             .map(|(user, _)| user.trim());
         let user = user.and_then(command);
         let mut wrong = None;
@@ -1345,7 +1392,8 @@ impl Words<'_> {
         let last = if file == at.file { at.line } else { u32::MAX };
         let mut open = Structure::new(self.paper, &file).open_braces(last);
         open.retain(|(brace, _)| *brace >= begin);
-        if is_brace && open.first().is_none_or(|(brace, _)| *brace != begin) {
+        let is_closed = is_brace && open.first().is_none_or(|(brace, _)| *brace != begin);
+        if is_closed {
             // The source seems to have an end of it, so it says nothing about it.
             let user = Structure::new(self.paper, &file).user_at(begin);
             open = vec![(begin, user)];
@@ -1359,10 +1407,15 @@ impl Words<'_> {
         // A comment can hide the end of a brace while another one stays open.
         let near = open.iter().filter(|(brace, _)| brace.0 == found.0.0);
         let comment = self.paper.hiding(&file, found.0, near.count(), is_brace);
+        let comment = comment.filter(|_| !is_closed);
         let is_hidden =
             |brace| comment.is_none() && self.paper.hiding(&file, brace, 1, is_brace).is_some();
         let structure = Structure::new(self.paper, &file);
         let taken = structure.taken_brace(found.0);
+        let taken = taken.filter(|((line, from), _)| {
+            let text = self.paper.written(&file, *line);
+            !text.is_some_and(|text| cover::is_code(&text, *from))
+        });
         let taken = taken.filter(|(brace, _)| match comment {
             Some(_) => brace.0 == found.0.0,
             None => !is_hidden(*brace),
@@ -1424,8 +1477,25 @@ impl Words<'_> {
         let others = others.filter(|file| !is_paragraph && **file != at.file);
         std::iter::once(&at.file).chain(others).find_map(|file| {
             let last = if *file == at.file { at.line } else { u32::MAX };
-            let found = self.paper.shown(file, shown, last, is_paragraph)?;
-            Some((file.clone(), found, shown.starts_with('{')))
+            let mut all = self.paper.shown(file, shown, last, is_paragraph);
+            let from = self.structure.paragraph(at.line);
+            if is_paragraph && all.iter().any(|place| place.0 >= from) {
+                all.retain(|place| place.0 >= from);
+            }
+            // Two titles can begin with the same words, and one of them is right.
+            if all.len() > 1 {
+                let open = Structure::new(self.paper, file).open_braces(last);
+                all.retain(|place| open.iter().any(|(brace, _)| brace == place));
+            }
+            if all.len() > 1 {
+                return None;
+            }
+            let found = all.pop()?;
+            // In `\item[{a} b`, TeX looks for the `]`.
+            let written = self.paper.written(file, found.0)?;
+            let is_option = written.get(..found.1)?.ends_with('[');
+            let is_brace = shown.starts_with('{') && !is_option && !ends(shown);
+            Some((file.clone(), found, is_brace))
         })
     }
 
@@ -1517,14 +1587,8 @@ impl Words<'_> {
             .into_iter();
         let is_box = line[..begin].contains("\\hbox")
             || around.any(|(_, user)| user.as_deref() == Some("\\hbox"));
-        (!is_box && self.structure.is_in_text_argument(place)).then(|| {
-            Diagnostic::error(
-                "unclosed-verb",
-                "`\\verb` does not work in an argument of another command",
-            )
-            .at(self.paper.part(&at.file, at.line, begin, begin + 5), "")
-            .help("write `\\texttt{...}` with `\\_`, `\\%` and so on for the special characters")
-        })
+        (!is_box && self.structure.is_in_text_argument(place))
+            .then(|| verb_in_argument(self.paper.part(&at.file, at.line, begin, begin + 5)))
     }
 
     /// `\cline{2}` without its last column.
@@ -1654,8 +1718,26 @@ impl Words<'_> {
 }
 
 /// What to do with an address that LaTeX writes to other places.
-const MOVING: &str = "define it in the preamble with `\\urldef{\\address}\\url{...}`, and write \
-                      `\\protect\\address` here";
+const MOVING: &str = "write `\\protect\\url{...}`; for an address with a `%` or `#`, define it in the \
+                      preamble with `\\urldef{\\address}\\url{...}`, and write `\\protect\\address` here";
+
+/// Whether the `{` at the beginning of a text has its `}` in it.
+fn ends(text: &str) -> bool {
+    let mut depth = 0;
+    let mut letters = text.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '\\' => drop(letters.next()),
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return true;
+        }
+    }
+    false
+}
 
 fn is_list(name: &str) -> bool {
     ["itemize", "enumerate", "description"].contains(&name)
@@ -1785,4 +1867,23 @@ fn missing_file(paper: &Paper<'_>, name: &str, at: Option<Span>) -> Diagnostic {
              paper's directory need their directory under `[inputs].roots` in texe.toml",
         ),
     }
+}
+
+/// Whether the text of a `\verb` has its last letter on the line. `from` counts the
+/// letters before its first one.
+fn verb_ends(line: &str, from: usize) -> bool {
+    let mut letters = line.chars().skip(from);
+    letters
+        .next()
+        .is_some_and(|mark| letters.any(|c| c == mark))
+}
+
+/// `\verb` in an argument, where it cannot change how TeX reads its text.
+fn verb_in_argument(here: Option<Span>) -> Diagnostic {
+    Diagnostic::error(
+        "unclosed-verb",
+        "`\\verb` does not work in an argument of another command",
+    )
+    .at(here, "")
+    .help("write `\\texttt{...}` with `\\_`, `\\%` and so on for the special characters")
 }

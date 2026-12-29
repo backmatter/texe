@@ -430,6 +430,16 @@ fn commands(line: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
+/// Whether a byte of a line is in the code of a command such as `\verb`, also where
+/// TeX has read this as text.
+pub(super) fn is_code(line: &str, at: usize) -> bool {
+    commands(line).any(|(from, name)| {
+        let behind = from + name.len();
+        let code = inline(name, &line[behind..]);
+        code.is_some_and(|(from, to)| (behind + from..behind + to).contains(&at))
+    })
+}
+
 /// The name of an environment whose definition begins one with code.
 fn code_environment(definition: &str) -> Option<String> {
     let (name, mut rest) = group(definition)?;

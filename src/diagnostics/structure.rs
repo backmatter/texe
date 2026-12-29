@@ -281,8 +281,70 @@ fn arguments(name: &str) -> (&'static [&'static str], usize) {
     }
 }
 
-/// The last `{` in the last formula of a paragraph up to a place, if the formula ends
-/// while it is still open.
+/// How many arguments a common command has, so that a `{` behind them is a group.
+pub(super) fn arity(name: &str) -> usize {
+    const TWO: [&str; 9] = [
+        "\\frac",
+        "\\dfrac",
+        "\\tfrac",
+        "\\cfrac",
+        "\\binom",
+        "\\dbinom",
+        "\\tbinom",
+        "\\overset",
+        "\\underset",
+    ];
+    const ONE: [&str; 38] = [
+        "\\acute",
+        "\\bar",
+        "\\bm",
+        "\\boldsymbol",
+        "\\breve",
+        "\\caption",
+        "\\check",
+        "\\cite",
+        "\\ddot",
+        "\\dot",
+        "\\emph",
+        "\\footnote",
+        "\\grave",
+        "\\hat",
+        "\\label",
+        "\\mathbb",
+        "\\mathbf",
+        "\\mathcal",
+        "\\mathfrak",
+        "\\mathit",
+        "\\mathrm",
+        "\\mathsf",
+        "\\mathtt",
+        "\\mbox",
+        "\\operatorname",
+        "\\overline",
+        "\\ref",
+        "\\sqrt",
+        "\\text",
+        "\\textbf",
+        "\\textit",
+        "\\textrm",
+        "\\texttt",
+        "\\tilde",
+        "\\underline",
+        "\\vec",
+        "\\widehat",
+        "\\widetilde",
+    ];
+    if ONE.contains(&name) {
+        1
+    } else if TWO.contains(&name) {
+        2
+    } else {
+        usize::MAX
+    }
+}
+
+/// The last `{` that is still open where a formula ends, if TeX has stopped there, or
+/// else in the formula that it reads.
 pub(super) fn open_in_formula(
     pieces: &[Piece],
     at: Point,
@@ -290,37 +352,37 @@ pub(super) fn open_in_formula(
 ) -> Option<(Point, Option<String>)> {
     // The formulas around a piece, each with its first sign and its open braces.
     let mut formulas: Vec<(&str, Vec<usize>)> = Vec::new();
-    let mut last = None;
-    let is_text = |brace: Option<&usize>| {
-        brace.and_then(|brace| user(*brace)).is_some_and(|user| {
-            let texts = ["\\mbox", "\\fbox", "\\hbox", "\\intertext", "\\tag"];
-            texts.contains(&&*user) || user.starts_with("\\text")
-        })
-    };
-    for (index, piece) in pieces.iter().enumerate() {
-        if piece.at >= at {
-            break;
-        }
+    let read = pieces.iter().take_while(|piece| piece.at < at).count();
+    // The braces that have been open at the end of the last formula.
+    let mut ended: Option<usize> = None;
+    for (index, piece) in pieces[..read].iter().enumerate() {
+        let is_last = index + 1 == read;
         let (mark, begins) = match (&piece.kind, &*piece.text) {
             (Kind::Blank, _) => {
                 formulas.clear();
-                last = None;
+                ended = None;
                 continue;
             }
             (Kind::BraceOpen, _) => {
                 if let Some((_, braces)) = formulas.last_mut() {
                     braces.push(index);
                 }
+                ended = None;
                 continue;
             }
             (Kind::BraceClose, _) => {
-                // One that has begun in this argument has no end in it.
+                // TeX has read the argument behind the formula up to this one.
+                if is_last && let Some(brace) = ended {
+                    return Some((pieces[brace].at, user(brace)));
+                }
+                // A formula that has begun in this argument has no end in it.
                 while let Some((_, braces)) = formulas.last_mut() {
                     if braces.pop().is_some() {
                         break;
                     }
                     formulas.pop();
                 }
+                ended = None;
                 continue;
             }
             (Kind::Begin(name), _) if is_formula(name) => (&**name, true),
@@ -329,24 +391,31 @@ pub(super) fn open_in_formula(
             (Kind::Math, "\\)") => ("\\(", false),
             (Kind::Math, "\\]") => ("\\[", false),
             (Kind::Math, mark) => {
+                // In a brace, it begins another formula, as in `\mbox{$x$}`, if TeX
+                // has not stopped at it.
                 let open = formulas.last();
-                let is_end =
-                    open.is_some_and(|(open, braces)| *open == mark && !is_text(braces.last()));
+                let is_end = open
+                    .is_some_and(|(open, braces)| *open == mark && (braces.is_empty() || is_last));
                 (mark, !is_end)
             }
-            _ => continue,
+            _ => {
+                ended = None;
+                continue;
+            }
         };
         if begins {
             formulas.push((mark, Vec::new()));
+            ended = None;
             continue;
         }
         // Another end is a mistake of its own.
-        last = match formulas.pop() {
+        ended = match formulas.pop() {
             Some((open, braces)) if open == mark => braces.last().copied(),
             _ => None,
         };
     }
-    let brace = last?;
+    let open = formulas.last().and_then(|(_, braces)| braces.last());
+    let brace = ended.or(open.copied())?;
     Some((pieces[brace].at, user(brace)))
 }
 
@@ -706,16 +775,21 @@ impl<'s> Structure<'s> {
     /// a star can stand between them.
     fn user_of(&self, brace: usize) -> Option<String> {
         let mut index = brace;
+        let mut arguments_before = 0;
         loop {
             index = index.checked_sub(1)?;
             let piece = &self.pieces[index];
             let begins = match &*piece.text {
-                "}" => "{",
+                "}" => {
+                    arguments_before += 1;
+                    "{"
+                }
                 "]" => "[",
                 "*" => continue,
                 _ if piece.kind == Kind::Command => {
                     let is_word = piece.text.ends_with(|c: char| c.is_ascii_alphabetic());
-                    return is_word.then(|| piece.text.clone());
+                    let is_argument = arguments_before < arity(&piece.text);
+                    return (is_word && is_argument).then(|| piece.text.clone());
                 }
                 _ => return None,
             };

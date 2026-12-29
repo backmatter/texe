@@ -1649,9 +1649,8 @@ Type  H <return>  for immediate help.
 l.3 \textbf{\verb|a|}
                       x
 --- says
-unclosed-verb main.tex:3:9 `\verb` does not end on its line
-  here: the text begins here
-  help: repeat the character behind `\verb` after the text; it cannot stand in an argument of another command
+unclosed-verb main.tex:3:9 `\verb` does not work in an argument of another command
+  help: write `\texttt{...}` with `\_`, `\%` and so on for the special characters
 
 === align in equation
 --- main.tex
@@ -4380,9 +4379,9 @@ math-outside-math-mode main.tex:5:31 `_` only works in a formula
 
 l.5 ...{foo} and \url{https://example.com/a\%20b}}
 --- says
-wrong-place main.tex:5:34 `\url` cannot have a `%` or `#` in a heading or a caption
-  here: this address has one
-  help: define it in the preamble with `\urldef{\address}\url{...}`, and write `\protect\address` here
+wrong-place main.tex:5:34 `\url` does not work in a heading or a caption without `\protect`
+  here: nothing protects this one
+  help: write `\protect\url{...}`; for an address with a `%` or `#`, define it in the preamble with `\urldef{\address}\url{...}`, and write `\protect\address` here
 
 === rootwithspace
 --- main.tex
@@ -5000,3 +4999,439 @@ l.5
 unclosed-brace main.tex:4:9 the argument of `\text` does not end in its paragraph
   here: this `{` has no matching `}`
   help: add the missing `}`, or remove the empty line from the argument
+
+=== verbinnoteandformula
+--- main.tex
+\documentclass{article}
+\begin{document}
+A \footnote{Use \verb|a_b|} and $x_1$.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 A \footnote{Use \verb|a_b|}
+                                and $x_1$.
+--- says
+unclosed-verb main.tex:3:17 `\verb` does not work in an argument of another command
+  help: write `\texttt{...}` with `\_`, `\%` and so on for the special characters
+
+=== formulainformulathenbrace
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+$\colorbox{yellow}{$x$}$ and $x_{1$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Missing } inserted.
+<inserted text>
+                }
+l.7 $\colorbox{yellow}{$x$}$ and $x_{1$
+--- says
+unclosed-brace main.tex:7:33 a `{` has no matching `}`
+  here: this `{` has no matching `}`
+  help: add the missing `}` before the end of the formula
+
+=== captionswithsamebeginning
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{figure}
+\caption{The same long beginning of a caption for the first
+\end{figure}
+\begin{figure}
+\caption{The same long beginning of a caption for the second}
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{The same long beginning of a caption for the first \end {figure} \begin \ETC.
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:4:9 the argument of `\caption` is never closed
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{The same long beginning of a caption for the first \end {figure} \begin \ETC.
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:4:9 the argument of `\caption` is never closed
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+
+=== itemoptionwithbraces
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+\begin{itemize}
+\item[{$x$} Text
+\end{itemize}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{$x$} Text \end {itemize} \end {document}
+! File ended while scanning use of \@item.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-bracket main.tex:8:6 the option of `\item` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{$x$} Text \end {itemize} \end {document}
+! File ended while scanning use of \@item.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-bracket main.tex:8:6 the option of `\item` does not end
+  here: this `[` has no matching `]`
+  help: add the missing `]`
+
+=== protectedurls
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+\section{See \protect\url{https://a.eu/x} and \url{https://a.eu/y}}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Undefined control sequence.
+\Url Error ->\url used in a moving argument.
+
+l.7 ...l{https://a.eu/x} and \url{https://a.eu/y}}
+--- says
+wrong-place main.tex:7:47 `\url` does not work in a heading or a caption without `\protect`
+  here: nothing protects this one
+  help: write `\protect\url{...}`; for an address with a `%` or `#`, define it in the preamble with `\urldef{\address}\url{...}`, and write `\protect\address` here
+
+=== twomistakesonaline
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+Here is a_b and \undefinedthing and \texttt{c_d}.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Missing $ inserted.
+<inserted text>
+                $
+l.7 Here is a_
+              b and \undefinedthing and \texttt{c_d}.
+--- says
+math-outside-math-mode main.tex:7:10 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 7:10
+
+=== macrowithrightcall
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\newcommand{\R}{\mathbf{R}}
+\begin{document}
+$\mathbf{x}$ is in \R and $\R^{n}$.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:8: LaTeX Error: \mathbf allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.8 $\mathbf{x}$ is in \R
+                          and $\R^{n}$.
+--- says
+math-outside-math-mode main.tex:8:20 `\R` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== openargumentbeforecode
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+\textbf{open \lstinline|a{$| $\mathbf{x}$
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{open \lstinline |a{$| $\mathbf {x}$ \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:7:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:8:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{open \lstinline |a{$| $\mathbf {x}$ \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:7:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:8:1: TeX has read up to here
+  help: add the missing `}`
+
+=== lettersthenmath
+--- main.tex
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\begin{document}
+\textbf{Größe \emph{ä}} \alpha „Wort“ \texttt{a_b}
+\end{document}
+--- log of pdflatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 \textbf{Größe \emph{ä}} \alpha
+                                      „Wort“ \texttt{a_b}
+--- says
+math-outside-math-mode main.tex:4:25 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+--- log of xelatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 \textbf{Größe \emph{ä}} \alpha
+                                   „Wort“ \texttt{a_b}
+--- says
+math-outside-math-mode main.tex:4:25 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+--- log of lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 ...e \emph{ä}} \alpha „Wort“ \texttt{a_b}
+--- says
+math-outside-math-mode main.tex:4:48 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:48
+
+=== verbwithbrace
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{open $z_1$ \verb+}+
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: \verb illegal in argument.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \textbf{open $z_1$ \verb+}
+                              +
+--- says
+unclosed-verb main.tex:3:20 `\verb` does not work in an argument of another command
+  help: write `\texttt{...}` with `\_`, `\%` and so on for the special characters
+
+=== shiftedmath
+--- main.tex
+\documentclass{article}
+\begin{document}
+$y+1 $\hat{x}_{i}$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 $y+1 $\hat
+              {x}_{i}$
+--- says
+math-outside-math-mode main.tex:3:7 `\hat` only works in a formula
+  here: this text is not in a formula
+  help: look for a `$` without a partner in this paragraph
+
+=== shiftedmathcommand
+--- main.tex
+\documentclass{article}
+\begin{document}
+$y+1 $\mathbf{x}$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: \mathbf allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 $y+1 $\mathbf{x}
+                    $
+--- says
+math-outside-math-mode main.tex:3:7 `\mathbf` only works in a formula
+  here: this text is not in a formula
+  help: look for a `$` without a partner in this paragraph
+
+=== linkafterformula
+--- main.tex
+\documentclass{article}
+\usepackage{hyperref}
+\begin{document}
+data_file \texttt{a_b} \url{https://a.eu/x_y}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 data_
+         file \texttt{a_b} \url{https://a.eu/x_y}
+--- says
+math-outside-math-mode main.tex:4:5 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:5
+
+=== commenttwoarguments
+--- main.tex
+\documentclass{article}
+\begin{document}
+\newcommand*\mybox[1]{#1}
+\mybox{Increase by 50% of total}
+
+\section{Introduction to our very long section
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+Runaway argument?
+{Increase by 50
+./main.tex:5: Paragraph ended before \mybox was complete.
+<to be read again>
+                   \par
+l.5
+--- says
+unclosed-brace main.tex:4:22 the argument of `\mybox` does not end in its paragraph
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:4:7: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 4:22
+
+=== splitcolumns
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\begin{document}
+\begin{equation}\begin{split} a &= \mathbf{c} & b \end{split}\end{equation}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Extra alignment tab has been changed to \cr.
+<template> }$\hfill \endtemplate
+
+l.7 ...egin{split} a &= \mathbf{c} & b \end{split}
+                                                  \end{equation}
+--- says
+too-many-columns main.tex:7:47 this row has more cells than the table has columns
+  here: a cell too many begins here
+  help: remove an `&`, add a column where the table begins, or end the row before with `\\`; write `\&` for the character itself
+
+=== fractionwiththird
+--- main.tex
+\documentclass{article}
+\begin{document}
+$\frac{1}{2}{x+y$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing } inserted.
+<inserted text>
+                }
+l.3 $\frac{1}{2}{x+y$
+--- says
+unclosed-brace main.tex:3:13 a `{` has no matching `}`
+  here: this `{` has no matching `}`
+  help: add the missing `}` before the end of the formula
+
+=== scriptwithroot
+--- main.tex
+\documentclass{article}
+\begin{document}
+$x^\sqrt {x}{y}$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+l.3 $x^\sqrt
+             {x}{y}$
+--- says
+missing-left-brace main.tex:3:4 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`

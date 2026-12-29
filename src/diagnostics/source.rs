@@ -192,7 +192,12 @@ impl<'a> Paper<'a> {
         let text = self.line(file, line)?;
         let found = places(code(&text), what);
         let near = found.iter().rfind(|from| Some(*from + what.len()) <= end);
-        let from = *near.or(found.first())?;
+        // Without a place, the first one. TeX has not read those behind it.
+        let from = *near.or(found.first().filter(|_| end.is_none()))?;
+        let behind = end.and_then(|end| text.get(from + what.len()..end));
+        if behind.is_some_and(|behind| !is_read_last(what, behind)) {
+            return None;
+        }
         span(file, line, &text, from, from + what.len())
     }
 
@@ -283,7 +288,7 @@ impl<'a> Paper<'a> {
         })
     }
 
-    /// The place in a file up to a line that has the text which TeX shows as the
+    /// The places in a file up to a line that have the text which TeX shows as the
     /// beginning of an argument. TeX has read it to the end of the paragraph or the
     /// file, but it only shows the first words.
     pub(super) fn shown(
@@ -292,15 +297,19 @@ impl<'a> Paper<'a> {
         shown: &str,
         last: u32,
         is_paragraph: bool,
-    ) -> Option<(u32, usize)> {
-        let text = text(self.names.project_root, file)?;
+    ) -> Vec<(u32, usize)> {
+        let Some(text) = text(self.names.project_root, file) else {
+            return Vec::new();
+        };
         let lines = text.lines().collect::<Vec<_>>();
         let short = shown.strip_suffix("\\ETC.");
         let mut words = tokens(short.unwrap_or(shown)).replace('\n', "");
         // Those of two lines can stand next to each other here.
         let mut before = ' ';
         words.retain(|c| (c, std::mem::replace(&mut before, c)) != (OTHER, OTHER));
-        let first = words.chars().next()?;
+        let Some(first) = words.chars().next() else {
+            return Vec::new();
+        };
         let is_whole = short.is_none();
         let fits = |number: usize, from: usize| {
             let mut words = words.chars().peekable();
@@ -327,15 +336,17 @@ impl<'a> Paper<'a> {
             }
             words.peek().is_none()
         };
-        let numbers = (0..lines.len().min(last as usize)).rev();
-        numbers.into_iter().find_map(|number| {
+        let mut found = Vec::new();
+        for (number, text) in lines.iter().enumerate().take(last as usize) {
             // A `%` in code begins no comment.
-            let covered = self.line(file, number as u32 + 1)?;
-            let text = lines[number].get(..code(&covered).len())?;
-            let mut places = text.rmatch_indices(first).map(|(from, _)| from);
-            let from = places.find(|from| fits(number, *from))?;
-            Some((number as u32 + 1, from))
-        })
+            let covered = self.line(file, number as u32 + 1);
+            let end = covered.map_or(0, |covered| code(&covered).len());
+            let text = text.get(..end).unwrap_or_default();
+            let places = text.match_indices(first).map(|(from, _)| from);
+            let places = places.filter(|from| fits(number, *from));
+            found.extend(places.map(|from| (number as u32 + 1, from)));
+        }
+        found
     }
 
     /// The `%` of a comment that hides the end of so many open braces, of which this
@@ -508,6 +519,54 @@ pub(super) fn command(text: &str) -> Option<&str> {
         end
     };
     Some(&text[..=end])
+}
+
+/// Whether the text behind a command only has its arguments, also as in `\frac12`.
+pub(super) fn is_call(behind: &str) -> bool {
+    if behind.len() < 3 && behind.chars().all(|letter| letter.is_ascii_digit()) {
+        return true;
+    }
+    let mut depth = 0;
+    let mut letters = behind.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '{' | '[' => depth += 1,
+            '}' | ']' if depth > 0 => depth -= 1,
+            '\\' if depth > 0 => drop(letters.next()),
+            '*' | ' ' => {}
+            _ if depth > 0 => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether TeX was at the end of something that it has read last, by the text behind it:
+/// nothing, or the end of the arguments that it is in. Anything else has been read
+/// before, so that what TeX says comes from a macro, such as `\R` in `$\mathbf{x}$ \R`.
+pub(super) fn is_read_last(what: &str, behind: &str) -> bool {
+    let behind = behind.trim_end();
+    let is_sign = matches!(what, "_" | "^") || command(what) == Some(what) && what.len() > 2;
+    // Without another command, nothing else can say it.
+    if !behind.contains(['\\', '$']) || is_call(behind) {
+        return true;
+    }
+    // TeX reads some environments as a whole.
+    if behind.is_empty() || !is_sign || behind.contains("\\end{") {
+        return true;
+    }
+    let (mut depth, mut least) = (0, 0);
+    let mut letters = behind.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '\\' => drop(letters.next()),
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth -= 1,
+            _ => {}
+        }
+        least = least.min(depth);
+    }
+    depth < 0 && depth == least && behind.ends_with(['}', ']'])
 }
 
 /// How much of a line is not a comment.
