@@ -9,6 +9,7 @@ pub(crate) mod log;
 mod packages;
 mod render;
 mod source;
+mod structure;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

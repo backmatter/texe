@@ -2,10 +2,11 @@
 //!
 //! A log says what TeX did, for somebody at a terminal. This reads the errors
 //! and warnings out of it, finds their places in the source and says them in
-//! the words of Shipout. What it does not know keeps the words of TeX. It never
-//! reads outside of the project.
+//! the words of Shipout. What neither TeX nor the source proves keeps the words
+//! of TeX. It never reads outside of the project.
 
 mod errors;
+mod remarks;
 mod warnings;
 
 use super::{Diagnostic, Paper, Place, Span};

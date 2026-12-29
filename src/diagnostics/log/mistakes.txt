@@ -1,0 +1,2141 @@
+=== align
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{align}
+x &= 1
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: Environment align undefined.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \begin{align}
+--- says
+undefined-environment main.tex:3:1 there is no environment `align`
+  here: no environment has this name
+  help: the package `amsmath` defines it: add `\usepackage{amsmath}`
+  fix: load `amsmath` with `\usepackage{amsmath}` at 2:1
+
+=== amp
+--- main.tex
+\documentclass{article}
+\begin{document}
+Tom & Jerry
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Misplaced alignment tab character &.
+l.3 Tom &
+          Jerry
+--- says
+misplaced-ampersand main.tex:3:5 `&` only works in a table or a matrix
+  here: no table is open here
+  help: write `\&` for the character itself
+  fix: show the character with `\&` at 3:5
+
+=== arg
+--- main.tex
+\documentclass{article}
+\begin{document}
+\frac12 is half
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 \frac12
+            is half
+--- says
+math-outside-math-mode main.tex:3:1 `\frac` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== beginequation
+--- main.tex
+\documentclass{article}
+\begin{document}
+Text.
+
+x = m c^2
+\end{equation}
+and so on.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+l.5 x = m c^
+            2
+--- says
+mismatched-environment main.tex:6:1 `\end{equation}` ends an environment that has not begun
+  here: no such environment is open
+  help: remove it, or add `\begin{equation}` before it
+
+=== begintabular
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{table}
+\caption{A}
+a & 1 \\
+b & 2 \\
+\end{tabular}
+\end{table}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Misplaced alignment tab character &.
+l.5 a &
+        1 \\
+--- says
+mismatched-environment main.tex:7:1 `\end{tabular}` ends an environment that has not begun
+  here: no such environment is open
+  help: remove it, or add `\begin{tabular}` before it
+
+=== blankalign
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{align}
+x &= 1 \\
+
+y &= 2
+\end{align}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Paragraph ended before \align was complete.
+<to be read again>
+                   \par
+l.6
+--- says
+blank-line-in-formula main.tex:6:1 TeX stops at an empty line in `align`
+  here: this line is empty
+  main.tex:4:1: the formula begins here
+  help: remove the empty line, or write `%` on it
+  fix: comment out the empty line with `%` at 6:1
+
+=== boxbrace
+--- main.tex
+\documentclass{article}
+\begin{document}
+\mbox{A} \hbox to 1cm A.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   A
+l.3 \mbox{A} \hbox to 1cm A
+                           .
+--- says
+missing-left-brace main.tex:3:1 a `{` is missing before this place
+  help: the command before this place takes its text in braces
+
+=== brace
+--- main.tex
+\documentclass{article}
+
+\begin{document}
+Some \textbf{bold text here.
+
+Next paragraph.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:4:13 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:4:13 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+
+=== caption
+--- main.tex
+\documentclass{article}
+\begin{document}
+\caption{A figure}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: \caption outside float.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \caption
+            {A figure}
+--- says
+caption-outside-float main.tex:3:1 `\caption` needs a figure or a table
+  here: no `figure` or `table` is open
+  help: put it into `\begin{figure}...\end{figure}`, or use `\captionof{figure}{...}` of the package `caption`
+
+=== clash
+--- main.tex
+\documentclass{article}
+\usepackage[margin=1cm]{geometry}
+\usepackage[a4paper]{geometry}
+\begin{document}
+x
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: LaTeX Error: Option clash for package geometry.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \begin
+          {document}
+--- says
+option-clash main.tex:3:22 the package `geometry` is loaded twice with different options
+  here: loaded again here
+  help: load it once with all options, or write `\PassOptionsToPackage{...}{geometry}` before `\documentclass`
+
+=== cline
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{lr}
+a & 1 \\
+\cline{2}
+b & 2 \\
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \@cline.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+wrong-argument main.tex:5:1 `\cline` needs a first and a last column
+  here: its argument is not of this kind
+  help: write both, such as `\cline{2-3}` or `\cline{2-2}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \@cline.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+wrong-argument main.tex:5:1 `\cline` needs a first and a last column
+  here: its argument is not of this kind
+  help: write both, such as `\cline{2-3}` or `\cline{2-2}`
+
+=== color
+--- main.tex
+\documentclass{article}
+\usepackage{xcolor}
+\begin{document}
+\textcolor{redish}{x}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Package xcolor Error: Undefined color `redish'.
+
+See the xcolor package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \textcolor{redish}{x}
+--- says
+undefined-color main.tex:4:12 there is no color `redish`
+  here: this color
+  help: define it with `\definecolor{redish}{RGB}{0,0,0}`; the options `dvipsnames` and `svgnames` of `xcolor` add more names
+
+=== columns
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{lx}
+a & b
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: Illegal character in array arg.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \begin{tabular}{lx}
+--- says
+unknown-column-type main.tex:3:1 a table has a column of an unknown type
+  help: the usual types are `l`, `c`, `r` and `p{3cm}`
+
+=== counter
+--- main.tex
+\documentclass{article}
+\begin{document}
+\setcounter{foo}{1}x
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: No counter 'foo' defined.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \setcounter{foo}{1}
+                       x
+--- says
+undefined-counter main.tex:3:13 there is no counter `foo`
+  here: this counter
+  help: define it with `\newcounter{foo}`
+
+=== dblsub
+--- main.tex
+\documentclass{article}
+
+\begin{document}
+$x_1_2$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Double subscript.
+l.4 $x_1_
+         2$
+--- says
+double-script main.tex:4:5 two subscripts follow the same symbol
+  here: a second subscript
+  help: use braces to say what belongs together: `x_{a_b}` or `{x_a}_b`
+
+=== display
+--- main.tex
+\documentclass{article}
+\begin{document}
+$$x = 1$ done.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Display math should end with $$.
+<to be read again>
+
+l.3 $$x = 1$
+             done.
+--- says
+unclosed-math main.tex:3:1 a displayed formula ends with only one `$`
+  here: it begins with `$$`
+  help: write `\[` before the formula and `\]` after it
+
+=== enc
+--- main.tex
+\documentclass{article}
+\usepackage[utf9]{inputenc}
+\begin{document}
+x
+\end{document}
+--- log of pdflatex
+(./main.tex
+! LaTeX Error: File `utf9.def' not found.
+
+Type X to quit or <RETURN> to proceed,
+or enter new name. (Default extension: def)
+
+Enter file name:
+/usr/share/texmf-dist/tex/latex/base/inputenc.sty:164: Emergency stop.
+<read *>
+
+l.164 \endinput
+               ^^M
+*** (cannot \read from terminal in nonstop modes)
+--- says
+unknown-option main.tex:2:13 the package `inputenc` has no option `utf9`
+  here: this option
+  help: see the documentation of `inputenc` for its options
+--- log of xelatex, lualatex
+(./main.tex
+/usr/share/texmf-dist/tex/latex/base/inputenc.sty:164: Package inputenc Error: inputenc is not designed for xetex or luatex.
+(inputenc)                only UTF-8 supported.
+
+See the inputenc package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.164 \endinput
+--- says
+package-error main.tex:2:1 inputenc: inputenc is not designed for xetex or luatex. only UTF-8 supported
+
+=== endalign
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{align}
+x &= 1 \\
+y &= 2
+and so on.
+
+\section{Two}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:8: Paragraph ended before \align was complete.
+<to be read again>
+                   \par
+l.8
+--- says
+unclosed-environment main.tex:4:1 the environment `align` is never closed
+  here: it begins here
+  main.tex:10:1: `align` must end before this
+  help: add `\end{align}`
+
+=== enddoc
+--- main.tex
+\documentclass{article}
+\begin{document}
+Hello
+--- log of pdflatex, xelatex
+(./main.tex
+! Emergency stop.
+<*> main.tex
+
+*** (job aborted, no legal \end found)
+--- says
+missing-end-document main.tex:3:1 the document ends without `\end{document}`
+  help: add `\end{document}` as the last line, and look for an open `{` before it
+--- log of lualatex
+(./main.tex
+! Emergency stop.
+<*> main.tex
+--- says
+missing-end-document main.tex:3:1 the document ends without `\end{document}`
+  help: add `\end{document}` as the last line, and look for an open `{` before it
+
+=== endequation
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{equation}
+x = 1
+and so on.
+
+\section{Two}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Missing $ inserted.
+<inserted text>
+                $
+l.6
+--- says
+unclosed-environment main.tex:3:1 the environment `equation` is never closed
+  here: it begins here
+  main.tex:8:1: `equation` must end before this
+  help: add `\end{equation}`
+
+=== endmatrix
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{align}
+x &= \begin{pmatrix} 1 & 2 \\ 3 & 4 \\
+y &= 2
+\end{align}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:9: LaTeX Error: \begin{align} on input line 4 ended by \end{document}.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.9 \end{document}
+--- says
+unclosed-environment main.tex:5:6 the environment `pmatrix` is never closed
+  here: it begins here
+  main.tex:7:1: `pmatrix` must end before this
+  help: add `\end{pmatrix}`
+
+=== endtable
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{table}
+\caption{A}
+Text.
+
+\section{Two}
+More text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:9: LaTeX Error: \begin{table} on input line 3 ended by \end{document}.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.9 \end{document}
+--- says
+mismatched-environment main.tex:9:1 the environment `table` ends with `\end{document}`
+  here: the document ends while it is open
+  main.tex:3:1: `table` begins here
+  help: add `\end{table}` where it should end
+
+=== endtabular
+--- main.tex
+\documentclass{article}
+\usepackage{booktabs}
+\begin{document}
+\begin{table}
+\begin{tabular}{lr}
+\toprule
+Name & Value \\
+\midrule
+a & 1 \\
+b & 2 \\
+\bottomrule
+\end{table}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:12: Missing } inserted.
+<inserted text>
+                }
+l.12 \end{table}
+--- says
+unclosed-environment main.tex:5:1 the environment `tabular` is never closed
+  here: it begins here
+  main.tex:12:1: `tabular` must end before this
+  help: add `\end{tabular}`
+
+=== extrabrace
+--- main.tex
+\documentclass{article}
+\begin{document}
+Some text} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Too many }'s.
+l.3 Some text}
+               here.
+--- says
+unmatched-brace main.tex:3:10 this `}` closes nothing
+  here: there is no `{` before it
+  help: remove the `}`, or add the missing `{`
+
+=== fig
+--- main.tex
+\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+\includegraphics{plot.png}
+\end{document}
+--- log of pdflatex
+(./main.tex
+./main.tex:4: Package pdftex.def Error: File `plot.png' not found: using draft setting.
+
+See the pdftex.def package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \includegraphics{plot.png}
+--- says
+file-not-found main.tex:4:18 there is no file `plot.png`
+  here: this file
+  help: check the name, in which large and small letters differ; files outside of the paper's directory need their directory under `[inputs].roots` in texe.toml
+--- log of xelatex
+(./main.tex
+./main.tex:4: Unable to load picture or PDF file 'plot.png'.
+<to be read again>
+                   }
+l.4 \includegraphics{plot.png}
+--- says
+file-not-found main.tex:4:18 there is no file `plot.png`
+  here: this file
+  help: check the name, in which large and small letters differ; files outside of the paper's directory need their directory under `[inputs].roots` in texe.toml
+--- log of lualatex
+(./main.tex
+./main.tex:4: Package luatex.def Error: File `plot.png' not found: using draft setting.
+
+See the luatex.def package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \includegraphics{plot.png}
+--- says
+file-not-found main.tex:4:18 there is no file `plot.png`
+  here: this file
+  help: check the name, in which large and small letters differ; files outside of the paper's directory need their directory under `[inputs].roots` in texe.toml
+
+=== float
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{figure}[H]
+x
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: Unknown float option `H'.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \begin{figure}[H]
+--- says
+unknown-option main.tex:3:15 a figure or table cannot have the place `H`
+  here: this place
+  help: the package `float` defines `H`: add `\usepackage{float}`
+  fix: load `float` with `\usepackage{float}` at 2:1
+
+=== hash
+--- main.tex
+\documentclass{article}
+\begin{document}
+Item #1 is here
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: You can't use `macro parameter character #' in horizontal mode.
+l.3 Item #
+          1 is here
+--- says
+misplaced-parameter main.tex:3:6 `#` only works in the definition of a command
+  here: no definition is open here
+  help: write `\#` for the character itself
+  fix: show the character with `\#` at 3:6
+
+=== hline
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{ll}
+a & b
+\hline
+c & d
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Misplaced \noalign.
+\hline ->\noalign
+                  {\ifnum 0=`}\fi \hrule \@height \arrayrulewidth \futurelet...
+l.5 \hline
+--- says
+misplaced-table-command main.tex:5:1 `\hline` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 4:6
+
+=== ifx
+--- main.tex
+\documentclass{article}
+\begin{document}
+\iffalse hidden
+Text.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! Incomplete \iffalse; all text was ignored after line 3.
+<inserted text>
+                \fi
+<*> main.tex
+
+The file ended while I was skipping conditional text.
+This kind of error happens when you say `\if...' and forget
+the matching `\fi'. I've inserted a `\fi'; this might work.
+--- says
+unclosed-conditional main.tex:3:1 `\iffalse` has no matching `\fi`
+  here: TeX skips everything after this
+  help: add the missing `\fi`
+--- log of lualatex
+(./main.tex
+! Incomplete \iffalse; all text was ignored after line 3.
+<inserted text>
+                \fi
+<*> main.tex
+--- says
+unclosed-conditional main.tex:3:1 `\iffalse` has no matching `\fi`
+  here: TeX skips everything after this
+  help: add the missing `\fi`
+
+=== inputsitself
+--- chapter.tex
+Some text.
+
+\input{chapter}
+--- main.tex
+\documentclass{article}
+\begin{document}
+\input{chapter}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+(./chapter.tex
+./chapter.tex:3: TeX capacity exceeded, sorry [text input levels=15].
+<argument> ...File /before}\@@input "chapter.tex"
+
+l.3 \input{chapter}
+--- says
+runaway-document chapter.tex:3:1 the document never ends
+  help: look for a command or a file that uses itself, such as `\newcommand{\a}{\a}`
+
+=== item
+--- main.tex
+\documentclass{article}
+
+\begin{document}
+\begin{itemize}
+text
+\end{itemize}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: LaTeX Error: Something's wrong--perhaps a missing \item.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.6 \end{itemize}
+--- says
+missing-item main.tex:4:1 the `itemize` has something before its first `\item`, or none at all
+  here: it begins here
+  help: begin each entry with `\item`
+
+=== keys
+--- main.tex
+\documentclass{article}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}[colour=red]
+\draw (0,0) -- (1,1);
+\end{tikzpicture}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Package pgfkeys Error: I do not know the key '/tikz/colour', to which you passed 'red', and I am going to ignore it. Perhaps you misspelled it.
+
+See the pgfkeys package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \begin{tikzpicture}[colour=red]
+--- says
+unknown-key main.tex:4:21 there is no key `colour` in `tikz`
+  here: this key
+  help: check the spelling, or load the package or library that defines it
+
+=== latepkg
+--- main.tex
+\documentclass{article}
+\begin{document}
+\usepackage{amsmath}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: Can be used only in preamble.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \usepackage
+               {amsmath}
+--- says
+only-in-preamble main.tex:3:1 this command only works before `\begin{document}`
+  help: move it before `\begin{document}`
+
+=== left
+--- main.tex
+\documentclass{article}
+\begin{document}
+$\left( x + y$ text
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing \right. inserted.
+<inserted text>
+                \right .
+l.3 $\left( x + y$
+                   text
+--- says
+unmatched-delimiter main.tex:3:1 `\left` and `\right` do not belong together
+  help: every `\left` needs a `\right`; use `\right.` if nothing should show
+
+=== leftalign
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{align}
+x &= ( 1 + \frac{1}{2} \right) \\
+y &= 2
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Missing } inserted.
+<inserted text>
+                }
+l.7 \end{align}
+--- says
+unmatched-delimiter main.tex:5:24 `\left` and `\right` do not belong together
+  here: this has no partner in the same formula or cell
+  help: every `\left` needs a `\right`; use `\right.` if nothing should show
+
+=== lonelyitem
+--- main.tex
+\documentclass{article}
+\begin{document}
+Text.
+
+\item One.
+\item Two.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: LaTeX Error: Lonely \item--perhaps a missing list environment.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.5 \item O
+           ne.
+--- says
+wrong-place main.tex:5:1 `\item` only works in a list
+  here: no list is open here
+  help: put the entries between `\begin{itemize}` and `\end{itemize}`
+
+=== lst
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+\begin{lstlisting}[language=Pythn]
+x
+\end{lstlisting}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Package Listings Error: Couldn't load requested language.
+
+See the Listings package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \begin{lstlisting}[language=Pythn]
+--- says
+package-error main.tex:4:1 Listings: couldn't load requested language
+
+=== math
+--- main.tex
+\documentclass{article}
+
+\begin{document}
+The value x_1 is small.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 The value x_
+                1 is small.
+--- says
+math-outside-math-mode main.tex:4:12 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:12
+
+=== mathmode
+--- main.tex
+\documentclass{article}
+\begin{document}
+\[ x = 1 \[ y
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: Bad math environment delimiter.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \[ x = 1 \[
+                y
+--- says
+math-mode-mismatch main.tex:3:1 a formula begins inside another one, or ends where none is open
+  help: remove the `\(`, `\[`, `\)` or `\]` that has no partner
+
+=== missingdollar
+--- main.tex
+\documentclass{article}
+\begin{document}
+We have \alpha and \frac{1}{2} here.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 We have \alpha
+                   and \frac{1}{2} here.
+--- says
+math-outside-math-mode main.tex:3:9 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+--- log of lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+l.3 We have \alpha and \frac{1}{2}
+                                   here.
+--- says
+math-outside-math-mode main.tex:3:20 `\frac` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== multicolumn
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{lr}
+a & 1 \\
+x \multicolumn{2}{c}{Total} \\
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Misplaced \omit.
+\multispan ->\omit
+                   \@multispan
+l.5 x \multicolumn{2}{c}{Total}
+                                \\
+--- says
+misplaced-table-command main.tex:5:3 `\multicolumn` must be the first thing in its cell
+  here: something comes before this
+  help: write an `&` before it, or end the row before with `\\`
+
+=== nocolumns
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}
+a & 1 \\
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: LaTeX Error: Illegal character in array arg.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 a
+      & 1 \\
+--- says
+unknown-column-type main.tex:3:1 the `tabular` does not say which columns it has
+  here: its columns are missing
+  help: write a letter for each column, as in `\begin{tabular}{lcr}`
+
+=== noend
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{center}
+Hi
+--- log of pdflatex, xelatex
+(./main.tex
+! Emergency stop.
+<*> main.tex
+
+*** (job aborted, no legal \end found)
+--- says
+unclosed-environment main.tex:3:1 the environment `center` is never closed
+  here: it begins here
+  help: add `\end{center}`
+--- log of lualatex
+(./main.tex
+! Emergency stop.
+<*> main.tex
+--- says
+unclosed-environment main.tex:3:1 the environment `center` is never closed
+  here: it begins here
+  help: add `\end{center}`
+
+=== nolinebreak
+--- main.tex
+\documentclass{article}
+\begin{document}
+
+\\ Text
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: LaTeX Error: There's no line here to end.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \\ T
+        ext
+--- says
+no-line-to-end main.tex:4:1 `\\` has no line to end
+  here: no text comes before this in the paragraph
+  help: leave an empty line for a new paragraph, or use `\vspace` for space
+
+=== num
+--- main.tex
+\documentclass{article}
+
+\begin{document}
+\vspace{two}x
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing number, treated as zero.
+<to be read again>
+                   t
+l.4 \vspace{two}
+                x
+--- says
+not-a-number main.tex:4:9 expected a number or a length
+  here: this is none
+  help: write a number, or for a length a number with its unit, such as `2cm`
+
+=== opt
+--- main.tex
+\documentclass{article}
+\usepackage[foo]{geometry}
+\begin{document}
+Hi
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+/usr/share/texmf-dist/tex/latex/geometry/geometry.sty:1005: Package keyval Error: foo undefined.
+
+See the keyval package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.1005 \ProcessOptionsKV[p]{Gm}
+                               %
+--- says
+unknown-option main.tex:2:13 the package `geometry` has no option `foo`
+  here: this option
+  help: see the documentation of `geometry` for its options
+
+=== percent
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{100% of it} is done.
+
+Next.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:12 the argument of `\textbf` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:3:8: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 3:12
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:12 the argument of `\textbf` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:3:8: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 3:12
+
+=== pkgerr
+--- main.tex
+\documentclass{article}
+\newcommand{\mine}{\PackageError{mypkg}{Something bad happened}{Do better}}
+\begin{document}
+\mine
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Package mypkg Error: Something bad happened.
+
+See the mypkg package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \mine
+--- says
+package-error main.tex:4:1 mypkg: something bad happened
+
+=== preamble
+--- main.tex
+\documentclass{article}
+Hello
+\begin{document}
+x
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:2: LaTeX Error: Missing \begin{document}.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.2 H
+     ello
+--- says
+text-before-document main.tex:2:1 there is text before `\begin{document}`
+  help: move it behind `\begin{document}`, or look for a mistake in a command here
+
+=== ptless
+--- main.tex
+\documentclass{article}
+\begin{document}
+x\hspace{3}y
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Illegal unit of measure (pt inserted).
+<to be read again>
+                   \relax
+l.3 x\hspace{3}
+               y
+--- says
+not-a-number main.tex:3:10 a length has no unit
+  here: this needs a unit
+  help: write a unit after the number: `pt`, `mm`, `cm`, `in`, `em`, `ex`, or a length such as `\textwidth`
+
+=== renewsitself
+--- main.tex
+\documentclass{article}
+\renewcommand{\emph}[1]{\textbf{\emph{#1}}}
+\begin{document}
+Hello \emph{x}
+\end{document}
+--- log of pdflatex
+(./main.tex
+./main.tex:4: TeX capacity exceeded, sorry [grouping levels=255].
+\maybe@load@fontshape ->\begingroup
+                                    \let \typeout \@font@info \try@load@font...
+l.4 Hello \emph{x}
+--- says
+runaway-document main.tex:4:1 the document never ends
+  help: look for a command or a file that uses itself, such as `\newcommand{\a}{\a}`
+--- log of xelatex
+(./main.tex
+./main.tex:4: TeX capacity exceeded, sorry [save size=200000].
+\text@command ...ef \reserved@a {\unexpanded {#1}}
+                                                  \ifx \reserved@a \@empty \...
+l.4 Hello \emph{x}
+--- says
+runaway-document main.tex:4:1 the document never ends
+  help: look for a command or a file that uses itself, such as `\newcommand{\a}{\a}`
+--- log of lualatex
+(./main.tex
+./main.tex:4: TeX capacity exceeded, sorry [save size=200000].
+\expand@font@defaults ... \ttdef@ult {\ttdefault }
+                                                  \series@maybe@drop@one@m \...
+l.4 Hello \emph{x}
+--- says
+runaway-document main.tex:4:1 the document never ends
+  help: look for a command or a file that uses itself, such as `\newcommand{\a}{\a}`
+
+=== rowend
+--- main.tex
+\documentclass{article}
+\usepackage{booktabs}
+\begin{document}
+\begin{table}
+\begin{tabular}{lr}
+\toprule
+Name & Value 
+\midrule
+a & 1 \\
+b & 2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:8: Misplaced \noalign.
+\midrule ->\noalign
+                    {\ifnum 0=`}\fi \@aboverulesep =\aboverulesep \global \@...
+l.8 \midrule
+--- says
+misplaced-table-command main.tex:8:1 `\midrule` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 7:13
+
+=== rowendhline
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{|l|r|}
+\hline
+Name & Value
+\hline
+\multicolumn{2}{|c|}{Total} \\
+\hline
+a & 1 \\
+\cline{2-2}
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Misplaced \noalign.
+\hline ->\noalign
+                  {\ifnum 0=`}\fi \hrule \@height \arrayrulewidth \futurelet...
+l.6 \hline
+--- says
+misplaced-table-command main.tex:6:1 `\hline` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 5:13
+
+=== rowendinput
+--- main.tex
+\documentclass{article}
+\usepackage{booktabs}
+\begin{document}
+\section{One}
+\input{part}
+Text.
+\end{document}
+--- part.tex
+\begin{table}
+\begin{tabular}{lr}
+\toprule
+Name & Value 
+\midrule
+a & 1 \\
+b & 2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+Text.
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+(./part.tex
+./part.tex:5: Misplaced \noalign.
+\midrule ->\noalign
+                    {\ifnum 0=`}\fi \@aboverulesep =\aboverulesep \global \@...
+l.5 \midrule
+--- says
+misplaced-table-command part.tex:5:1 `\midrule` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 4:13
+
+=== rowendlast
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{lr}
+Name & Value \\
+a & 1
+\hline
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Misplaced \noalign.
+\hline ->\noalign
+                  {\ifnum 0=`}\fi \hrule \@height \arrayrulewidth \futurelet...
+l.6 \hline
+--- says
+misplaced-table-command main.tex:6:1 `\hline` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 5:6
+
+=== scriptmax
+--- main.tex
+\documentclass{article}
+\begin{document}
+The value $x_\max$ is large.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \mathop
+l.3 The value $x_\max
+                     $ is large.
+--- says
+missing-left-brace main.tex:3:14 the script behind `_` starts with `\max` and has no braces
+  here: this needs braces around it
+  help: put `\max` and its argument in braces: `_{\max ...}`
+
+=== scriptroot
+--- main.tex
+\documentclass{article}
+\begin{document}
+The number $x^\sqrt[3]{y_{1}}$ is large.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+l.3 The number $x^\sqrt
+                       [3]{y_{1}}$ is large.
+--- says
+missing-left-brace main.tex:3:15 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== scriptsqrt
+--- main.tex
+\documentclass{article}
+\begin{document}
+The number $e^\sqrt{x} + 1$ is large.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+l.3 The number $e^\sqrt
+                       {x} + 1$ is large.
+--- says
+missing-left-brace main.tex:3:15 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== section
+--- main.tex
+\documentclass{article}
+\begin{document}
+\section{Introduction
+
+Some text.
+
+\section{Next}
+More.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:3:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:3:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:9:1: TeX has read up to here
+  help: add the missing `}`
+
+=== spacehead
+--- main.tex
+\documentclass{article}
+\begin{document}
+\begin{tabular}{ll}
+a & b \\
+\hline c & d & e \\
+\end{tabular}
+
+x & y
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Extra alignment tab has been changed to \cr.
+<recently read> \endtemplate
+
+l.5 \hline c & d &
+                   e \\
+--- says
+too-many-columns main.tex:5:14 this row has more cells than the table has columns
+  here: a cell too many begins here
+  help: remove an `&`, add a column where the table begins, or end the row before with `\\`; write `\&` for the character itself
+
+=== subbrace
+--- chapters/one.tex
+First.
+
+The \emph{word command.
+--- main.tex
+\documentclass{article}
+\begin{document}
+\input{chapters/one}
+End.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+(./chapters/one.tex
+./main.tex:3: File ended while scanning use of \emph .
+<inserted text>
+                \par
+l.3 \input{chapters/one}
+--- says
+unclosed-brace chapters/one.tex:3:10 the argument of `\emph` is never closed
+  here: this `{` has no matching `}`
+  main.tex:3:1: TeX has read up to here
+  help: add the missing `}`
+
+=== table
+--- main.tex
+\documentclass{article}
+
+\begin{document}
+\begin{tabular}{ll}
+a & b & c \\
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Extra alignment tab has been changed to \cr.
+<recently read> \endtemplate
+
+l.5 a & b &
+            c \\
+--- says
+too-many-columns main.tex:5:7 this row has more cells than the table has columns
+  here: a cell too many begins here
+  help: remove an `&`, add a column where the table begins, or end the row before with `\\`; write `\&` for the character itself
+
+=== tikznode
+--- main.tex
+\documentclass{article}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}
+\draw (a) -- (1,1);
+\end{tikzpicture}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Package pgf Error: No shape named `a' is known.
+
+See the pgf package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.5 \draw (a)
+              -- (1,1);
+--- says
+package-error main.tex:5:1 pgf: no shape named `a` is known
+
+=== tikzsemi
+--- main.tex
+\documentclass{article}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}
+\draw (0,0) -- (1,1)
+\end{tikzpicture}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Package tikz Error: Giving up on this path. Did you forget a semicolon?.
+
+See the tikz package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.6 \end{tikzpicture}
+--- says
+package-error main.tex:6:1 tikz: giving up on this path. Did you forget a semicolon?
+
+=== unclosedmath
+--- main.tex
+\documentclass{article}
+\begin{document}
+The value $x + y is small.
+
+Next paragraph.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4
+--- says
+unclosed-math main.tex:3:11 a formula begins, but does not end
+  here: this `$` has no partner
+  help: close the formula in the same paragraph, or write `\$` for a dollar sign
+
+=== unkenv
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{algin}
+x
+\end{algin}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: LaTeX Error: Environment algin undefined.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.4 \begin{algin}
+--- says
+undefined-environment main.tex:4:1 there is no environment `algin`
+  here: no environment has this name
+  help: did you mean `align`?
+  fix: use `align` with `\begin{align}` at 4:1
+
+=== useeachother
+--- main.tex
+\documentclass{article}
+\newcommand{\up}{x\down}
+\newcommand{\down}{y\up}
+\begin{document}
+Hello \up
+\end{document}
+--- log of pdflatex
+(./main.tex
+./main.tex:5: TeX capacity exceeded, sorry [main memory size=5000000].
+\down ->y
+         \up
+l.5 Hello \up
+--- says
+tex-capacity main.tex:5:1 the document needs more memory than TeX has
+  help: look for a command or a file that uses itself, such as `\newcommand{\a}{\a}`; a large picture or table can need this much, too: put it into a file of its own, or use the engine `lualatex`, which has no such limit
+
+=== usesitself
+--- main.tex
+\documentclass{article}
+\newcommand{\foo}{x\foo}
+\begin{document}
+Hello \foo
+\end{document}
+--- log of pdflatex
+(./main.tex
+./main.tex:4: TeX capacity exceeded, sorry [main memory size=5000000].
+\foo ->x
+        \foo
+l.4 Hello \foo
+--- says
+runaway-document main.tex:2:20 `\foo` never ends, because it uses itself
+  here: here it begins again
+  main.tex:4:7: TeX was here
+  help: take `\foo` out of its own definition, or let a condition end it
+
+=== verbarg
+--- main.tex
+\documentclass{article}
+\begin{document}
+\textbf{\verb|a|} x
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: LaTeX Error: \verb illegal in argument.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.3 \textbf{\verb|a|}
+                      x
+--- says
+unclosed-verb main.tex:3:9 `\verb` does not end on its line
+  here: the text begins here
+  help: repeat the character behind `\verb` after the text; it cannot stand in an argument of another command
+
+=== align in equation
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{equation}
+  \begin{align} a &= b \end{align}
+\end{equation}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Package amsmath Error: Erroneous nesting of equation structures;
+(amsmath)                trying to recover with `aligned'.
+
+See the amsmath package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.5   \begin{align} a &= b \end{align}
+--- says
+math-mode-mismatch main.tex:5:3 a formula environment is inside of another one
+  help: use `aligned`, `gathered` or `split` inside of a formula, or only the inner one
+
+=== align without end
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+The loss is
+\begin{align}
+  a &= 1 \\
+  b &= 2
+and so on.
+
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:9: Paragraph ended before \align was complete.
+<to be read again>
+                   \par
+l.9
+--- says
+unclosed-environment main.tex:5:1 the environment `align` is never closed
+  here: it begins here
+  main.tex:11:1: `align` must end before this
+  help: add `\end{align}`
+
+=== array without columns
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+\begin{tabular}
+  \hline
+  a & b \\
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Package array Error:  Illegal pream-token (\hline): `c' used.
+
+See the array package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.5   \hline
+--- says
+unknown-column-type main.tex:4:1 the `tabular` does not say which columns it has
+  here: its columns are missing
+  help: write a letter for each column, as in `\begin{tabular}{lcr}`
+
+=== brace of frac in align
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{align}
+  a &= \frac{1}{n \\
+  b &= 2
+\end{align}
+
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:8: Paragraph ended before \align was complete.
+<to be read again>
+                   \par
+l.8
+--- says
+unclosed-brace main.tex:5:16 the argument of `\frac` does not end in its paragraph
+  here: this `{` has no matching `}`
+  help: add the missing `}`, or remove the empty line from the argument
+
+=== brace that takes another
+--- main.tex
+\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+\resizebox{5cm}{!}{%
+  \begin{tabular}{l}
+    \textbf{a \\
+  \end{tabular}}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+! File ended while scanning use of \Gscale@box@dd.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:6:12 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:8:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+! File ended while scanning use of \Gscale@box@dd.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:6:12 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:8:1: TeX has read up to here
+  help: add the missing `}`
+
+=== caption without begin
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+Text.
+
+  \caption{A}
+  \label{a}
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: LaTeX Error: \caption outside float.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.6   \caption
+              {A}
+--- says
+mismatched-environment main.tex:8:1 `\end{figure}` ends an environment that has not begun
+  here: no such environment is open
+  help: remove it, or add `\begin{figure}` before it
+
+=== dollar before item
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{itemize}
+  \item One $x_1.
+  \item Two.
+\end{itemize}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: LaTeX Error: Command \item invalid in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.6   \item
+            Two.
+--- says
+unclosed-math main.tex:5:13 a formula begins, but does not end
+  here: this `$` has no partner
+  main.tex:6:3: `\item` does not work in a formula
+  help: close the formula in the same paragraph, or write `\$` for a dollar sign
+
+=== dollar in a box
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+We \emph{use $x here} now.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Extra }, or forgotten $.
+<recently read> \egroup
+
+l.4 We \emph{use $x here}
+                          now.
+--- says
+unclosed-math main.tex:4:14 a formula begins, but does not end
+  here: this `$` has no partner
+  help: close the formula in the same paragraph, or write `\$` for a dollar sign
+
+=== dollar in align
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{align}
+  a &= \frac{1}{n} $\sum_i x_i \\
+  b &= 2
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Missing } inserted.
+<inserted text>
+                }
+l.7 \end{align}
+--- says
+unclosed-math main.tex:5:20 a formula begins, but does not end
+  here: this `$` has no partner
+  main.tex:4:1: this is a formula already
+  help: remove the `$`, or write `\$` for a dollar sign
+
+=== item without begin
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+Text.
+
+\item One.
+\item Two.
+\end{itemize}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: LaTeX Error: Lonely \item--perhaps a missing list environment.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.6 \item O
+           ne.
+--- says
+mismatched-environment main.tex:8:1 `\end{itemize}` ends an environment that has not begun
+  here: no such environment is open
+  help: remove it, or add `\begin{itemize}` before it
+
+=== picture that is large
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+\def\more{\hbox{x}\more}
+\setbox0\vbox{\more}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:5: TeX capacity exceeded, sorry [main memory size=5000000].
+\more ->\hbox {x}
+                 \more
+l.5 \setbox0\vbox{\more
+                       }
+--- says
+runaway-document main.tex:4:19 `\more` never ends, because it uses itself
+  here: here it begins again
+  main.tex:5:15: TeX was here
+  help: take `\more` out of its own definition, or let a condition end it
+
+=== row end before cline
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+\begin{tabular}{ll}
+  a & b
+  \cline{1-2}
+  c & d \\
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Misplaced \omit.
+\@cline #1-#2\@nil ->\omit
+                           \@multicnt #1\advance \@multispan \m@ne \ifnum \@...
+l.6   \cline{1-2}
+--- says
+misplaced-table-command main.tex:6:3 `\cline` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 5:8
+
+=== row end in a box
+--- main.tex
+\documentclass{article}
+\usepackage{graphicx,booktabs}
+\begin{document}
+\begin{table}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{ll}
+    \toprule
+    a & b \\
+    \midrule
+    c & d
+    \bottomrule
+  \end{tabular}}
+\end{table}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:12: Misplaced \noalign.
+\bottomrule ->\noalign
+                       {\ifnum 0=`}\fi \@aboverulesep =\aboverulesep \global...
+l.12   \end{tabular}}
+--- says
+misplaced-table-command main.tex:11:5 `\bottomrule` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 10:10
+
+=== row end in a long table
+--- main.tex
+\documentclass{article}
+\usepackage{longtable}
+\begin{document}
+\begin{longtable}{ll}
+  a & b \\
+  \hline
+  \endhead
+  \hline
+  c & d \\ \noalign{\smallskip}
+  \hline
+  e & f
+  \hline
+\end{longtable}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:12: Misplaced \noalign.
+\hline ->\noalign
+                  {\ifnum 0=`}\fi \penalty \@M \futurelet \@let@token \LT@@h...
+l.12   \hline
+--- says
+misplaced-table-command main.tex:12:3 `\hline` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 11:8
+
+=== section after a dollar
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+Text $x
+\section{A}
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+l.5 \section
+            {A}
+--- says
+unclosed-math main.tex:4:6 a formula begins, but does not end
+  here: this `$` has no partner
+  help: close the formula in the same paragraph, or write `\$` for a dollar sign
+
+=== superscript in align
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\begin{align}
+  a &= x^2^3 \\
+  b &= 2
+\end{align}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Double superscript.
+<argument>  a &= x^2^
+                     3 \\ b &= 2
+l.7 \end{align}
+--- says
+double-script main.tex:5:11 two superscripts follow the same symbol
+  here: a second superscript
+  help: use braces to say what belongs together: `x_{a_b}` or `{x_a}_b`
+
+=== table without end
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+\begin{table}
+  \caption{A}
+
+Text.
+
+\begin{table}
+  \caption{B}
+\end{table}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:10: LaTeX Error: Not in outer par mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...
+
+l.10   \caption
+               {B}
+--- says
+unclosed-environment main.tex:4:1 the environment `table` is never closed
+  here: it begins here
+  main.tex:12:1: `table` must end before this
+  help: add `\end{table}`
+
+=== tabular without begin
+--- main.tex
+\documentclass{article}
+\usepackage{booktabs}
+\begin{document}
+Text.
+
+  \toprule
+  a & b \\
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Misplaced \noalign.
+\toprule ->\noalign
+                    {\ifnum 0=`}\fi \@aboverulesep =\abovetopsep \global \@b...
+l.6   \toprule
+--- says
+mismatched-environment main.tex:8:1 `\end{tabular}` ends an environment that has not begun
+  here: no such environment is open
+  help: remove it, or add `\begin{tabular}` before it
+
+=== text before multicolumn
+--- main.tex
+\documentclass{article}
+\usepackage{array}
+\begin{document}
+\begin{tabular}{ll}
+  a & b \\
+  Total \multicolumn{2}{c}{x} \\
+\end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Misplaced \omit.
+\multispan ->\omit
+                   \@multispan
+l.6   Total \multicolumn{2}{c}{x}
+                                  \\
+--- says
+misplaced-table-command main.tex:6:9 `\multicolumn` must be the first thing in its cell
+  here: something comes before this
+  help: write an `&` before it, or end the row before with `\\`
+
+=== two formulas and a dollar
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+Let $a$ and $b be two
+numbers with $a < b$ here.
+
+Text.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Missing $ inserted.
+<inserted text>
+                $
+l.6
+--- says
+unclosed-math main.tex:5:20 a formula begins, but does not end
+  here: TeX is in the formula that begins here
+  help: look for a `$` without a partner in this paragraph: it can be before this one, because TeX pairs them from the beginning
+
+=== underscore in emph
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+We use \emph{noisy_data} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+l.4 We use \emph{noisy_data}
+                             here.
+--- says
+math-outside-math-mode main.tex:4:19 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:19

@@ -1,6 +1,8 @@
 //! What stopped TeX.
 
 use super::{Files, between, continuation, file_and_line, sentence, unwrap_log};
+use crate::diagnostics::source::command;
+use crate::diagnostics::structure::{LINES, Point as Place, Structure};
 use crate::diagnostics::{Diagnostic, Paper, Span, packages};
 
 /// An error as the log has it.
@@ -17,6 +19,8 @@ struct Fact {
     source: Option<String>,
     /// The file of the paper that TeX was in, by the parentheses of the log.
     inside: String,
+    /// The files of the paper that TeX had read until then.
+    read: Vec<String>,
 }
 
 /// Where an error is in the paper.
@@ -67,6 +71,7 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
             continue;
         };
         fact.inside = files.current().to_string();
+        fact.read.clone_from(&files.seen);
         // Behind the message come advice and the context, each up to a pair of
         // lines that show how far TeX has read.
         let mut context = Vec::new();
@@ -135,14 +140,14 @@ fn begin(lines: &[&str], index: usize) -> Option<(Fact, usize)> {
             text.push_str(continuation(line).unwrap_or(line.trim()));
             next += 1;
         }
-    } else if text.starts_with("Emergency stop")
-        && let Some(reason) = lines[next..]
-            .iter()
-            .take(8)
-            .find(|line| line.starts_with("*** ("))
-        && reason.contains("no legal \\end found")
-    {
-        text = reason.trim_matches(['*', ' ', '(', ')']).to_string();
+    } else if text.starts_with("Emergency stop") {
+        let mut reasons = lines[next..].iter().take(8);
+        let reason = reasons.find(|line| line.starts_with("*** ("));
+        // LuaTeX gives no reason, but shows that it is behind the main file.
+        let is_behind = lines.get(next).is_some_and(|line| line.starts_with("<*>"));
+        if reason.map_or(is_behind, |reason| reason.contains("no legal \\end found")) {
+            text = "job aborted, no legal \\end found".to_string();
+        }
     }
     let fact = Fact {
         text,
@@ -206,6 +211,7 @@ fn explain(paper: &Paper<'_>, fact: &Fact) -> Diagnostic {
         paper,
         fact,
         point: point.as_ref(),
+        structure: Structure::new(paper, point.as_ref().map_or("", |point| &point.file)),
     };
     let mut found = words.explain();
     if found.file.is_none()
@@ -269,6 +275,8 @@ struct Words<'a> {
     paper: &'a Paper<'a>,
     fact: &'a Fact,
     point: Option<&'a Point>,
+    /// What the file of the point is made of.
+    structure: Structure<'a>,
 }
 
 impl Words<'_> {
@@ -305,17 +313,48 @@ impl Words<'_> {
             .unwrap_or_else(|| Diagnostic::error("latex-error", sentence(text)))
     }
 
-    /// The last place of something up to where TeX was.
-    fn back(&self, what: &str) -> Option<Span> {
+    /// Where TeX was, for the outline of the file.
+    fn here(&self) -> Option<Place> {
         let point = self.point?;
-        let here = self.paper.line(&point.file, point.line);
-        let is_here = here.is_some_and(|line| super::super::source::code(&line).contains(what));
-        let here = is_here.then(|| {
-            let end = point.end;
-            self.paper.on_line(&point.file, point.line, what, end)
+        let end = point.end.or_else(|| {
+            let line = self.paper.line(&point.file, point.line)?;
+            Some(line.len())
         });
-        here.flatten()
-            .or_else(|| self.paper.before(&point.file, point.line, what))
+        Some((point.line, end.unwrap_or(0)))
+    }
+
+    /// The mistake that the source proves, whatever TeX calls it.
+    fn mistake(&self) -> Option<Diagnostic> {
+        self.structure.mistake(self.here()?, &self.fact.text)
+    }
+
+    /// Something that TeX has read last. If the line does not have it, TeX was
+    /// at the end of an argument or a formula, and this can be before it in the
+    /// same paragraph. It must be the only one there.
+    fn back(&self, what: &str) -> Option<Span> {
+        self.find(what, |places| (places.len() == 1).then_some(0))
+    }
+
+    /// The same for something at which TeX stops each time, so that it is the
+    /// first one.
+    fn first(&self, what: &str) -> Option<Span> {
+        self.find(what, |_| Some(0))
+    }
+
+    fn find(&self, what: &str, which: impl Fn(&[Span]) -> Option<usize>) -> Option<Span> {
+        let point = self.point?;
+        let from = self.structure.paragraph(point.line);
+        let mut places = self.paper.all(&point.file, what);
+        places.retain(|place| (from..=point.line).contains(&place.line));
+        let here = places.iter().filter(|place| place.line == point.line);
+        let here = here.cloned().collect::<Vec<_>>();
+        if here.is_empty() {
+            return places.get(which(&places)?).cloned();
+        }
+        if point.end.is_some() {
+            return self.paper.on_line(&point.file, point.line, what, point.end);
+        }
+        here.get(which(&here)?).cloned()
     }
 
     /// The last command that TeX has read on the line.
@@ -329,9 +368,38 @@ impl Words<'_> {
             .on_line(&point.file, point.line, name, Some(from + name.len()))
     }
 
+    /// The last argument in braces that TeX has read, or still reads.
+    fn last_argument(&self) -> Option<Span> {
+        let point = self.point?;
+        let line = self.paper.line(&point.file, point.line)?;
+        let read = line.get(..point.end?)?.trim_end();
+        let from = read.trim_end_matches('}').rfind('{')? + 1;
+        let to = line[from..].find('}').map_or(line.len(), |end| from + end);
+        let argument = self.paper.part(&point.file, point.line, from, to);
+        argument.filter(|_| from < to)
+    }
+
     #[allow(clippy::too_many_lines)] // One mistake after the other.
     fn of_tex(&self, text: &str) -> Option<Diagnostic> {
         let user = |before: &str| command(&text[text.find(before)? + before.len()..]);
+        // TeX says these where it cannot go on, and the mistake can be before.
+        let is_open = [
+            "Missing $",
+            "Missing }",
+            "Missing \\",
+            "Extra }",
+            "Extra \\",
+            "Extra alignment",
+            "Misplaced",
+            "Paragraph ended",
+            "File ended",
+            "job aborted",
+        ];
+        if is_open.iter().any(|start| text.starts_with(start))
+            && let Some(found) = self.mistake()
+        {
+            return Some(found);
+        }
         Some(if text.starts_with("Undefined control sequence") {
             self.undefined()
         } else if text.starts_with("Missing $ inserted") {
@@ -346,7 +414,7 @@ impl Words<'_> {
                 "double-script",
                 format!("two {}s follow the same symbol", kind.0),
             )
-            .at(self.back(kind.1), format!("a second {}", kind.0))
+            .at(self.second_script(kind.1), format!("a second {}", kind.0))
             .help("use braces to say what belongs together: `x_{a_b}` or `{x_a}_b`")
         } else if text.starts_with("Extra alignment tab") {
             Diagnostic::error(
@@ -368,27 +436,7 @@ impl Words<'_> {
             .help("write `\\&` for the character itself")
             .fix("show the character", here, "\\&")
         } else if text.starts_with("Misplaced \\") {
-            let rules = [
-                "\\hline",
-                "\\toprule",
-                "\\midrule",
-                "\\bottomrule",
-                "\\cline",
-            ];
-            let rule = rules.iter().find_map(|name| {
-                let point = self.point?;
-                let span = self
-                    .paper
-                    .on_line(&point.file, point.line, name, point.end)?;
-                Some((*name, span))
-            });
-            let (name, span) = rule?;
-            Diagnostic::error(
-                "misplaced-table-command",
-                format!("`{name}` must come directly after the end of a row"),
-            )
-            .at(Some(span), "the row before has not ended")
-            .help("end the row before with `\\\\`")
+            self.misplaced(text)
         } else if text.contains("macro parameter character #") {
             let here = self.back("#");
             Diagnostic::error(
@@ -402,11 +450,17 @@ impl Words<'_> {
             || text.starts_with("File ended while scanning ")
         {
             let user = user("before ").or_else(|| user("of "));
-            self.unclosed(user, text.starts_with("Paragraph"))
+            self.unclosed(user, text.starts_with("Paragraph"))?
+        } else if text.starts_with("Missing { inserted") {
+            self.without_braces()
         } else if text.starts_with("Too many }'s") {
             Diagnostic::error("unmatched-brace", "this `}` closes nothing")
                 .at(self.back("}"), "there is no `{` before it")
                 .help("remove the `}`, or add the missing `{`")
+        } else if text.starts_with("Extra }, or forgotten $")
+            && let Some((open, mark)) = self.here().and_then(|at| self.structure.open_math(at))
+        {
+            self.open_formula(open, mark)
         } else if text.starts_with("Extra }, or forgotten") || text.starts_with("Missing } ") {
             Diagnostic::error(
                 "mismatched-group",
@@ -417,10 +471,11 @@ impl Words<'_> {
             )
         } else if text.starts_with("Missing number") {
             Diagnostic::error("not-a-number", "expected a number or a length")
-                .at(self.last_command(), "")
+                .at(self.last_argument(), "this is none")
+                .help("write a number, or for a length a number with its unit, such as `2cm`")
         } else if text.starts_with("Illegal unit") {
             Diagnostic::error("not-a-number", "a length has no unit")
-                .at(self.last_command(), "")
+                .at(self.last_argument(), "this needs a unit")
                 .help(
                     "write a unit after the number: `pt`, `mm`, `cm`, `in`, `em`, `ex`, or a \
                      length such as `\\textwidth`",
@@ -453,12 +508,7 @@ impl Words<'_> {
             .at(self.back(name), "")
             .help("compare the arguments with the definition or the manual of the command")
         } else if text.starts_with("TeX capacity exceeded") {
-            Diagnostic::error("runaway-document", "the document never ends")
-                .note(sentence(text))
-                .help(
-                    "look for a command or a file that uses itself, such as \
-                     `\\newcommand{\\a}{\\a}`",
-                )
+            self.endless(text)
         } else if text.starts_with("Incomplete \\if") {
             let conditional = user("Incomplete ").unwrap_or("\\if");
             let line = text.split("line ").nth(1);
@@ -473,11 +523,28 @@ impl Words<'_> {
             .at(begin, "TeX skips everything after this")
             .help("add the missing `\\fi`")
         } else if text.contains("no legal \\end found") {
+            let entry = &self.paper.entry;
+            if let Some(end) = self.paper.before(entry, u32::MAX, "\\end{document}") {
+                return Some(
+                    Diagnostic::error(
+                        "unexpected-end",
+                        "the document ends while TeX still looks for the end of something",
+                    )
+                    .related(Some(end), "TeX has not come to this, or has skipped it")
+                    .help("look for a missing `}`, `\\end` or `\\fi`"),
+                );
+            }
             Diagnostic::error(
                 "missing-end-document",
                 "the document ends without `\\end{document}`",
             )
             .help("add `\\end{document}` as the last line, and look for an open `{` before it")
+        } else if let Some(name) = between(text, "Unable to load picture or PDF file '", "'") {
+            // The words of XeTeX, also for a file that it cannot read.
+            if self.paper.own(name).is_some() {
+                return None;
+            }
+            self.missing_file(name)
         } else if let Some(name) = between(text, "find file `", "'") {
             self.missing_file(name)
         } else if let Some(name) = between(text, "write on file `", ".aux'")
@@ -497,9 +564,37 @@ impl Words<'_> {
 
     #[allow(clippy::too_many_lines)] // One mistake after the other.
     fn of_latex(&self, text: &str) -> Option<Diagnostic> {
+        let is_open = [
+            " ended by \\end{",
+            "Lonely \\item",
+            "Not in outer par mode",
+            "invalid in math mode",
+            "Erroneous nesting of equation structures",
+            "Bad math environment delimiter",
+            "allowed only in math mode",
+        ];
+        // TeX names both environments, so that only one of another name between
+        // them says more.
+        let is_told = between(text, " ended by \\end{", "}").is_some_and(|end| {
+            let begin = between(text, "\\begin{", "}").unwrap_or_default();
+            self.structure.outline.has_wrong_pair(begin, end)
+        });
+        if is_open.iter().any(|part| text.contains(part))
+            && !is_told
+            && let Some(found) = self.mistake()
+        {
+            return Some(found);
+        }
         Some(
             if text.starts_with("File `") && text.contains("not found") {
-                self.missing_file(between(text, "`", "'")?)
+                let name = between(text, "`", "'")?;
+                match name.strip_suffix(".def").zip(self.loaded()) {
+                    // `inputenc` looks for its option as a file.
+                    Some((option, package)) if matches!(&*package, "inputenc" | "fontenc") => {
+                        self.unknown_option(Some(&package), option)
+                    }
+                    _ => self.missing_file(name),
+                }
             } else if text.starts_with("Undefined control sequence") {
                 self.undefined()
             } else if let Some(end) = between(text, "ended by \\end{", "}") {
@@ -532,12 +627,28 @@ impl Words<'_> {
                         "no text comes before this in the paragraph",
                     )
                     .help("leave an empty line for a new paragraph, or use `\\vspace` for space")
+            } else if text.starts_with("Lonely \\item") {
+                if let Some(at) = self.here()
+                    && let Some(found) = self.structure.stray_end(at, is_list)
+                {
+                    return Some(found);
+                }
+                Diagnostic::error("wrong-place", "`\\item` only works in a list")
+                    .at(self.back("\\item"), "no list is open here")
+                    .help("put the entries between `\\begin{itemize}` and `\\end{itemize}`")
             } else if text.contains("perhaps a missing \\item") {
+                self.no_item()
+            } else if text.contains("invalid in math mode") {
+                self.not_in_a_formula(command(text.strip_prefix("Command ")?.trim())?)
+            } else if text.starts_with("Erroneous nesting of equation structures") {
                 Diagnostic::error(
-                    "missing-item",
-                    "a list has something before its first `\\item`, or none at all",
+                    "math-mode-mismatch",
+                    "a formula environment is inside of another one",
                 )
-                .help("begin each entry with `\\item`")
+                .help(
+                    "use `aligned`, `gathered` or `split` inside of a formula, or only the inner \
+                     one",
+                )
             } else if text.starts_with("Command ") && text.contains("already defined") {
                 let name = between(text, "Command ", " already")?;
                 Diagnostic::error("command-exists", format!("`{name}` is defined already"))
@@ -550,7 +661,7 @@ impl Words<'_> {
                     "option-clash",
                     format!("the package `{name}` is loaded twice with different options"),
                 )
-                .at(self.back(name), "loaded again here")
+                .at(self.loads(name), "loaded again here")
                 .help(format!(
                     "load it once with all options, or write \
                  `\\PassOptionsToPackage{{...}}{{{name}}}` before `\\documentclass`"
@@ -577,11 +688,7 @@ impl Words<'_> {
                 .at(self.back(end), "")
                 .help("convert it to PDF, PNG or JPEG")
             } else if text.contains("in array arg") || text.starts_with("Illegal pream-token") {
-                Diagnostic::error(
-                    "unknown-column-type",
-                    "a table has a column of an unknown type",
-                )
-                .help("the usual types are `l`, `c`, `r` and `p{3cm}`")
+                self.column_type(text)
             } else if text.starts_with("Can be used only in preamble") {
                 Diagnostic::error(
                     "only-in-preamble",
@@ -589,6 +696,11 @@ impl Words<'_> {
                 )
                 .help("move it before `\\begin{document}`")
             } else if text.starts_with("\\caption outside float") {
+                if let Some(at) = self.here()
+                    && let Some(found) = self.structure.stray_end(at, is_float)
+                {
+                    return Some(found);
+                }
                 Diagnostic::error(
                 "caption-outside-float",
                 "`\\caption` needs a figure or a table",
@@ -605,6 +717,16 @@ impl Words<'_> {
                 )
                 .help("write `\\clearpage` between them, or let them stand anywhere with `[htbp]`")
             } else if text.starts_with("Not in outer par mode") {
+                // The one that is open can be in a file before this one.
+                let files = self.fact.read.iter().rev();
+                let mut open = files.filter_map(|file| {
+                    let here = self.point.filter(|at| at.file == *file);
+                    let line = here.map_or(u32::MAX, |at| at.line);
+                    Structure::new(self.paper, file).open_environment(line, is_float)
+                });
+                if let Some(found) = open.next() {
+                    return Some(found);
+                }
                 Diagnostic::error(
                     "float-inside-box",
                     "a figure, table or margin note cannot stand inside a box or another figure",
@@ -628,12 +750,14 @@ impl Words<'_> {
                 )
                 .help("remove the `\\(`, `\\[`, `\\)` or `\\]` that has no partner")
             } else if text.contains("allowed only in math mode") {
-                let name = command(text)?;
+                let command = command(text)?;
+                let environment = between(text, "\\begin{", "}");
+                let name = environment.unwrap_or(command);
                 Diagnostic::error(
                     "math-outside-math-mode",
                     format!("`{name}` only works in a formula"),
                 )
-                .at(self.back(name), "this text is not in a formula")
+                .at(self.back(command), "this text is not in a formula")
                 .help("put the formula between `$` and `$`, or `\\[` and `\\]`")
             } else if text.starts_with("\\verb ") {
                 Diagnostic::error("unclosed-verb", "`\\verb` does not end on its line")
@@ -693,6 +817,14 @@ impl Words<'_> {
             .help(help)
     }
 
+    /// The last line that loads a package or class. TeX can have gone on to the
+    /// next one.
+    fn loads(&self, name: &str) -> Option<Span> {
+        let point = self.point?;
+        let here = self.back(name);
+        here.or_else(|| self.paper.before(&point.file, point.line, name))
+    }
+
     /// The package that the line loads with options.
     fn loaded(&self) -> Option<String> {
         let point = self.point?;
@@ -734,7 +866,7 @@ impl Words<'_> {
             });
             if let Some(inside) = inside {
                 found = found
-                    .at(self.back(user), format!("`{user}` uses it"))
+                    .at(self.first(user), format!("`{user}` uses it"))
                     .related(
                         Some(inside.clone()),
                         format!("in the definition of `{user}`"),
@@ -742,7 +874,7 @@ impl Words<'_> {
                 wrong = Some(inside);
             }
         } else {
-            wrong = self.back(name);
+            wrong = self.first(name);
             found = found.at(wrong.clone(), "no command has this name");
         }
         if wrong.is_none() {
@@ -789,94 +921,362 @@ impl Words<'_> {
     }
 
     fn math(&self) -> Diagnostic {
-        // TeX has just read the character or the command that needs a formula.
         let read = self.fact.source.as_deref().unwrap_or_default().trim_end();
-        let message = "this only works in a formula";
-        if let Some(sign) = ["_", "^"].into_iter().find(|sign| read.ends_with(sign)) {
-            let here = self.back(sign);
+        let help = "close the formula in the same paragraph, or write `\\$` for a dollar sign";
+        let open = self.here().and_then(|at| self.structure.open_math(at));
+        // TeX has just read the character or the command that needs a formula.
+        let sign = ["_", "^"].into_iter().find(|sign| read.ends_with(sign));
+        let script = match sign {
+            Some(sign) => Some((sign, self.back(sign))),
+            None => self
+                .here()
+                .and_then(|at| self.structure.script_in_text(at))
+                .map(|(sign, span)| (sign, Some(span))),
+        };
+        if let Some((sign, here)) = script.filter(|_| open.is_none()) {
             let plain = if sign == "_" { "\\_" } else { "\\^{}" };
-            return Diagnostic::error(
+            let found = Diagnostic::error(
                 "math-outside-math-mode",
                 format!("`{sign}` only works in a formula"),
             )
-            .at(here.clone(), "this text is not in a formula")
-            .help(format!(
-                "write `$...$` around the formula, or `{plain}` for the character itself"
-            ))
-            .fix("show the character", here, plain);
+            .at(here.clone(), "this text is not in a formula");
+            // With one `$` too few, the formula has the wrong end.
+            let point = self.point;
+            if point.is_some_and(|at| self.structure.dollars(at.line) % 2 == 1) {
+                return found.help("look for a `$` without a partner in this paragraph");
+            }
+            return found
+                .help(format!(
+                    "write `$...$` around the formula, or `{plain}` for the character itself"
+                ))
+                .fix("show the character", here, plain);
         }
+        if let Some((open, mark)) = open {
+            return self.open_formula(open, mark);
+        }
+        if read.is_empty() {
+            // An empty line, or the end of the paragraph.
+            return Diagnostic::error("unclosed-math", "a formula begins, but does not end")
+                .help(help);
+        }
+        // The last command, of which TeX can have read the argument already, as
+        // in `\frac12`.
         let last = self.last_command();
         let name = read.rfind('\\').and_then(|from| command(&read[from..]));
-        let is_last = name.filter(|name| read.ends_with(name) && last.is_some());
-        let message = is_last.map_or(message.to_string(), |name| {
-            format!("`{name}` only works in a formula")
-        });
-        let last = is_last.and(last);
-        if last.is_none() && read.is_empty() {
-            // An empty line, or the end of the paragraph.
-            let open = self.point;
-            let open = open.and_then(|at| self.paper.open_math(&at.file, at.line));
-            return Diagnostic::error("unclosed-math", "a formula begins, but does not end")
-                .at(open, "this `$` has no partner")
-                .help("close the formula in the same paragraph, or write `\\$` for a dollar sign");
-        }
-        Diagnostic::error("math-outside-math-mode", message)
-            .at(last, "this text is not in a formula")
-            .help(
-                "put the formula between `$` and `$`, or `\\[` and `\\]`, and look for a `$` \
-                 without a partner",
+        let name = name.filter(|name| last.is_some() && packages::is_math(&name[1..]));
+        // Inside of a formula, TeX says the same for what ends it.
+        let is_text = self.here().is_some_and(|at| !self.structure.is_math(at));
+        match name.filter(|_| is_text) {
+            Some(name) => Diagnostic::error(
+                "math-outside-math-mode",
+                format!("`{name}` only works in a formula"),
             )
+            .at(last, "this text is not in a formula")
+            .help("put the formula between `$` and `$`, or `\\[` and `\\]`"),
+            None => Diagnostic::error(
+                "math-mode-mismatch",
+                "a formula begins or ends where TeX does not expect it",
+            )
+            .help(
+                "look before this place for a `$` without a partner, and for something that only \
+                 works in a formula or only outside of one",
+            ),
+        }
     }
 
-    fn unclosed(&self, user: Option<&str>, paragraph: bool) -> Diagnostic {
-        let Some(at) = self.point else {
-            return Diagnostic::error("unclosed-brace", "a `{` has no matching `}`")
-                .help("add the missing `}`");
+    /// With more than one `$` in the paragraph, only the author knows which of
+    /// them has no partner.
+    fn open_formula(&self, open: Span, mark: &str) -> Diagnostic {
+        let found = Diagnostic::error("unclosed-math", "a formula begins, but does not end");
+        let dollars = self.structure.dollars(open.line);
+        if mark == "$" && dollars > 1 {
+            return found
+                .at(Some(open), "TeX is in the formula that begins here")
+                .help(
+                    "look for a `$` without a partner in this paragraph: it can be before this \
+                     one, because TeX pairs them from the beginning",
+                );
+        }
+        found
+            .at(Some(open), format!("this `{mark}` has no partner"))
+            .help("close the formula in the same paragraph, or write `\\$` for a dollar sign")
+    }
+
+    /// `Command \item invalid in math mode`.
+    fn not_in_a_formula(&self, name: &str) -> Diagnostic {
+        let here = self.back(name);
+        let open = self.here().and_then(|at| {
+            // An `\item` can begin a line in the middle of the formula.
+            let end = here.as_ref().map_or(at, |here| (here.line, 0));
+            self.structure
+                .open_math(at)
+                .or(self.structure.open_math(end))
+        });
+        if let Some((open, mark)) = open {
+            let label = format!("`{name}` does not work in a formula");
+            return self.open_formula(open, mark).related(here, label);
+        }
+        Diagnostic::error(
+            "wrong-place",
+            format!("`{name}` does not work in a formula"),
+        )
+        .at(here, "a formula is open here")
+        .help("end the formula before it")
+    }
+
+    /// The second of two scripts. TeX has read a formula with rows before it
+    /// looks at its scripts.
+    fn second_script(&self, mark: &str) -> Option<Span> {
+        let read = self.fact.source.as_deref().unwrap_or_default();
+        if read.trim_end().ends_with(mark) {
+            return self.back(mark);
+        }
+        self.structure.second_script(self.here()?, mark)
+    }
+
+    /// A command that needs a group has none.
+    fn without_braces(&self) -> Diagnostic {
+        let script = self.here().and_then(|at| self.structure.bare_script(at));
+        if let Some((mark, name, here)) = script {
+            return Diagnostic::error(
+                "missing-left-brace",
+                format!("the script behind `{mark}` starts with `{name}` and has no braces"),
+            )
+            .at(Some(here), "this needs braces around it")
+            .help(format!(
+                "put `{name}` and its argument in braces: `{mark}{{{name} ...}}`"
+            ));
+        }
+        Diagnostic::error("missing-left-brace", "a `{` is missing before this place")
+            .help("the command before this place takes its text in braces")
+    }
+
+    fn no_item(&self) -> Diagnostic {
+        let list = self
+            .here()
+            .and_then(|at| self.structure.innermost(at, is_list));
+        let name = list.as_ref().map_or("list", |(name, _)| name);
+        Diagnostic::error(
+            "missing-item",
+            format!("the `{name}` has something before its first `\\item`, or none at all"),
+        )
+        .at(
+            list.as_ref().map(|(_, span)| span.clone()),
+            "it begins here",
+        )
+        .help("begin each entry with `\\item`")
+    }
+
+    /// `Illegal pream-token (z)`, or `Illegal character in array arg`.
+    fn column_type(&self, text: &str) -> Diagnostic {
+        let table = self
+            .here()
+            .and_then(|at| self.structure.table_without_columns(at));
+        if let Some((name, span)) = table {
+            return Diagnostic::error(
+                "unknown-column-type",
+                format!("the `{name}` does not say which columns it has"),
+            )
+            .at(Some(span), "its columns are missing")
+            .help(format!(
+                "write a letter for each column, as in `\\begin{{{name}}}{{lcr}}`"
+            ));
+        }
+        let letter = between(text, "pream-token (", ")");
+        let letter = letter.filter(|letter| letter.chars().count() == 1);
+        let message = match letter {
+            Some(letter) => format!("there is no column type `{letter}`"),
+            None => "a table has a column of an unknown type".to_string(),
         };
-        // TeX notices the end of a file when it is back in the one before.
-        let mut open = self.paper.open_braces(&at.file, at.line);
-        if open.is_empty() && !paragraph {
-            let files = self.paper.files(&["tex"]).into_iter();
-            let mut files = files.map(|file| self.paper.open_braces(&file, u32::MAX));
-            open = files.find(|open| !open.is_empty()).unwrap_or_default();
+        Diagnostic::error("unknown-column-type", message)
+            .help("the usual types are `l`, `c`, `r` and `p{3cm}`")
+    }
+
+    /// `Misplaced \noalign` is for a line between the rows, and `Misplaced
+    /// \omit` for something that must begin a cell.
+    fn misplaced(&self, text: &str) -> Diagnostic {
+        let code = "misplaced-table-command";
+        let last = self.last_command().and_then(|span| {
+            let line = self.paper.line(&span.file, span.line)?;
+            let at = line.char_indices().nth(span.column as usize - 1)?.0;
+            Some((command(&line[at..])?.to_string(), (span.line, at), span))
+        });
+        let last = last.filter(|(name, ..)| LINES.contains(&&**name) || name == "\\multicolumn");
+        // `\bottomrule ->\noalign` names the command, and of the lines only
+        // `\cline` begins with an `\omit`.
+        let named = self.fact.first.split_once("->");
+        let named = named.map(|(name, _)| name.trim());
+        let named = named.filter(|name| LINES.contains(name));
+        let named = named.or_else(|| text.contains("omit").then_some("\\cline"));
+        let open = || self.structure.open_rule(self.here()?, named);
+        let Some((name, at, span)) = last.or_else(open) else {
+            return Diagnostic::error(code, sentence(text)).help(
+                "look for a missing `\\\\` at the end of the row before, or for a command that \
+                 only works in a table",
+            );
+        };
+        if !self.structure.is_in_table(at) {
+            return Diagnostic::error(code, format!("`{name}` only works in a table"))
+                .at(Some(span), "no table is open here")
+                .help("put it between the `\\begin` and `\\end` of a table");
+        }
+        if name == "\\multicolumn" {
+            return Diagnostic::error(code, "`\\multicolumn` must be the first thing in its cell")
+                .at(Some(span), "something comes before this")
+                .help("write an `&` before it, or end the row before with `\\\\`");
+        }
+        let end = self.structure.row_is_open(at);
+        let end = end.then(|| self.structure.end_of_row(at)).flatten();
+        Diagnostic::error(
+            code,
+            format!("`{name}` must come directly after the end of a row"),
+        )
+        .at(Some(span), "the row before has not ended")
+        .help("end the row before with `\\\\`")
+        .fix("end the row", end, " \\\\")
+    }
+
+    /// TeX has reached one of its limits. Some of them only a command without
+    /// an end reaches, and others a large picture as well.
+    fn endless(&self, text: &str) -> Diagnostic {
+        let nested = [
+            "input stack",
+            "text input levels",
+            "grouping levels",
+            "parameter stack",
+            "semantic nest",
+            "save size",
+            "expansion depth",
+        ];
+        let last = self.last_command().and_then(|span| {
+            let line = self.paper.line(&span.file, span.line)?;
+            let at = line.char_indices().nth(span.column as usize - 1)?.0;
+            Some((command(&line[at..])?.to_string(), span))
+        });
+        let itself = last.and_then(|(name, here)| {
+            let itself = self.paper.uses_itself(&here.file, &name)?;
+            Some((name, itself, here))
+        });
+        let limit = sentence(text);
+        if let Some((name, itself, here)) = itself {
+            return Diagnostic::error(
+                "runaway-document",
+                format!("`{name}` never ends, because it uses itself"),
+            )
+            .at(Some(itself), "here it begins again")
+            .related(Some(here), "TeX was here")
+            .note(limit)
+            .help(format!(
+                "take `{name}` out of its own definition, or let a condition end it"
+            ));
+        }
+        let look =
+            "look for a command or a file that uses itself, such as `\\newcommand{\\a}{\\a}`";
+        if nested.iter().any(|part| text.contains(part)) {
+            return Diagnostic::error("runaway-document", "the document never ends")
+                .note(limit)
+                .help(look);
+        }
+        Diagnostic::error(
+            "tex-capacity",
+            "the document needs more memory than TeX has",
+        )
+        .note(limit)
+        .help(format!(
+            "{look}; a large picture or table can need this much, too: put it into a file of \
+                 its own, or use the engine `lualatex`, which has no such limit"
+        ))
+    }
+
+    /// `Paragraph ended before \a was complete`, or the same for a file.
+    /// Without a proof in the source, the words of TeX say more.
+    fn unclosed(&self, user: Option<&str>, paragraph: bool) -> Option<Diagnostic> {
+        let at = self.point?;
+        let mut file = at.file.clone();
+        let mut open = self.structure.open_braces(at.line);
+        if paragraph {
+            // The argument has begun in the paragraph that ends here.
+            let from = self.structure.paragraph(at.line);
+            open.retain(|((line, _), _)| *line >= from);
+        } else if open.is_empty() {
+            // TeX notices the end of a file when it is back in the one before.
+            let files = self.fact.read.iter().rev();
+            let mut files = files.map(|file| {
+                let open = Structure::new(self.paper, file).open_braces(u32::MAX);
+                (file.clone(), open)
+            });
+            if let Some(found) = files.find(|(_, open)| !open.is_empty()) {
+                (file, open) = found;
+            }
         }
         // The user can be something inside of LaTeX.
         let mut braces = open.iter().rev();
         let brace = braces.find(|(_, command)| command.as_deref() == user && user.is_some());
-        let brace = brace.or(open.first()).cloned();
-        let command = match &brace {
-            Some((_, command)) => command.as_deref(),
-            None => user.filter(|user| !user.contains('@')),
+        let Some((brace, command)) = brace.or(open.first()).cloned() else {
+            return self.wrong_columns(user);
         };
-        let message = match command {
-            Some(command) => format!("the argument of `{command}` is never closed"),
-            None => "a `{` has no matching `}`".to_string(),
+        let structure = Structure::new(self.paper, &file);
+        let taken = structure.taken_brace(brace);
+        let ((line, from), command) = taken.unwrap_or((brace, command));
+        let brace = self.paper.part(&file, line, from, from + 1)?;
+        let message = match (command, paragraph) {
+            (Some(command), true) => {
+                format!("the argument of `{command}` does not end in its paragraph")
+            }
+            (Some(command), false) => format!("the argument of `{command}` is never closed"),
+            (None, true) => "a `{` has no matching `}` in its paragraph".to_string(),
+            (None, false) => "a `{` has no matching `}`".to_string(),
         };
         let found = Diagnostic::error("unclosed-brace", message);
-        let Some((brace, _)) = brace else {
-            return found.help("add the missing `}`");
-        };
         if let Some(percent) = self.paper.hidden_brace(&brace) {
-            return found
-                .at(
-                    Some(percent.clone()),
-                    "this `%` begins a comment, which hides the `}`",
-                )
-                .related(Some(brace), "the `{` without a `}`")
-                .help("write `\\%` for the character itself")
-                .fix("show the character", Some(percent), "\\%");
+            return Some(
+                found
+                    .at(
+                        Some(percent.clone()),
+                        "this `%` begins a comment, which hides the `}`",
+                    )
+                    .related(Some(brace), "the `{` without a `}`")
+                    .help("write `\\%` for the character itself")
+                    .fix("show the character", Some(percent), "\\%"),
+            );
         }
         let gave_up = if paragraph {
-            "a paragraph ends here, which an argument cannot contain"
+            "the paragraph ends here, but not the argument"
         } else {
             "TeX has read up to here"
         };
         let end = self.paper.whole(&at.file, at.line);
-        let end = end.filter(|end| end.file != brace.file || end.line != brace.line);
-        found
+        let end = end.filter(|end| end.file != brace.file || end.line > brace.line);
+        let found = found
             .at(Some(brace), "this `{` has no matching `}`")
-            .related(end, gave_up)
-            .help("add the missing `}`")
+            .related(end, gave_up);
+        Some(found.help(if paragraph {
+            "add the missing `}`, or remove the empty line from the argument"
+        } else {
+            "add the missing `}`"
+        }))
+    }
+
+    /// `\cline{2}` without its last column.
+    fn wrong_columns(&self, user: Option<&str>) -> Option<Diagnostic> {
+        let user = user?;
+        let name = ["\\cline", "\\cmidrule"]
+            .into_iter()
+            .find(|name| user.contains(&name[1..]))?;
+        let is_wrong = |columns: &str| !columns.contains('-');
+        let call = self
+            .structure
+            .wrong_argument(self.here()?, name, is_wrong)?;
+        Some(
+            Diagnostic::error(
+                "wrong-argument",
+                format!("`{name}` needs a first and a last column"),
+            )
+            .at(Some(call), "its argument is not of this kind")
+            .help(format!(
+                "write both, such as `{name}{{2-3}}` or `{name}{{2-2}}`"
+            )),
+        )
     }
 
     /// `\begin{a} on input line 4 ended by \end{b}`.
@@ -893,9 +1293,16 @@ impl Words<'_> {
         }
         let line = text.split_once("on input line ").map(|(_, rest)| rest);
         let line = line.and_then(|rest| rest.split(' ').next()?.parse().ok());
+        // The line can be in another file than the end.
         let start = self.point.zip(line).and_then(|(at, line)| {
             let what = format!("\\begin{{{begin}}}");
-            self.paper.on_line(&at.file, line, &what, None)
+            let here = self.paper.on_line(&at.file, line, &what, None);
+            here.or_else(|| {
+                let files = self.fact.read.iter();
+                let mut places =
+                    files.filter_map(|file| self.paper.on_line(file, line, &what, None));
+                places.next().filter(|_| places.next().is_none())
+            })
         });
         let found = Diagnostic::error(
             "mismatched-environment",
@@ -966,9 +1373,22 @@ impl Words<'_> {
         }
         let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
         // The source seldom has the extension that TeX has added.
-        let at = self.back(name).or_else(|| self.back(stem));
+        let end = name.rsplit_once('.').map(|(_, end)| end);
+        let at = if matches!(end, Some("sty" | "cls")) {
+            self.loads(stem)
+        } else {
+            self.back(name).or_else(|| self.back(stem))
+        };
         missing_file(self.paper, name, at)
     }
+}
+
+fn is_list(name: &str) -> bool {
+    ["itemize", "enumerate", "description"].contains(&name)
+}
+
+fn is_float(name: &str) -> bool {
+    ["figure", "table"].contains(&name.trim_end_matches('*'))
 }
 
 /// A file that the document asks for and no package has.
@@ -1091,17 +1511,4 @@ fn missing_file(paper: &Paper<'_>, name: &str, at: Option<Span>) -> Diagnostic {
              paper's directory need their directory under `[inputs].roots` in texe.toml",
         ),
     }
-}
-
-/// The command at the beginning of a text.
-fn command(text: &str) -> Option<&str> {
-    let name = text.strip_prefix('\\')?;
-    let letter = |letter: char| letter.is_ascii_alphabetic() || letter == '@';
-    let end = name.find(|c| !letter(c)).unwrap_or(name.len());
-    let end = if end == 0 {
-        name.chars().next()?.len_utf8()
-    } else {
-        end
-    };
-    Some(&text[..=end])
 }

@@ -1,0 +1,932 @@
+//! Tables, formulas and environments of the source.
+//!
+//! TeX says where it lost its way, which is often behind the mistake and with
+//! other words: an empty line in an `align` is `Paragraph ended before \align
+//! was complete`. The source shows which mistake it is. This looks for the
+//! proof, in the way of Shipout, and says nothing without one.
+
+use super::source::{Paper, code, command};
+use super::{Diagnostic, Span};
+
+/// A line from 1, and the byte in it.
+pub(super) type Point = (u32, usize);
+
+/// Environments with text that is not TeX.
+const VERBATIM: [&str; 9] = [
+    "verbatim",
+    "verbatim*",
+    "Verbatim",
+    "lstlisting",
+    "minted",
+    "comment",
+    "filecontents",
+    "filecontents*",
+    "luacode",
+];
+
+/// Something in the source that matters for its structure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Command,
+    /// `\begin{name}`, with the name.
+    Begin(String),
+    End(String),
+    BraceOpen,
+    BraceClose,
+    /// `$`, `$$`, `\(`, `\)`, `\[` or `\]`.
+    Math,
+    Tab,
+    /// `\\`.
+    Row,
+    Script,
+    /// An empty line.
+    Blank,
+    Text,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Piece {
+    pub at: Point,
+    pub text: String,
+    pub kind: Kind,
+}
+
+/// Read a text without its comments and verbatim parts.
+pub(super) fn pieces(text: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut verbatim: Option<String> = None;
+    for (number, line) in (1..).zip(text.lines()) {
+        let mut at = 0;
+        if let Some(end) = &verbatim {
+            let Some(found) = line.find(end.as_str()) else {
+                continue;
+            };
+            (at, verbatim) = (found, None);
+        }
+        let blank = line.trim().is_empty();
+        let line = code(line);
+        if blank {
+            let (text, kind) = (String::new(), Kind::Blank);
+            let at = (number, 0);
+            pieces.push(Piece { at, text, kind });
+            continue;
+        }
+        while let Some(c) = line.get(at..).and_then(|rest| rest.chars().next()) {
+            let rest = &line[at..];
+            let from = at;
+            let mut kind = Kind::Text;
+            let mut length = c.len_utf8();
+            match c {
+                '\\' => {
+                    let name = command(rest).unwrap_or("\\");
+                    length = name.len();
+                    kind = match name {
+                        // The parts of a long table end as rows do.
+                        "\\\\" | "\\tabularnewline" | "\\cr" | "\\crcr" | "\\endfirsthead"
+                        | "\\endhead" | "\\endfoot" | "\\endlastfoot" => Kind::Row,
+                        "\\(" | "\\)" | "\\[" | "\\]" => Kind::Math,
+                        _ => Kind::Command,
+                    };
+                    let argument = rest[length..].trim_start().strip_prefix('{');
+                    let argument = argument.and_then(|rest| Some(rest.split_once('}')?.0));
+                    if let ("\\begin" | "\\end", Some(name)) = (name, argument) {
+                        length = rest.find('}').expect("the end of the name") + 1;
+                        kind = if rest.starts_with("\\begin") {
+                            if VERBATIM.contains(&name) {
+                                verbatim = Some(format!("\\end{{{name}}}"));
+                            }
+                            Kind::Begin(name.to_owned())
+                        } else {
+                            Kind::End(name.to_owned())
+                        };
+                    } else if name == "\\verb" {
+                        let inner = rest[length..].trim_start_matches('*');
+                        let mut letters = inner.char_indices();
+                        let mark = letters.next().map(|(_, mark)| mark);
+                        let end = letters.find(|(_, c)| Some(*c) == mark);
+                        let end = end.map_or(inner.len(), |(i, c)| i + c.len_utf8());
+                        length = rest.len() - inner.len() + end;
+                        kind = Kind::Text;
+                    }
+                }
+                '{' => kind = Kind::BraceOpen,
+                '}' => kind = Kind::BraceClose,
+                '&' => kind = Kind::Tab,
+                '^' | '_' => kind = Kind::Script,
+                '$' => {
+                    kind = Kind::Math;
+                    length += usize::from(rest.starts_with("$$"));
+                }
+                c if c.is_whitespace() => {
+                    at += length;
+                    continue;
+                }
+                _ => {}
+            }
+            at += length;
+            let text = rest[..length].to_owned();
+            let at = (number, from);
+            pieces.push(Piece { at, text, kind });
+            if verbatim.is_some() {
+                break;
+            }
+        }
+    }
+    pieces
+}
+
+/// An environment or a formula between `\[` and `\]`.
+#[derive(Clone, Debug)]
+pub(super) struct Part {
+    pub name: String,
+    pub begin: Point,
+    /// Behind its `\end`, or nothing if there is none.
+    pub end: Option<Point>,
+    /// Behind another end that shows that its own is missing.
+    pub until: Option<Point>,
+}
+
+impl Part {
+    pub fn has(&self, at: Point) -> bool {
+        let end = self.end.or(self.until);
+        self.begin <= at && end.is_none_or(|end| at <= end)
+    }
+
+    fn lines(&self, last: u32) -> (u32, u32) {
+        let end = self.end.or(self.until);
+        (self.begin.0, end.map_or(last, |(line, _)| line))
+    }
+}
+
+/// The environments of a text.
+#[derive(Default)]
+pub(super) struct Outline {
+    /// In the order of their beginnings.
+    pub parts: Vec<Part>,
+    /// The ends of those that have not begun.
+    pub strays: Vec<(Point, String)>,
+    /// Environments that begin or end in the text of a definition.
+    defined: Vec<String>,
+}
+
+impl Outline {
+    pub fn new(pieces: &[Piece]) -> Self {
+        let mut outline = Self::default();
+        // What is open, with the number of braces around it.
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        let mut depth = 0;
+        for piece in pieces {
+            let (begins, name) = match &piece.kind {
+                Kind::BraceOpen => {
+                    depth += 1;
+                    continue;
+                }
+                Kind::BraceClose => {
+                    depth = usize::saturating_sub(depth, 1);
+                    // An end that is not in the same braces is one of a
+                    // definition, or something that nobody can be sure of.
+                    while let Some((part, _)) = open.pop_if(|(_, braces)| *braces > depth) {
+                        let part = &mut outline.parts[part];
+                        part.end = Some(piece.at);
+                        outline.defined.push(part.name.clone());
+                    }
+                    continue;
+                }
+                Kind::Begin(name) => (true, name),
+                Kind::End(name) => (false, name),
+                Kind::Math if piece.text == "\\[" => (true, &piece.text),
+                Kind::Math if piece.text == "\\]" => (false, &"\\[".to_owned()),
+                _ => continue,
+            };
+            if begins {
+                open.push((outline.parts.len(), depth));
+                outline.parts.push(Part {
+                    name: name.clone(),
+                    begin: piece.at,
+                    end: None,
+                    until: None,
+                });
+                continue;
+            }
+            let behind = (piece.at.0, piece.at.1 + piece.text.len());
+            let begun = open
+                .iter()
+                .rposition(|(part, braces)| outline.parts[*part].name == *name && *braces == depth);
+            match begun {
+                Some(begun) => {
+                    for (part, _) in open.drain(begun + 1..) {
+                        outline.parts[part].until = Some(behind);
+                    }
+                    let (part, _) = open.pop().expect("the environment");
+                    outline.parts[part].end = Some(behind);
+                }
+                None if depth > 0 => outline.defined.push(name.clone()),
+                None => outline.strays.push((piece.at, name.clone())),
+            }
+        }
+        outline
+    }
+
+    /// The environments around a place, the outermost first.
+    pub fn around(&self, at: Point) -> impl DoubleEndedIterator<Item = &Part> {
+        let parts = self.parts.iter();
+        parts.filter(move |part| part.name != "document" && part.has(at))
+    }
+
+    /// Whether the author has really begun one environment and ended the other.
+    pub fn has_wrong_pair(&self, begin: &str, end: &str) -> bool {
+        self.strays.iter().any(|(_, name)| name == end)
+            || self.unclosed().any(|part| part.name == begin)
+    }
+
+    /// Those whose ends are missing for sure.
+    fn unclosed(&self) -> impl DoubleEndedIterator<Item = &Part> {
+        let parts = self.parts.iter().filter(|part| part.end.is_none());
+        parts.filter(|part| !self.defined.contains(&part.name))
+    }
+}
+
+/// Formulas with a line of their own.
+pub(super) fn is_formula(name: &str) -> bool {
+    const FORMULAS: [&str; 11] = [
+        "\\[",
+        "equation",
+        "displaymath",
+        "math",
+        "align",
+        "alignat",
+        "flalign",
+        "gather",
+        "multline",
+        "eqnarray",
+        "dmath",
+    ];
+    FORMULAS.contains(&name.trim_end_matches('*'))
+}
+
+/// Tables, matrices and formulas with columns.
+pub(super) fn is_table(name: &str) -> bool {
+    const TABLES: [&str; 3] = ["tabular", "tabu", "tblr"];
+    const BEGINS: [&str; 5] = ["array", "align", "longtable", "eqnarray", "flalign"];
+    const ENDS: [&str; 4] = ["matrix", "matrix*", "cases", "split"];
+    TABLES.iter().any(|part| name.contains(part))
+        || BEGINS.iter().any(|start| name.starts_with(start))
+        || ENDS.iter().any(|end| name.ends_with(end))
+}
+
+/// Commands between the rows of a table.
+pub(super) const LINES: [&str; 8] = [
+    "\\hline",
+    "\\toprule",
+    "\\midrule",
+    "\\bottomrule",
+    "\\cline",
+    "\\cmidrule",
+    "\\specialrule",
+    "\\addlinespace",
+];
+
+/// Others that can stand there.
+const BETWEEN: [&str; 9] = [
+    "\\noalign",
+    "\\hhline",
+    "\\hdashline",
+    "\\cdashline",
+    "\\arrayrulecolor",
+    "\\rowcolor",
+    "\\pagebreak",
+    "\\nopagebreak",
+    "\\newpage",
+];
+
+/// What a file is made of, with the questions that errors are about.
+pub(super) struct Structure<'s> {
+    paper: &'s Paper<'s>,
+    file: String,
+    pieces: Vec<Piece>,
+    pub outline: Outline,
+}
+
+impl<'s> Structure<'s> {
+    pub fn new(paper: &'s Paper<'s>, file: &str) -> Self {
+        let text = paper.text(file);
+        let pieces = text.map_or_else(Vec::new, |text| pieces(&text));
+        Self {
+            paper,
+            file: file.to_owned(),
+            outline: Outline::new(&pieces),
+            pieces,
+        }
+    }
+
+    fn span(&self, (line, from): Point, length: usize) -> Option<Span> {
+        self.paper.part(&self.file, line, from, from + length)
+    }
+
+    /// The `\begin{name}` or `\[` of a part.
+    fn begin(&self, part: &Part) -> Option<Span> {
+        let around = if part.name.starts_with('\\') {
+            0
+        } else {
+            "\\begin{}".len()
+        };
+        self.span(part.begin, part.name.len() + around)
+    }
+
+    fn is_blank(&self, line: u32) -> bool {
+        let text = self.paper.line(&self.file, line);
+        text.is_none_or(|text| text.trim().is_empty())
+    }
+
+    /// The table around a place, and what its row has before the place, as
+    /// pieces.
+    fn row(&self, at: Point) -> Option<(&Part, Vec<&Piece>)> {
+        let mut around = self.outline.around(at);
+        let table = around.rfind(|part| is_table(&part.name) && part.begin < at)?;
+        let mut row: Vec<&Piece> = Vec::new();
+        let mut inner = 0;
+        // The columns of the table and its position come first.
+        let mut head = true;
+        let mut braces = 0;
+        let pieces = self.pieces.iter();
+        let mut pieces = pieces
+            .skip_while(|piece| piece.at <= table.begin)
+            .take_while(|piece| piece.at < at)
+            .peekable();
+        while let Some(piece) = pieces.next() {
+            if head {
+                match (&piece.kind, &*piece.text) {
+                    (Kind::BraceOpen, _) => braces += 1,
+                    (Kind::BraceClose, _) => braces -= 1,
+                    (_, "[" | "]") => continue,
+                    _ if braces > 0 => continue,
+                    _ => {}
+                }
+                let more = pieces.peek().map(|next| &next.kind);
+                head = braces > 0 || more == Some(&Kind::BraceOpen);
+                if !matches!(piece.kind, Kind::BraceOpen | Kind::BraceClose) && !head {
+                    row.push(piece);
+                }
+                continue;
+            }
+            match &piece.kind {
+                Kind::Begin(_) => inner += 1,
+                Kind::End(_) => inner -= 1,
+                Kind::Blank => continue,
+                Kind::Row if inner == 0 => {
+                    row.clear();
+                    // `\\[2pt]`
+                    if pieces.next_if(|next| next.text == "[").is_some() {
+                        while pieces.next_if(|next| next.text != "]").is_some() {}
+                        pieces.next();
+                    }
+                    continue;
+                }
+                Kind::Command
+                    if inner == 0
+                        && (LINES.contains(&&*piece.text) || BETWEEN.contains(&&*piece.text)) =>
+                {
+                    // If the row before has not ended, that is another mistake.
+                    row.clear();
+                    // Its arguments, such as `(lr){2-3}`.
+                    let mut braces = 0;
+                    while pieces
+                        .next_if(|next| {
+                            let opens = matches!(&*next.text, "{" | "(" | "[");
+                            let goes_on = braces > 0 || opens;
+                            braces += i32::from(opens);
+                            braces -= i32::from(matches!(&*next.text, "}" | ")" | "]"));
+                            goes_on
+                        })
+                        .is_some()
+                    {}
+                    continue;
+                }
+                _ => {}
+            }
+            row.push(piece);
+        }
+        Some((table, row))
+    }
+
+    /// Whether the row before a line such as `\hline` has not ended.
+    pub fn row_is_open(&self, at: Point) -> bool {
+        self.row(at).is_some_and(|(_, row)| !row.is_empty())
+    }
+
+    /// The first line up to a place whose row before it has not ended. TeX can
+    /// read a whole table, or an argument with one, before it says so.
+    pub fn open_rule(&self, at: Point, named: Option<&str>) -> Option<(String, Point, Span)> {
+        let outer = self.outline.around(at).next();
+        let from = outer.map_or(u32::MAX, |part| part.begin.0);
+        let from = from.min(self.paragraph(at.0));
+        let pieces = self.pieces.iter().skip_while(|piece| piece.at.0 < from);
+        let mut rules = pieces
+            .take_while(|piece| piece.at < at)
+            .filter(|piece| named.map_or(LINES.contains(&&*piece.text), |name| piece.text == name));
+        let rule = rules.find(|rule| self.row_is_open(rule.at))?;
+        let span = self.span(rule.at, rule.text.len())?;
+        Some((rule.text.clone(), rule.at, span))
+    }
+
+    /// The argument at a brace can have taken the `}` of another one: a command
+    /// in it has no `}`, and an environment ends in its argument that has begun
+    /// before it.
+    pub fn taken_brace(&self, brace: Point) -> Option<(Point, Option<String>)> {
+        let begin = self.pieces.iter().position(|piece| piece.at == brace)?;
+        let mut open: Vec<Option<usize>> = Vec::new();
+        for (index, piece) in self.pieces.iter().enumerate().skip(begin + 1) {
+            match piece.kind {
+                Kind::BraceOpen => open.push(Some(index)),
+                Kind::Begin(_) => open.push(None),
+                Kind::BraceClose => match open.pop() {
+                    Some(Some(_)) => {}
+                    _ => return None,
+                },
+                Kind::End(_) => match open.pop() {
+                    Some(None) => {}
+                    Some(Some(index)) => return Some((self.pieces[index].at, self.user_of(index))),
+                    None => return None,
+                },
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The next end of such an environment that has not begun.
+    pub fn stray_end(&self, at: Point, is: impl Fn(&str) -> bool) -> Option<Diagnostic> {
+        let mut strays = self.outline.strays.iter();
+        let (end, name) = strays.find(|(end, _)| *end > at)?;
+        self.no_begin(*end, name).filter(|_| is(name))
+    }
+
+    /// The last environment before a line that is still open there.
+    pub fn open_environment(&self, line: u32, is: impl Fn(&str) -> bool) -> Option<Diagnostic> {
+        let mut parts = self.outline.unclosed();
+        self.unclosed(parts.rfind(|part| part.begin.0 < line && is(&part.name))?)
+    }
+
+    /// Where to write the `\\` that is missing before a place.
+    pub fn end_of_row(&self, at: Point) -> Option<Span> {
+        let (_, row) = self.row(at)?;
+        let last = row.last()?;
+        let (line, from) = last.at;
+        let end = from + last.text.len();
+        self.span((line, end), 0)
+    }
+
+    /// `\left` or `\right` without its partner in the formula around a place.
+    fn delimiter(&self, at: Point) -> Option<&Piece> {
+        let mut around = self.outline.around(at);
+        let formula = around.find(|part| is_formula(&part.name))?;
+        let mut open: Vec<(usize, &Piece)> = Vec::new();
+        let mut depth = 0;
+        let pieces = self.pieces.iter();
+        let pieces = pieces.skip_while(|piece| piece.at <= formula.begin);
+        for piece in pieces.take_while(|piece| formula.end.is_none_or(|end| piece.at <= end)) {
+            let inside = |open: &[(usize, &Piece)], depth| {
+                open.last().is_some_and(|(level, _)| *level == depth)
+            };
+            match (&piece.kind, &*piece.text) {
+                (Kind::BraceOpen | Kind::Begin(_), _) => depth += 1,
+                (Kind::Command, "\\left") => open.push((depth, piece)),
+                (Kind::Command, "\\right") if inside(&open, depth) => drop(open.pop()),
+                (Kind::Command, "\\right") => return Some(piece),
+                (Kind::BraceClose | Kind::End(_), _) => {
+                    if inside(&open, depth) {
+                        return open.pop().map(|(_, piece)| piece);
+                    }
+                    depth = usize::saturating_sub(depth, 1);
+                }
+                (Kind::Tab | Kind::Row, _) if inside(&open, depth) => {
+                    return open.pop().map(|(_, piece)| piece);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The second of two scripts of one kind behind the same symbol, in the
+    /// formula around a place. TeX has read formulas with rows to their ends.
+    pub fn second_script(&self, at: Point, mark: &str) -> Option<Span> {
+        let mut around = self.outline.around(at);
+        let formula = around.find(|part| is_formula(&part.name))?;
+        let pieces = self.pieces.iter();
+        let mut pieces = pieces
+            .skip_while(|piece| piece.at <= formula.begin)
+            .take_while(|piece| formula.end.is_none_or(|end| piece.at < end));
+        let mut seen: Vec<&str> = Vec::new();
+        while let Some(piece) = pieces.next() {
+            if piece.kind != Kind::Script {
+                // Primes are a superscript that others can follow.
+                if piece.text != "'" {
+                    seen.clear();
+                }
+                continue;
+            }
+            if piece.text == mark && seen.contains(&mark) {
+                return self.span(piece.at, 1);
+            }
+            seen.push(&piece.text);
+            let first = pieces.next()?;
+            let mut depth = i32::from(first.kind == Kind::BraceOpen);
+            while depth > 0 {
+                match pieces.next()?.kind {
+                    Kind::BraceOpen => depth += 1,
+                    Kind::BraceClose => depth -= 1,
+                    _ => {}
+                }
+            }
+            // The braces of `^\frac{1}{2}` belong to the command.
+            if first.kind == Kind::Command {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The braces that are open behind a line, each with the command whose
+    /// argument it begins.
+    pub fn open_braces(&self, line: u32) -> Vec<(Point, Option<String>)> {
+        let mut open: Vec<usize> = Vec::new();
+        for (index, piece) in self.pieces.iter().enumerate() {
+            match piece.kind {
+                _ if piece.at.0 > line => break,
+                Kind::BraceOpen => open.push(index),
+                Kind::BraceClose => drop(open.pop()),
+                _ => {}
+            }
+        }
+        let open = open.into_iter();
+        open.map(|index| (self.pieces[index].at, self.user_of(index)))
+            .collect()
+    }
+
+    /// The command that the argument at a brace belongs to. Other arguments and
+    /// a star can stand between them.
+    fn user_of(&self, brace: usize) -> Option<String> {
+        let mut index = brace;
+        loop {
+            index = index.checked_sub(1)?;
+            let piece = &self.pieces[index];
+            let begins = match &*piece.text {
+                "}" => "{",
+                "]" => "[",
+                "*" => continue,
+                _ if piece.kind == Kind::Command => {
+                    let is_word = piece.text.ends_with(|c: char| c.is_ascii_alphabetic());
+                    return is_word.then(|| piece.text.clone());
+                }
+                _ => return None,
+            };
+            let mut depth = 0;
+            loop {
+                let text = &*self.pieces[index].text;
+                depth += i32::from(text == &*piece.text) - i32::from(text == begins);
+                if depth == 0 {
+                    break;
+                }
+                index = index.checked_sub(1)?;
+            }
+        }
+    }
+
+    /// The first line of the paragraph that ends at a line.
+    pub fn paragraph(&self, line: u32) -> u32 {
+        let mut from = line;
+        while from > 1 && self.is_blank(from) {
+            from -= 1;
+        }
+        while from > 1 && !self.is_blank(from - 1) {
+            from -= 1;
+        }
+        from
+    }
+
+    /// What begins a formula in the paragraph up to a place and does not end
+    /// there: `$`, `$$` or `\(`.
+    ///
+    /// If one `$` is missing, TeX takes the text between two formulas for one.
+    /// So this is where the last formula of TeX begins, not always the mistake.
+    pub fn open_math(&self, at: Point) -> Option<(Span, &str)> {
+        let from = self.paragraph(at.0);
+        let mut open = None;
+        let pieces = self.pieces.iter().skip_while(|piece| piece.at.0 < from);
+        for piece in pieces.take_while(|piece| piece.at < at) {
+            open = match (&piece.kind, &*piece.text) {
+                (Kind::Math, "$" | "$$") if open.is_none() => Some(piece),
+                (Kind::Math, "\\(") => Some(piece),
+                (Kind::Math, _) => None,
+                _ => continue,
+            };
+        }
+        let open = open?;
+        Some((self.span(open.at, open.text.len())?, &open.text))
+    }
+
+    /// The first `_` or `^` in the text of the paragraph up to a place. TeX
+    /// stops at it, but reads an argument to its end before that.
+    pub fn script_in_text(&self, at: Point) -> Option<(&str, Span)> {
+        const TEXTS: [&str; 20] = [
+            "\\resizebox",
+            "\\scalebox",
+            "\\caption",
+            "\\title",
+            "\\textcolor",
+            "\\multicolumn",
+            "\\multirow",
+            "\\mbox",
+            "\\emph",
+            "\\textbf",
+            "\\textit",
+            "\\texttt",
+            "\\textsc",
+            "\\textsf",
+            "\\underline",
+            "\\section",
+            "\\subsection",
+            "\\subsubsection",
+            "\\paragraph",
+            "\\footnote",
+        ];
+        let from = self.paragraph(at.0);
+        let pieces = self.pieces.iter().enumerate();
+        let pieces = pieces.skip_while(|(_, piece)| piece.at.0 < from);
+        let mut texts = Vec::new();
+        for (index, piece) in pieces.take_while(|(_, piece)| piece.at < at) {
+            match piece.kind {
+                Kind::BraceOpen => {
+                    let user = self.user_of(index);
+                    texts.push(user.is_none_or(|user| TEXTS.contains(&&*user)));
+                }
+                Kind::BraceClose => drop(texts.pop()),
+                Kind::Script if texts.iter().all(|text| *text) && !self.is_math(piece.at) => {
+                    return Some((&piece.text, self.span(piece.at, 1)?));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// How many `$` the paragraph around a line has.
+    pub fn dollars(&self, line: u32) -> usize {
+        let from = self.paragraph(line);
+        let pieces = self.pieces.iter().skip_while(|piece| piece.at.0 < from);
+        let pieces = pieces.take_while(|piece| piece.kind != Kind::Blank);
+        pieces.filter(|piece| piece.text == "$").count()
+    }
+
+    /// Whether the author has begun a formula before a place.
+    pub fn is_math(&self, at: Point) -> bool {
+        let mut around = self.outline.around(at);
+        around.any(|part| is_formula(&part.name)) || self.open_math(at).is_some()
+    }
+
+    /// Whether a table or matrix is around a place.
+    pub fn is_in_table(&self, at: Point) -> bool {
+        self.outline.around(at).any(|part| is_table(&part.name))
+    }
+
+    /// The innermost list or table around a place, with its name.
+    pub fn innermost(&self, at: Point, is: impl Fn(&str) -> bool) -> Option<(String, Span)> {
+        let part = self.outline.around(at).rfind(|part| is(&part.name))?;
+        let span = self.begin(part)?;
+        Some((part.name.clone(), span))
+    }
+
+    /// The table around a place, if its `\begin` has no argument.
+    pub fn table_without_columns(&self, at: Point) -> Option<(String, Span)> {
+        let table = self.outline.around(at).rfind(|part| {
+            let columns = ["tabular", "array", "longtable", "tabularx", "tabulary"];
+            columns.contains(&part.name.trim_end_matches('*'))
+        })?;
+        let mut head = self.pieces.iter().skip_while(|p| p.at <= table.begin);
+        let is_bare = head.next().is_none_or(|piece| {
+            !matches!(piece.kind, Kind::BraceOpen) && !matches!(&*piece.text, "[" | "\\begin")
+        });
+        let span = self.begin(table)?;
+        is_bare.then(|| (table.name.clone(), span))
+    }
+
+    /// The script before a place that starts with a command, such as the one of
+    /// `x^\sqrt{2}`: its mark, the command and the place of this.
+    pub fn bare_script(&self, at: Point) -> Option<(&str, &str, Span)> {
+        let before = self.pieces.iter().take_while(|piece| piece.at < at);
+        let before = before.collect::<Vec<_>>();
+        let index = before
+            .iter()
+            .rposition(|piece| piece.kind == Kind::Script)?;
+        let command = before.get(index + 1)?;
+        let is_near = command.kind == Kind::Command && command.at.0 == at.0;
+        let span = self.span(command.at, command.text.len())?;
+        is_near.then_some((&before[index].text, &command.text, span))
+    }
+
+    /// The last command before a place, up to the paragraph that it is in,
+    /// whose argument `is` wrong.
+    pub fn wrong_argument(
+        &self,
+        at: Point,
+        command: &str,
+        is: impl Fn(&str) -> bool,
+    ) -> Option<Span> {
+        let from = self.paragraph(at.0);
+        let mut commands = self.pieces.iter().enumerate().rev();
+        commands.find_map(|(index, piece)| {
+            if piece.text != command || piece.at.0 < from || piece.at > at {
+                return None;
+            }
+            let rest = self.pieces[index + 1..].iter();
+            let inside = rest
+                .skip_while(|piece| piece.kind != Kind::BraceOpen)
+                .skip(1);
+            let inside = inside.take_while(|piece| piece.kind != Kind::BraceClose);
+            let text = inside.map(|piece| &*piece.text).collect::<String>();
+            is(&text).then(|| self.span(piece.at, command.len()))?
+        })
+    }
+
+    /// The mistake in the environments around a place, if the source proves one.
+    /// `text` is what TeX says there.
+    pub fn mistake(&self, at: Point, text: &str) -> Option<Diagnostic> {
+        self.empty_line(at)
+            .or_else(|| self.without_end(at))
+            .or_else(|| self.without_end_inside(at, text))
+            .or_else(|| self.without_begin(at))
+            .or_else(|| self.without_partner(at))
+            .or_else(|| self.lonely_dollar(at))
+    }
+
+    /// A formula cannot have an empty line.
+    fn empty_line(&self, at: Point) -> Option<Diagnostic> {
+        if !self.is_blank(at.0) {
+            return None;
+        }
+        let mut around = self.outline.around(at);
+        let part = around.find(|part| is_formula(&part.name) && part.end.is_some())?;
+        // The first of several.
+        let mut line = at.0;
+        while line > part.begin.0 + 1 && self.is_blank(line - 1) {
+            line -= 1;
+        }
+        let here = self.span((line, 0), 0);
+        let name = &part.name;
+        Some(
+            Diagnostic::error(
+                "blank-line-in-formula",
+                format!("TeX stops at an empty line in `{name}`"),
+            )
+            .at(here.clone(), "this line is empty")
+            .related(self.begin(part), "the formula begins here")
+            .help("remove the empty line, or write `%` on it")
+            .fix("comment out the empty line", here, "%"),
+        )
+    }
+
+    fn without_end(&self, at: Point) -> Option<Diagnostic> {
+        let mut unclosed = self.outline.unclosed();
+        let part = unclosed.rfind(|part| {
+            let name = &part.name;
+            // With another name at its end, TeX says so itself.
+            let mut strays = self.outline.strays.iter();
+            let other = strays.any(|(end, _)| part.has(*end));
+            name != "document" && !name.starts_with('\\') && part.has(at) && !other
+        })?;
+        self.unclosed(part)
+    }
+
+    /// TeX reads a formula with rows as an argument. It does not find the end if
+    /// one of the parts in it has none, and names only the formula.
+    fn without_end_inside(&self, at: Point, text: &str) -> Option<Diagnostic> {
+        let user = ["before \\", "use of \\", "\\begin{"];
+        let mut user = user.iter().filter_map(|word| text.split_once(word));
+        let name = user.next()?.1.split(|c: char| !c.is_ascii_alphabetic());
+        let name = name.into_iter().next()?;
+        let mut parts = self.outline.parts.iter();
+        let named = |part: &&Part| part.begin <= at && part.name.trim_end_matches('*') == name;
+        let outer = parts.rfind(named)?;
+        let mut unclosed = self.outline.unclosed();
+        let part = unclosed.find(|part| match outer.end {
+            Some(_) => part.until == outer.end,
+            None => part.begin == outer.begin,
+        });
+        self.unclosed(part?)
+    }
+
+    fn unclosed(&self, part: &Part) -> Option<Diagnostic> {
+        let name = &part.name;
+        if self.is_elsewhere(name) {
+            return None;
+        }
+        let until = part.until;
+        let until = until.and_then(|(line, _)| self.paper.whole(&self.file, line));
+        Some(
+            Diagnostic::error(
+                "unclosed-environment",
+                format!("the environment `{name}` is never closed"),
+            )
+            .at(self.begin(part), "it begins here")
+            .related(until, format!("`{name}` must end before this"))
+            .help(format!("add `\\end{{{name}}}`")),
+        )
+    }
+
+    fn without_begin(&self, at: Point) -> Option<Diagnostic> {
+        let last = self.end_of_block(at.0);
+        let mut strays = self.outline.strays.iter();
+        let ahead = |line: u32| line >= at.0 && line <= last;
+        let (end, name) = strays.find(|((line, _), _)| ahead(*line))?;
+        self.no_begin(*end, name)
+    }
+
+    fn no_begin(&self, end: Point, name: &String) -> Option<Diagnostic> {
+        let known = self.outline.defined.contains(name) || self.is_elsewhere(name);
+        // `\begin{a}` can have a wrong name as well, which TeX tells.
+        let open = self.outline.unclosed().any(|part| part.has(end));
+        if known || open || name.starts_with('\\') {
+            return None;
+        }
+        let end = self.span(end, name.len() + 6);
+        Some(
+            Diagnostic::error(
+                "mismatched-environment",
+                format!("`\\end{{{name}}}` ends an environment that has not begun"),
+            )
+            .at(end, "no such environment is open")
+            .help(format!("remove it, or add `\\begin{{{name}}}` before it")),
+        )
+    }
+
+    /// The last line that can belong to the text of a line: that of its
+    /// paragraph, or of an environment that this has something of.
+    fn end_of_block(&self, line: u32) -> u32 {
+        let last = self.paper.last_line(&self.file);
+        let mut to = line;
+        loop {
+            let parts = self.outline.parts.iter();
+            let ends = parts
+                .filter(|part| part.name != "document")
+                .map(|part| part.lines(last))
+                .filter(|(begin, end)| (*begin..=*end).contains(&to));
+            let end = ends.map(|(_, end)| end).max().unwrap_or(to);
+            let goes_on = end < last && !self.is_blank(end + 1);
+            let next = end + u32::from(goes_on);
+            if next == to {
+                return to;
+            }
+            to = next;
+        }
+    }
+
+    fn without_partner(&self, at: Point) -> Option<Diagnostic> {
+        let piece = self.delimiter(at)?;
+        Some(
+            Diagnostic::error(
+                "unmatched-delimiter",
+                "`\\left` and `\\right` do not belong together",
+            )
+            .at(
+                self.span(piece.at, piece.text.len()),
+                "this has no partner in the same formula or cell",
+            )
+            .help("every `\\left` needs a `\\right`; use `\\right.` if nothing should show"),
+        )
+    }
+
+    /// A `$` in a formula that has begun in another way.
+    fn lonely_dollar(&self, at: Point) -> Option<Diagnostic> {
+        let mut around = self.outline.around(at);
+        let formula = around.find(|part| is_formula(&part.name))?;
+        let end = formula.end?;
+        let pieces = self.pieces.iter();
+        let pieces = pieces.filter(|piece| formula.begin < piece.at && piece.at < end);
+        let dollars = pieces.filter(|piece| piece.text == "$").collect::<Vec<_>>();
+        let lonely = dollars.last().filter(|_| dollars.len() % 2 == 1)?;
+        Some(
+            Diagnostic::error("unclosed-math", "a formula begins, but does not end")
+                .at(self.span(lonely.at, 1), "this `$` has no partner")
+                .related(self.begin(formula), "this is a formula already")
+                .help("remove the `$`, or write `\\$` for a dollar sign"),
+        )
+    }
+
+    /// Whether another file has a part of an environment.
+    fn is_elsewhere(&self, name: &str) -> bool {
+        let files = self.paper.files(&["tex", "sty", "cls"]);
+        let mut files = files.iter().filter(|file| **file != self.file);
+        files.any(|file| {
+            let Some(text) = self.paper.text(file) else {
+                return false;
+            };
+            let outline = Outline::new(&pieces(&text));
+            let mut strays = outline.strays.iter();
+            let mut parts = outline.parts.iter();
+            strays.any(|(_, other)| other == name)
+                || parts.any(|part| part.end.is_none() && part.name == name)
+                || outline.defined.iter().any(|other| other == name)
+        })
+    }
+}
