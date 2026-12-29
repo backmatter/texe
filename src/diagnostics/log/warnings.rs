@@ -1,7 +1,8 @@
 //! What TeX, LaTeX and packages warn about.
 
-use super::{Files, between, continuation, quoted, sentence, unwrap_log};
-use crate::diagnostics::{Diagnostic, Paper, Severity, Span};
+use super::remarks::{self, entries, names};
+use super::{Files, between, continuation, quoted, unwrap_log};
+use crate::diagnostics::{Diagnostic, Paper, Severity, Span, packages};
 
 /// Remarks at the end of a run that only repeat what earlier warnings say, or
 /// that ask for another run, which texe makes itself.
@@ -41,9 +42,15 @@ pub(crate) fn warnings(paper: &Paper<'_>, log: &str) -> Vec<Diagnostic> {
             }
         } else if let Some((who, text)) = line.split_once(" Warning: ") {
             let mut text = text.to_string();
-            while let Some(more) = lines.get(index).and_then(|line| continuation(line)) {
+            // LaTeX itself only indents some of its lines.
+            let indented = |line: &&str| line.starts_with("    ").then(|| line.trim().to_string());
+            let goes_on = |line: &&str| {
+                let more = continuation(line).map(str::to_string);
+                more.or_else(|| indented(line).filter(|line| !line.is_empty()))
+            };
+            while let Some(more) = lines.get(index).and_then(goes_on) {
                 text.push(' ');
-                text.push_str(more);
+                text.push_str(&more);
                 index += 1;
             }
             // The names of files can come before the warning on its line.
@@ -79,6 +86,10 @@ fn warning(files: &Files<'_>, package: Option<&str>, text: &str) -> Option<Diagn
     if text.is_empty() || EMPTY.iter().any(|start| text.starts_with(start)) {
         return None;
     }
+    // This package only ever asks for another run.
+    if package == Some("rerunfilecheck") {
+        return None;
+    }
     // graphicx loads epstopdf, which notes on every build that it may not run
     // a program. A figure that needs it stops the build with its own error.
     if package == Some("epstopdf") && text.starts_with("Shell escape feature is not enabled") {
@@ -98,24 +109,55 @@ fn explain(files: &Files<'_>, package: Option<&str>, text: &str, line: Option<u3
     let name = between(text, "`", "'").or_else(|| between(text, "'", "'"));
     let name = name.unwrap_or_default();
     let undefined = text.contains("undefined");
+    let known = |list: &[(String, Option<Span>)]| {
+        let mut places = list.iter().filter(|(known, _)| known == name);
+        places.find_map(|(_, place)| place.clone())
+    };
     if undefined && (text.starts_with("Reference `") || text.starts_with("Hyper reference `")) {
-        return Diagnostic::warning("undefined-reference", format!("there is no label `{name}`"))
-            .at(here(files, line, name), "no `\\label` has this name")
-            .help("define it with `\\label{...}`");
+        const CODE: &str = "undefined-reference";
+        let labels = names(files, "\\label");
+        // The label can be there, but not in what TeX has read.
+        if let Some(label) = known(&labels) {
+            let message = format!("LaTeX has not found the label `{name}`");
+            return Diagnostic::warning(CODE, message)
+                .at(here(files, line, name), "it is not known here")
+                .related(Some(label), "the label is here")
+                .help("check that nothing skips this part of the document");
+        }
+        let found = Diagnostic::warning(CODE, format!("there is no label `{name}`"))
+            .at(here(files, line, name), "no `\\label` has this name");
+        return did_you_mean(found, name, &labels, "define it with `\\label{...}`");
     }
     if undefined && text.starts_with("Citation ") {
-        return Diagnostic::warning(
-            "undefined-citation",
-            format!("the bibliography has no entry `{name}`"),
-        )
-        .at(here(files, line, name), "no entry has this key")
-        .help("add the entry to the `.bib` file, and check that the document names that file");
+        const CODE: &str = "undefined-citation";
+        let mut keys = entries(files.paper);
+        keys.extend(names(files, "\\bibitem"));
+        if let Some(entry) = known(&keys) {
+            let message = format!("LaTeX has not found the entry `{name}` of the bibliography");
+            return Diagnostic::warning(CODE, message)
+                .at(here(files, line, name), "it is not known here")
+                .related(Some(entry), "the entry is here")
+                .help("check that the document names this file for its bibliography");
+        }
+        let message = format!("the bibliography has no entry `{name}`");
+        let found =
+            Diagnostic::warning(CODE, message).at(here(files, line, name), "no entry has this key");
+        let help = "add the entry to the `.bib` file, and check that the document names that file";
+        return did_you_mean(found, name, &keys, help);
     }
     if text.starts_with("Citation `") && text.contains("multiply defined") {
+        let mut keys = entries(files.paper);
+        keys.extend(names(files, "\\bibitem"));
+        let mut places = keys.into_iter().filter(|(key, _)| key == name);
+        let mut places = places.by_ref().filter_map(|(_, place)| place);
+        let (first, second) = (places.next(), places.next());
+        let first = first.filter(|_| second.is_some());
         return Diagnostic::warning(
             "duplicate-entry",
             format!("the bibliography has two entries `{name}`"),
         )
+        .at(second, "the second one")
+        .related(first, "the first one")
         .help("remove one of them, or give it another key");
     }
     if text.starts_with("Label `") && text.contains("multiply defined") {
@@ -159,11 +201,27 @@ fn explain(files: &Files<'_>, package: Option<&str>, text: &str, line: Option<u3
         )
         .help("give the bookmark its own text: `\\texorpdfstring{formula}{plain text}`");
     }
-    match package {
-        None => Diagnostic::warning("latex-warning", sentence(text)),
-        Some(package) => {
-            Diagnostic::warning("package-warning", format!("{package}: {}", sentence(text)))
+    remarks::of(files.paper, package, text).unwrap_or_else(|| {
+        let (code, message) = remarks::named(package, text);
+        Diagnostic::warning(code, message)
+    })
+}
+
+/// Say which of the known names is most like a wrong one.
+fn did_you_mean(
+    found: Diagnostic,
+    name: &str,
+    known: &[(String, Option<Span>)],
+    help: &str,
+) -> Diagnostic {
+    let span = found.span();
+    match packages::nearest(name, known.iter().map(|(name, _)| &**name)) {
+        Some(near) => {
+            found
+                .help(format!("did you mean `{near}`?"))
+                .fix(format!("use `{near}`"), span, near)
         }
+        None => found.help(help),
     }
 }
 
@@ -219,8 +277,7 @@ fn of_box(files: &Files<'_>, line: &str) -> Option<Diagnostic> {
     let words = line.split(' ').take(2).collect::<Vec<_>>();
     let amount = between(line, "(", ")").unwrap_or_default();
     let size = amount.split("pt").next().unwrap_or_default();
-    let round = size.parse::<f64>().map(|size| format!("{size:.1} pt"));
-    let round = round.unwrap_or_else(|_| size.to_string());
+    let round = remarks::points(size);
     let note = |code, message: String| Diagnostic::new(Severity::Note, code, message);
     let mut found = match words[..] {
         ["Overfull", "\\hbox"] => note(

@@ -101,7 +101,7 @@ pub(super) fn run(args: &AdoptArgs, presentation: ux::Presentation) -> Result<()
     }
     if build_result.is_err() && !presentation.quiet && !presentation.json {
         eprintln!(
-            "Project setup is complete. Fix the build error in your source, then save or use texe: Build and View to retry. Existing sources and the previous PDF were preserved."
+            "Project setup is complete. Fix the build error in your source, then save or use Citet: Compile to retry. Existing sources and the previous PDF were preserved."
         );
     }
     build_result?;

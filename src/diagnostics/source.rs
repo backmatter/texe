@@ -1,11 +1,12 @@
 //! The files of the paper, as far as diagnostics need them.
 #![allow(clippy::cast_possible_truncation)] // No paper has 2^32 lines.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
+use super::cover::Covers;
 use super::{Diagnostic, Span};
 use crate::build::generated::{self, MAX_METADATA};
 
@@ -94,7 +95,11 @@ pub(crate) struct Paper<'a> {
     names: &'a Names<'a>,
     /// The main file, by its path from the project's root.
     pub(super) entry: String,
+    covers: OnceCell<Covers>,
+    /// Covered, if they have TeX code.
     texts: RefCell<BTreeMap<String, Option<Rc<str>>>>,
+    /// Where the lines of these files begin.
+    starts: RefCell<BTreeMap<String, Rc<Vec<usize>>>>,
 }
 
 impl<'a> Paper<'a> {
@@ -102,7 +107,9 @@ impl<'a> Paper<'a> {
         Self {
             names,
             entry: entry.to_string_lossy().replace('\\', "/"),
+            covers: OnceCell::new(),
             texts: RefCell::default(),
+            starts: RefCell::default(),
         }
     }
 
@@ -113,16 +120,56 @@ impl<'a> Paper<'a> {
         (inside && self.names.project_root.join(&file).is_file()).then_some(file)
     }
 
-    fn text(&self, file: &str) -> Option<Rc<str>> {
+    pub(super) fn text(&self, file: &str) -> Option<Rc<str>> {
+        let root = self.names.project_root;
+        let covers = self.covers.get_or_init(|| {
+            let mut covers = Covers::default();
+            let files = self.files(&["tex", "sty", "cls"]).into_iter();
+            for text in files.filter_map(|file| text(root, &file)) {
+                covers.learn(&text);
+            }
+            covers
+        });
         let mut texts = self.texts.borrow_mut();
-        let read = || text(self.names.project_root, file).map(Into::into);
+        let read = || {
+            let text = text(root, file)?;
+            let is_code = Path::new(file).extension().is_none_or(|end| end != "bib");
+            Some(if is_code { covers.cover(&text) } else { text }.into())
+        };
         texts.entry(file.to_string()).or_insert_with(read).clone()
     }
 
     pub(super) fn line(&self, file: &str, line: u32) -> Option<String> {
         let text = self.text(file)?;
-        let line = text.lines().nth(line.checked_sub(1)? as usize)?;
-        Some(line.to_string())
+        let from = *self.starts(file).get(line.checked_sub(1)? as usize)?;
+        text[from..].lines().next().map(str::to_string)
+    }
+
+    fn starts(&self, file: &str) -> Rc<Vec<usize>> {
+        if let Some(known) = self.starts.borrow().get(file) {
+            return known.clone();
+        }
+        let found = Rc::new(self.text(file).map_or_else(Vec::new, |text| starts(&text)));
+        let mut known = self.starts.borrow_mut();
+        known.insert(file.to_string(), found.clone());
+        found
+    }
+
+    /// Whether `_` can be a character like others in the paper.
+    pub(super) fn has_plain_scripts(&self) -> bool {
+        let files = self.files(&["tex", "sty", "cls"]);
+        files.iter().any(|file| {
+            self.text(file).is_some_and(|text| {
+                let mut lines = text.lines().map(code);
+                lines.any(|line| {
+                    let loads = ["\\usepackage", "\\RequirePackage"];
+                    let mut words = line.split(['{', '}', ',', ' ']);
+                    loads.iter().any(|word| line.contains(word))
+                        && words.any(|word| word == "underscore")
+                        || line.contains("\\catcode")
+                })
+            })
+        })
     }
 
     /// `what` on a line: the last one that ends at most at the byte `end`, or
@@ -166,6 +213,11 @@ impl<'a> Paper<'a> {
             .collect()
     }
 
+    /// The part of a line between two byte offsets.
+    pub(super) fn part(&self, file: &str, line: u32, from: usize, to: usize) -> Option<Span> {
+        span(file, line, &self.line(file, line)?, from, to)
+    }
+
     /// A line without its indentation.
     pub(super) fn whole(&self, file: &str, line: u32) -> Option<Span> {
         let text = self.line(file, line)?;
@@ -184,65 +236,73 @@ impl<'a> Paper<'a> {
 
     pub(super) fn last_line(&self, file: &str) -> u32 {
         self.text(file)
-            .map_or(0, |text| text.lines().count() as u32)
+            .map_or(0, |_| self.starts(file).len() as u32)
     }
 
-    /// The braces without a partner up to a line, each with the command whose
-    /// argument it begins.
-    pub(super) fn open_braces(&self, file: &str, line: u32) -> Vec<(Span, Option<String>)> {
-        let Some(text) = self.text(file) else {
-            return Vec::new();
-        };
-        let mut open = Vec::new();
-        for (index, line) in text.lines().take(line as usize).enumerate() {
-            let line = code(line);
-            for (from, letter) in unescaped(line) {
-                match letter {
-                    '{' => {
-                        let before = &line[..from];
-                        let name = before.rfind('\\').map(|at| &before[at..]);
-                        let is_name = |name: &&str| {
-                            let name = &name[1..];
-                            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic())
-                        };
-                        let name = name.filter(is_name).map(str::to_string);
-                        let at = span(file, index as u32 + 1, line, from, from + 1);
-                        open.push(at.map(|at| (at, name)));
-                    }
-                    '}' => drop(open.pop()),
-                    _ => {}
+    /// Where a command of the author has itself in its own definition, if this
+    /// is on one line.
+    pub(super) fn uses_itself(&self, near: &str, name: &str) -> Option<Span> {
+        const DEFINING: [&str; 7] = [
+            "\\newcommand",
+            "\\renewcommand",
+            "\\providecommand",
+            "\\NewDocumentCommand",
+            "\\RenewDocumentCommand",
+            "\\def",
+            "\\gdef",
+        ];
+        let files = [near, &self.entry];
+        files.into_iter().find_map(|file| {
+            let mut places = self.all(file, name).into_iter().peekable();
+            while let Some(place) = places.next() {
+                let line = self.line(file, place.line)?;
+                let at = line.char_indices().nth(place.column as usize - 1)?.0;
+                let head = line[..at].trim_end_matches(['{', '*', ' ']);
+                let defines = DEFINING.iter().any(|word| head.ends_with(word));
+                let next = places
+                    .peek()
+                    .filter(|next| defines && next.line == place.line);
+                if let Some(next) = next {
+                    let from = line.char_indices().nth(next.column as usize - 1)?.0;
+                    // It must be in the braces of the definition.
+                    let between = &line[at + name.len()..from];
+                    let between = between.strip_prefix('}').unwrap_or(between);
+                    let is_inside = between.matches('{').count() > between.matches('}').count();
+                    return is_inside.then(|| next.clone());
                 }
             }
-        }
-        open.into_iter().flatten().collect()
+            None
+        })
     }
 
-    /// The `$` that begins a formula in the paragraph up to a line, and does
-    /// not end there.
-    pub(super) fn open_math(&self, file: &str, line: u32) -> Option<Span> {
-        let text = self.text(file)?;
-        let lines = text.lines().take(line as usize).collect::<Vec<_>>();
-        let lines = lines.into_iter().enumerate().rev();
-        let lines = lines.skip_while(|(_, line)| line.trim().is_empty());
-        let paragraph = lines.take_while(|(_, line)| !line.trim().is_empty());
-        let mut open = None;
-        for (index, line) in paragraph.collect::<Vec<_>>().into_iter().rev() {
-            for (from, _) in unescaped(code(line)).filter(|(_, letter)| *letter == '$') {
-                open = match open {
-                    None => span(file, index as u32 + 1, line, from, from + 1),
-                    Some(_) => None,
-                };
+    /// The `%` of a comment that hides the end of so many open braces, of which this
+    /// is the last one. And whether it can be meant as a character, as in `50%` and
+    /// `50 %`.
+    pub(super) fn hiding(
+        &self,
+        file: &str,
+        (number, brace): (u32, usize),
+        open: usize,
+    ) -> Option<(Span, bool)> {
+        let line = self.line(file, number)?;
+        let text = code(&line);
+        let from = text.len();
+        let (mut open, mut depth) = (open, 0);
+        for c in line[from..].chars() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth > 0 => depth -= 1,
+                '}' => open = open.saturating_sub(1),
+                _ => {}
             }
         }
-        open
-    }
-
-    /// The `}` that a comment hides on the line of a brace, by its `%`.
-    pub(super) fn hidden_brace(&self, brace: &Span) -> Option<Span> {
-        let line = self.line(&brace.file, brace.line)?;
-        let from = code(&line).len();
-        let hidden = line[from..].contains('}');
-        hidden.then(|| span(&brace.file, brace.line, &line, from, from + 1))?
+        // In `{b$ 5 % }`, the `}` belongs before the `$`.
+        let is_formula = text.get(brace..)?.matches('$').count() % 2 == 1;
+        let hides = open == 0 && !is_formula;
+        let is_sign = !text.ends_with(char::is_whitespace)
+            || text.trim_end().ends_with(|c: char| c.is_ascii_digit());
+        let percent = span(file, number, &line, from, from + 1)?;
+        hides.then_some((percent, is_sign))
     }
 
     /// The files of the project with one of these extensions.
@@ -277,14 +337,11 @@ impl<'a> Paper<'a> {
     }
 }
 
-/// The letters without a backslash before them, with their places in bytes.
-fn unescaped(text: &str) -> impl Iterator<Item = (usize, char)> {
-    let mut escaped = false;
-    text.char_indices().filter(move |(_, letter)| {
-        let plain = !escaped;
-        escaped = *letter == '\\' && !escaped;
-        plain
-    })
+/// Where the lines of a text begin.
+fn starts(text: &str) -> Vec<usize> {
+    let ends = text.match_indices('\n').map(|(end, _)| end + 1);
+    let starts = std::iter::once(0).chain(ends);
+    starts.filter(|start| *start < text.len()).collect()
 }
 
 /// Where `what` begins in a text. A name must not go on behind it.
@@ -334,6 +391,19 @@ pub(super) fn span(file: &str, number: u32, line: &str, from: usize, to: usize) 
         column: count(from)? + 1,
         end_column: count(to)? + 1,
     })
+}
+
+/// The command at the beginning of a text.
+pub(super) fn command(text: &str) -> Option<&str> {
+    let name = text.strip_prefix('\\')?;
+    let letter = |letter: char| letter.is_ascii_alphabetic() || letter == '@';
+    let end = name.find(|c| !letter(c)).unwrap_or(name.len());
+    let end = if end == 0 {
+        name.chars().next()?.len_utf8()
+    } else {
+        end
+    };
+    Some(&text[..=end])
 }
 
 /// How much of a line is not a comment.

@@ -31,8 +31,9 @@ its standalone tex-ls dependency from the VS Code Marketplace.
 Language processing, builds, PDF viewing and SyncTeX run locally without an
 account or server. Citet can download checksum-verified texe releases and
 missing TeX dependencies unless `citet.allowDownloads` is false. Sources are
-synchronized to a Citet server only after connecting a project; remote builds are
-selected explicitly with `citet.buildBackend`.
+synchronized to a Citet server only after connecting a project. Connected projects
+are then built on this computer on Linux x64 and on the server elsewhere, unless
+`citet.compileOn` says where.
 
 The terminal browser preview listens only on your computer. It serves the PDF
 and bundled viewer assets, not project sources or a directory listing. The VS

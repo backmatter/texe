@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -566,4 +567,116 @@ fn every_engine_says_in_its_own_words_that_there_is_no_page() {
         "\nwarning  (pdf backend): no pages of output.\nTranscript"
     ));
     assert!(!says_no_pages("Output written on main.pdf (1 page).\n"));
+}
+
+/// What texe says about a mistake, as text.
+fn told(found: &Diagnostic) -> String {
+    let mut text = format!("{} {} {}\n", found.code, place(found), found.message);
+    if let Some(label) = &found.label {
+        let _ = writeln!(text, "  here: {label}");
+    }
+    for one in &found.related {
+        let (line, column) = (one.span.line, one.span.column);
+        let _ = writeln!(text, "  {}:{line}:{column}: {}", one.span.file, one.label);
+    }
+    if let Some(help) = &found.help {
+        let _ = writeln!(text, "  help: {help}");
+    }
+    for fix in &found.fixes {
+        let (line, column) = (fix.span.line, fix.span.column);
+        let new = fix.replacement.trim_end();
+        let _ = writeln!(text, "  fix: {} with `{new}` at {line}:{column}", fix.title);
+    }
+    text
+}
+
+/// Small papers with a mistake, the logs that the engines of TeX Live have left,
+/// and what texe makes of them. With `TEXE_BLESS=1`, the test writes the last
+/// part again.
+#[test]
+fn the_logs_of_the_engines_lead_to_the_mistakes() {
+    let recorded = include_str!("mistakes.txt").replace("\r\n", "\n");
+    let mut written = String::new();
+    for case in recorded.split("=== ").skip(1) {
+        let (name, rest) = case.split_once('\n').expect("a name");
+        let _ = writeln!(written, "=== {name}");
+        let parts = rest.trim_end().split("--- ").skip(1);
+        let parts = parts.map(|part| part.split_once('\n').unwrap_or((part, "")));
+        let parts = parts.collect::<Vec<_>>();
+        let is_file = |name: &str| !name.starts_with("log of ") && name != "says";
+        let files = parts.iter().filter(|(name, _)| is_file(name)).copied();
+        let files = files.collect::<Vec<_>>();
+        let project = Project::new(&files);
+        for (name, text) in &parts {
+            if *name == "says" {
+                continue;
+            }
+            let _ = writeln!(written, "--- {name}\n{}", text.trim_end());
+            if !is_file(name) {
+                let list = project.read(|paper| errors(paper, text, "", ""));
+                let told = list.iter().map(told).collect::<String>();
+                let _ = write!(written, "--- says\n{told}");
+            }
+        }
+        written += "\n";
+    }
+    let written = written.trim_end().to_string() + "\n";
+    if std::env::var_os("TEXE_BLESS").is_some() {
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/diagnostics/log/mistakes.txt"
+        );
+        return fs::write(file, written).expect("the recorded mistakes");
+    }
+    let different = written
+        .split("=== ")
+        .zip(recorded.split("=== "))
+        .find(|(new, old)| new != old);
+    if let Some((new, old)) = different {
+        panic!("this is not what is recorded:\n{new}\nbut:\n{old}");
+    }
+    assert_eq!(written.len(), recorded.len());
+}
+
+#[test]
+fn common_warnings_say_whether_there_is_anything_to_do() {
+    let source = "\\documentclass[a4papr]{article}\n\\begin{document}\n\\label{sec:one}\n\
+                  \\ref{sec:on} \\ref{sec:one} \\cite{knuht}\n\\end{document}\n";
+    let bib = "@book{knuth,\n  title = {A},\n}\n@book{knuth,\n}\n";
+    let project = Project::new(&[("main.tex", source), ("refs.bib", bib)]);
+    let log = "(./main.tex\n\
+        LaTeX Warning: Reference `sec:on' on page 1 undefined on input line 4.\n\n\
+        LaTeX Warning: Reference `sec:one' on page 1 undefined on input line 4.\n\n\
+        LaTeX Warning: Citation `knuht' on page 1 undefined on input line 4.\n\n\
+        LaTeX Warning: Citation `knuth' multiply defined.\n\n\
+        LaTeX Warning: Unused global option(s):\n    [a4papr].\n\n\
+        LaTeX Warning: Float too large for page by 30.29533pt on input line 3.\n\n\
+        LaTeX Warning: `h' float specifier changed to `ht'.\n\n\
+        Package rerunfilecheck Warning: File `main.out' has changed.\n\n\
+        Package hyperref Warning: Ignoring empty anchor on input line 3.\n)\n";
+    let list = project.read(|paper| warnings(paper, log));
+    let short = list.iter().map(|one| {
+        let severity = one.severity;
+        format!("{severity:?} {} {} {}", one.code, place(one), one.message)
+    });
+    assert_eq!(
+        short.collect::<Vec<_>>(),
+        [
+            "Warning undefined-reference main.tex:4:6 there is no label `sec:on`",
+            "Warning undefined-reference main.tex:4:19 LaTeX has not found the label `sec:one`",
+            "Warning undefined-citation main.tex:4:34 the bibliography has no entry `knuht`",
+            "Warning duplicate-entry refs.bib:4:7 the bibliography has two entries `knuth`",
+            "Warning unused-option main.tex:1:16 neither the class nor a package has the option \
+             `a4papr`",
+            "Warning float-too-large main.tex:3:1 a figure or table is 30.3 pt higher than the \
+             page",
+            "Note float-placement  a figure or table does not fit where it stands, so it can move",
+            "Note package-warning main.tex:3:1 hyperref: ignoring empty anchor",
+        ]
+    );
+    assert_eq!(list[0].fixes[0].replacement, "sec:one");
+    assert_eq!(list[1].related[0].span.line, 3);
+    assert_eq!(list[2].help.as_deref(), Some("did you mean `knuth`?"));
+    assert_eq!(list[3].related[0].span.line, 1);
+    assert!(list.iter().all(|one| one.help.is_some()));
 }

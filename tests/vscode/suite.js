@@ -20,8 +20,13 @@ exports.run = async () => {
   const languageExtension = vscode.extensions.getExtension("backmatter.tex-ls");
   assert.ok(languageExtension);
   await languageExtension.activate();
-  const api = await extension.activate();
-  assert.ok(["auto", "local"].includes(vscode.workspace.getConfiguration("citet", source).get("buildBackend")));
+  await extension.activate();
+  // Citet ignores a setting it does not know, so each one texe writes must be in its manifest.
+  const known = extension.packageJSON.contributes.configuration.properties;
+  const written = JSON.parse(fs.readFileSync(path.join(root, ".vscode", "settings.json"), "utf8"));
+  const names = Object.keys(written).filter((name) => name.startsWith("citet."));
+  assert.ok(names.includes("citet.openPdf"));
+  assert.deepEqual(names.filter((name) => !(name in known)), [], "Citet knows every setting that texe writes");
   // The standalone tex-ls extension supplies formatting.
   const probe = vscode.Uri.file(path.join(root, ".texe", "editor", "language-probe.tex"));
   fs.mkdirSync(path.dirname(probe.fsPath), { recursive: true });
@@ -35,48 +40,55 @@ exports.run = async () => {
   await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
   if (process.platform !== "linux") {
     const before = document.getText();
-    await vscode.commands.executeCommand("citet.buildAndView");
+    await vscode.commands.executeCommand("citet.compile");
     assert.equal(document.getText(), before, "unsupported local builds preserve the source");
     assert.equal(fs.existsSync(pdf), false, "unsupported local builds do not publish a PDF");
     fs.writeFileSync(path.join(process.env.TEXE_TEST_ROOT, "results.json"), JSON.stringify({extension: extension.id, formatting: true, localBuild: false, unsupportedLocalBuildPreservedFiles: true, sourcePreserved: true}, null, 2));
     console.log("PASS editor language features and unsupported protected-build preservation");
     return;
   }
-  await vscode.commands.executeCommand("citet.buildAndView");
+  await vscode.commands.executeCommand("citet.compile");
   assert.ok(fs.statSync(pdf).size > 1000);
   assert.ok(fs.existsSync(pdf.replace(/\.pdf$/, ".synctex.gz")));
   await until(() => vscode.window.tabGroups.all.some((group) => group.tabs.some((tab) => tab.input instanceof vscode.TabInputCustom && tab.input.viewType === "citet.pdf")), "native PDF tab did not open");
   assert.equal(vscode.workspace.getConfiguration("editor", { uri: source, languageId: "latex" }).get("defaultFormatter"), "backmatter.tex-ls");
-  const state = [...api.pdfViewer.panels.values()][0];
-  assert.ok(state, "PDF viewer is attached to the local backend");
-  await until(() => state.documentPages > 0, "native PDF viewer did not render a page");
-  const mapped = await state.target.backend.sourceToPdf(source.fsPath, 3, 1);
-  assert.equal(mapped.page, 1);
-  assert.ok(mapped.width > 0 && mapped.height > 0);
-  const inverse = await state.target.backend.pdfToSource(mapped.page, mapped.x + 10, mapped.y + mapped.height / 2);
-  assert.equal(fs.realpathSync(inverse.filePath), fs.realpathSync(source.fsPath));
-  assert.ok(inverse.line >= 2 && inverse.line <= 4);
+  // The extension exports nothing, so the rest is what somebody sees: Problems, files and commands that end.
+  const buildErrors = () => vscode.languages.getDiagnostics(source).filter((item) => item.source === "Citet" && item.severity === vscode.DiagnosticSeverity.Error);
+  assert.deepEqual(buildErrors(), []);
   const liveEditor = await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+  const line = (text) => liveEditor.edit((edit) => edit.insert(new vscode.Position(2, 0), `${text}\n`));
+  const removeLine = () => liveEditor.edit((edit) => edit.delete(new vscode.Range(2, 0, 3, 0)));
   const before = fs.readFileSync(pdf);
   // Citet leaves out mistakes that tex-ls shows already, so only the build can know this one.
-  await liveEditor.edit((edit) => edit.insert(new vscode.Position(2, 0), "\\errmessage{cutover}\n"));
+  await line("\\errmessage{cutover}");
   await document.save();
-  await until(() => vscode.languages.getDiagnostics(source).some((item) => item.source === "texe" && item.severity === vscode.DiagnosticSeverity.Error), "failed build did not publish a source diagnostic");
+  await until(() => buildErrors().length > 0, "failed build did not publish a source diagnostic");
+  assert.equal(buildErrors()[0].range.start.line, 2, "the error is at its line");
   assert.deepEqual(fs.readFileSync(pdf), before, "failed builds preserve the successful PDF");
-  assert.equal(state.stale, true, "previous PDF is marked stale");
-  await liveEditor.edit((edit) => edit.delete(new vscode.Range(2, 0, 3, 0)));
+  await removeLine();
+  await line("Another sentence.");
   await vscode.commands.executeCommand("citet.compile");
-  await until(() => !vscode.languages.getDiagnostics(source).some((item) => item.source === "texe" && item.severity === vscode.DiagnosticSeverity.Error) && !state.stale, "successful rebuild did not clear the previous error");
+  assert.deepEqual(buildErrors(), [], "successful rebuild did not clear the previous error");
+  const rebuilt = fs.readFileSync(pdf);
+  assert.notDeepEqual(rebuilt, before, "successful rebuild did not replace the PDF");
   // Cancel a real engine loop, then prove the same project can build again.
-  await liveEditor.edit((edit) => edit.insert(new vscode.Position(2, 0), "\\loop\\iftrue\\repeat\n"));
-  await document.save();
-  await until(() => [...api.paper.states.values()].some((state) => state.running && /Checking document requirements|Typesetting|Building PDF/.test(state.phase)), "saved loop did not start the TeX engine");
-  await delay(500);
-  await vscode.commands.executeCommand("citet.cancelBuild");
-  await until(() => [...api.paper.states.values()].every((state) => !state.running), "local process tree did not stop after cancellation");
-  await liveEditor.edit((edit) => edit.delete(new vscode.Range(2, 0, 3, 0)));
+  const started = Date.now();
   await vscode.commands.executeCommand("citet.compile");
-  await until(() => !state.stale, "building after cancellation did not recover");
-  fs.writeFileSync(path.join(process.env.TEXE_TEST_ROOT, "results.json"), JSON.stringify({ extension: extension.id, localBuild: true, nativePdf: true, forwardSync: mapped, inverseSync: inverse, formatting: true, previousPdfPreserved: true, errorRecovery: true, cancellation: true, renderedPages: state.documentPages }, null, 2));
-  console.log("PASS Citet and standalone tex-ls: local build, PDF tab, SyncTeX, language features and failure recovery");
+  const normal = Date.now() - started;
+  await line("\\loop\\iftrue\\repeat");
+  let ended = false;
+  const looping = vscode.commands.executeCommand("citet.compile").then(() => { ended = true; });
+  await delay(Math.max(5000, 3 * normal));
+  assert.equal(ended, false, "the loop keeps the TeX engine running");
+  await vscode.commands.executeCommand("citet.cancelCompile");
+  await until(() => ended, "local process tree did not stop after cancellation");
+  await looping;
+  assert.deepEqual(fs.readFileSync(pdf), rebuilt, "cancelled builds preserve the successful PDF");
+  await removeLine();
+  await line("A third sentence.");
+  await vscode.commands.executeCommand("citet.compile");
+  assert.deepEqual(buildErrors(), []);
+  assert.notDeepEqual(fs.readFileSync(pdf), rebuilt, "building after cancellation did not recover");
+  fs.writeFileSync(path.join(process.env.TEXE_TEST_ROOT, "results.json"), JSON.stringify({ extension: extension.id, localBuild: true, pdfTab: true, synctex: true, formatting: true, previousPdfPreserved: true, errorRecovery: true, cancellation: true }, null, 2));
+  console.log("PASS Citet and standalone tex-ls: local build, PDF tab, SyncTeX file, language features and failure recovery");
 };

@@ -5,10 +5,12 @@
 //! which [`log`] makes the same kind of diagnostics, with the same codes and
 //! words. So a program needs one reader, and people read one language.
 
+mod cover;
 pub(crate) mod log;
 mod packages;
 mod render;
 mod source;
+mod structure;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

@@ -80,8 +80,18 @@ columns are the same, it is an insertion:
 ```
 
 pdfLaTeX, XeLaTeX and LuaLaTeX leave a log, from which texe makes the diagnostics.
-It adds what only it can know, such as the lock. A log says less than the source,
-so `column` can be `null`.
+It adds what only it can know, such as the lock. The codes are [those of
+Shipout](https://github.com/backmatter/shipout/blob/main/docs/diagnostics.md#codes),
+and `tex-capacity` for a limit that these engines have.
+
+These engines stop at the first error, often behind the mistake and with other words
+than an author expects. texe names the mistake if the words of TeX leave no doubt, or
+if the source proves it: an empty line in an `align` is a `blank-line-in-formula`, not
+the `Paragraph ended before \align was complete` of TeX. Without a proof, `message`
+has the words of TeX with the code `latex-error` or `package-error`, and `column` is
+`null` if the log does not say where on the line it is. The logs of all three engines
+for the known mistakes, with what texe makes of them, are in
+[`mistakes.txt`](../src/diagnostics/log/mistakes.txt).
 
 A failed build also has the first error as `error.diagnostic`, in the older shape
 that released versions of Citet's VS Code extension read. It goes away: use
