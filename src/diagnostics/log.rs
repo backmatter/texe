@@ -36,20 +36,23 @@ fn log_wrap_width(log: &str) -> Option<usize> {
 }
 
 /// The lines as they were before TeX wrapped them. A full line before a
-/// `(package)` line, with which LaTeX goes on, has ended there.
+/// `(package)` line, with which LaTeX goes on, has ended there. So has one before
+/// an error, and the text behind `Runaway argument?`, which TeX cuts itself.
 pub(crate) fn unwrap_log(log: &str) -> String {
     let Some(width) = log_wrap_width(log) else {
         return log.to_string();
     };
     let mut result = String::new();
     let mut wrapped = false;
+    let mut is_cut = false;
     for line in log.lines() {
-        let goes_on = wrapped && continuation(line).is_none();
+        let goes_on = wrapped && continuation(line).is_none() && !line.starts_with("! ");
         if !result.is_empty() && !goes_on {
             result.push('\n');
         }
         result.push_str(line);
-        wrapped = line.len() == width;
+        wrapped = line.len() == width && !is_cut;
+        is_cut = line.starts_with("Runaway ");
     }
     result
 }

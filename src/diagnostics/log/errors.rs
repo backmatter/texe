@@ -1148,15 +1148,14 @@ impl Words<'_> {
         let list = self
             .here()
             .and_then(|at| self.structure.innermost(at, is_list));
-        let name = list.as_ref().map_or("list", |(name, _)| name);
+        let name = list
+            .as_ref()
+            .map_or("a list".to_owned(), |(name, _)| format!("the `{name}`"));
         Diagnostic::error(
             "missing-item",
-            format!("the `{name}` has something before its first `\\item`, or none at all"),
+            format!("{name} has something before its first `\\item`, or none at all"),
         )
-        .at(
-            list.as_ref().map(|(_, span)| span.clone()),
-            "it begins here",
-        )
+        .at(list.map(|(_, span)| span), "it begins here")
         .help("begin each entry with `\\item`")
     }
 
