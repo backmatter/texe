@@ -904,7 +904,7 @@ impl<'s> Structure<'s> {
     /// `text` is what TeX says there.
     pub fn mistake(&self, at: Point, text: &str) -> Option<Diagnostic> {
         self.empty_line(at)
-            .or_else(|| self.without_end(at))
+            .or_else(|| self.without_end(at, text))
             .or_else(|| self.without_end_inside(at, text))
             .or_else(|| self.without_begin(at))
             .or_else(|| self.without_partner(at))
@@ -937,14 +937,23 @@ impl<'s> Structure<'s> {
         )
     }
 
-    fn without_end(&self, at: Point) -> Option<Diagnostic> {
+    fn without_end(&self, at: Point, text: &str) -> Option<Diagnostic> {
+        // Without its `}`, TeX cannot get out of an older paragraph. So this is
+        // something that it does not read as this does, such as code.
+        let from = self.paragraph(at.0);
+        let mut braces = self.open_braces(u32::MAX).into_iter();
+        if !text.contains("ended") && braces.any(|((line, _), _)| line < from) {
+            return None;
+        }
         let mut unclosed = self.outline.unclosed();
         let part = unclosed.rfind(|part| {
             let name = &part.name;
             // With another name at its end, TeX says so itself.
             let mut strays = self.outline.strays.iter();
             let other = strays.any(|(end, _)| part.has(*end));
-            name != "document" && !name.starts_with('\\') && part.has(at) && !other
+            // At the end of the environment around it, TeX would have said so.
+            let is_open = part.until.is_none_or(|(line, _)| line >= at.0);
+            name != "document" && !name.starts_with('\\') && part.has(at) && !other && is_open
         })?;
         self.unclosed(part)
     }

@@ -44,12 +44,11 @@ const BEGINNING: [&str; 6] = [
 ];
 
 /// Commands that define another one of them, with its name as their argument.
-const DEFINING: [&str; 6] = [
+const DEFINING: [&str; 5] = [
     "\\lstnewenvironment",
     "\\DefineVerbatimEnvironment",
     "\\newtcblisting",
     "\\DeclareTCBListing",
-    "\\specialcomment",
     "\\excludecomment",
 ];
 
@@ -67,38 +66,62 @@ const UNMARKING: [&str; 3] = [
     "\\lstDeleteShortInline",
 ];
 
-/// Commands without an argument that often have a group behind them.
-const ALONE: [&str; 30] = [
-    "\\item",
-    "\\par",
-    "\\noindent",
-    "\\centering",
-    "\\raggedright",
-    "\\raggedleft",
-    "\\newline",
-    "\\newpage",
-    "\\clearpage",
-    "\\maketitle",
-    "\\hfill",
-    "\\quad",
-    "\\qquad",
-    "\\tiny",
-    "\\scriptsize",
-    "\\footnotesize",
-    "\\small",
-    "\\normalsize",
-    "\\large",
-    "\\Large",
-    "\\LARGE",
-    "\\huge",
-    "\\Huge",
-    "\\bfseries",
-    "\\itshape",
-    "\\ttfamily",
-    "\\sffamily",
-    "\\em",
-    "\\bf",
-    "\\tt",
+/// Commands whose settings are no text, even if they have a `$` in them.
+const SETTING: [&str; 6] = [
+    "\\lstset",
+    "\\lstdefinestyle",
+    "\\lstdefinelanguage",
+    "\\lstnewenvironment",
+    "\\fvset",
+    "\\setminted",
+];
+
+/// Commands with the code of a character, after a backquote.
+const CODES: [&str; 7] = [
+    "\\catcode",
+    "\\lccode",
+    "\\uccode",
+    "\\sfcode",
+    "\\mathcode",
+    "\\delcode",
+    "\\char",
+];
+
+/// Commands that surely read their text before they do anything with it. A `%` in an
+/// address there begins a comment. The braces behind others can be a group.
+const TAKING: [&str; 32] = [
+    "\\textbf",
+    "\\textit",
+    "\\texttt",
+    "\\textsc",
+    "\\textsf",
+    "\\textsl",
+    "\\textrm",
+    "\\textmd",
+    "\\textup",
+    "\\textnormal",
+    "\\emph",
+    "\\underline",
+    "\\mbox",
+    "\\fbox",
+    "\\footnote",
+    "\\footnotetext",
+    "\\marginpar",
+    "\\caption",
+    "\\title",
+    "\\subtitle",
+    "\\author",
+    "\\date",
+    "\\thanks",
+    "\\part",
+    "\\chapter",
+    "\\section",
+    "\\subsection",
+    "\\subsubsection",
+    "\\paragraph",
+    "\\subparagraph",
+    "\\textsuperscript",
+    "\\textsubscript",
 ];
 
 /// What a paper covers besides that which every paper does.
@@ -106,6 +129,8 @@ const ALONE: [&str; 30] = [
 pub(super) struct Covers {
     environments: Vec<String>,
     marks: Vec<char>,
+    /// Those of a preamble, which are marks in the other files as well.
+    shared: Vec<char>,
     /// Those that are marks only in a part of the paper.
     unmarked: Vec<char>,
 }
@@ -113,7 +138,7 @@ pub(super) struct Covers {
 /// What the lines before have left.
 struct State {
     until: Option<Until>,
-    /// Whether each open brace is in the argument of a command.
+    /// Whether each open brace surely is in the argument of a command.
     braces: Vec<bool>,
     /// What stands around code from here on.
     marks: Vec<char>,
@@ -125,6 +150,8 @@ enum Until {
     End(String),
     /// The end of `alltt`, in which commands and braces still work.
     AllTt,
+    /// The end of some groups in a row, with so many open braces.
+    Groups(usize),
     /// `\fi`, behind the ends of so many other conditionals.
     Fi(usize),
     /// Nowhere: the document has ended.
@@ -135,7 +162,11 @@ impl Covers {
     /// Learn what a file of the paper defines.
     pub fn learn(&mut self, text: &str) {
         let lines: Vec<_> = text.lines().map(code).collect();
+        let loads =
+            |line: &&str| line.contains("\\usepackage") || line.contains("\\RequirePackage");
+        let mut is_preamble = lines.iter().any(loads);
         for (number, line) in lines.iter().enumerate() {
+            is_preamble &= !line.contains("\\begin{document}");
             for (at, name) in commands(line) {
                 let rest = line[at + name.len()..].trim_start_matches('*');
                 let (option, rest) = option(rest);
@@ -155,7 +186,9 @@ impl Covers {
                     self.environments.push(format!("{found}*"));
                     self.environments.push(found);
                 } else if MARKING.contains(&name) {
-                    self.marks.extend(mark(rest).map(|(mark, _)| mark));
+                    let mark = mark(rest).map(|(mark, _)| mark);
+                    self.marks.extend(mark);
+                    self.shared.extend(mark.filter(|_| is_preamble));
                 } else if UNMARKING.contains(&name) {
                     self.unmarked.extend(mark(rest).map(|(mark, _)| mark));
                 }
@@ -174,7 +207,7 @@ impl Covers {
         let mut state = State {
             until: None,
             braces: Vec::new(),
-            marks: self.marks.iter().filter(elsewhere).copied().collect(),
+            marks: self.shared.iter().filter(elsewhere).copied().collect(),
         };
         let mut from = 0;
         for all in text.split_inclusive('\n') {
@@ -207,6 +240,11 @@ impl Covers {
                 let covered = &line[at..at + end.unwrap_or(line.len() - at)];
                 match until {
                     Until::AllTt => hide_signs(covered, to),
+                    Until::Groups(_) => {
+                        let text = code(covered);
+                        hide_signs(text, to);
+                        to.push_str(&covered[text.len()..]);
+                    }
                     _ => hide(covered, to),
                 }
                 let Some(end) = end else { return };
@@ -215,57 +253,15 @@ impl Covers {
             }
             let rest = &line[at..];
             let Some(c) = rest.chars().next() else { return };
-            let mut length = c.len_utf8();
+            let length = c.len_utf8();
             match c {
                 '%' => {
                     to.push_str(rest);
                     return;
                 }
                 '\\' => {
-                    let name = command(rest).unwrap_or("\\");
-                    length = name.len();
-                    let behind = &rest[length..];
-                    takes =
-                        name.ends_with(|c: char| c.is_ascii_alphabetic()) && !ALONE.contains(&name);
-                    if let ("\\begin" | "\\end", Some((name, argument))) = (name, argument(behind))
-                    {
-                        takes = false;
-                        length += argument;
-                        if rest.starts_with("\\end") {
-                            // In a brace, it is a part of a definition.
-                            let is_end = name == "document" && state.braces.is_empty();
-                            state.until = is_end.then_some(Until::Never);
-                        } else if name == "alltt" {
-                            state.until = Some(Until::AllTt);
-                        } else if VERBATIM.contains(&name)
-                            || self.environments.iter().any(|other| other == name)
-                        {
-                            length = rest.len() - option(&rest[length..]).1.len();
-                            state.until = Some(Until::End(format!("\\end{{{name}}}")));
-                        }
-                    } else if is_skipping(name, behind)
-                        // `\let\ifdraft\iffalse` only gives it another name.
-                        && !["\\let", "\\def"].iter().any(|word| line[..at].contains(word))
-                        && Until::Fi(0).ends_in(behind, next)
-                    {
-                        state.until = Some(Until::Fi(0));
-                    } else if let Some((mark, end)) = mark(behind)
-                        && (MARKING.contains(&name) || UNMARKING.contains(&name))
-                    {
-                        length += end;
-                        state.marks.retain(|other| *other != mark);
-                        state.marks.extend(MARKING.contains(&name).then_some(mark));
-                        takes = false;
-                    } else if let Some((from, end)) = inline(name, behind)
-                        && (!ADDRESSES.contains(&name) || state.braces.last() != Some(&true))
-                    {
-                        to.push_str(&rest[..length + from]);
-                        hide(&behind[from..end], to);
-                        at += length + end;
-                        // The `}` of the address comes before the text of the link.
-                        takes = false;
-                        continue;
-                    }
+                    (at, takes) = self.command(line, at, next, state, to);
+                    continue;
                 }
                 '{' => {
                     let inside = state.braces.last() == Some(&true);
@@ -298,6 +294,102 @@ impl Covers {
             to.push_str(&rest[..length]);
             at += length;
         }
+    }
+    /// Read a command with what belongs to it. Returns the place behind it, and whether
+    /// a brace there surely begins an argument.
+    fn command(
+        &self,
+        line: &str,
+        at: usize,
+        next: &str,
+        state: &mut State,
+        to: &mut String,
+    ) -> (usize, bool) {
+        let name = command(&line[at..]).unwrap_or("\\");
+        let from = at + name.len();
+        let behind = &line[from..];
+        if let ("\\begin" | "\\end", Some((environment, length))) = (name, argument(behind)) {
+            to.push_str(&line[at..from + length]);
+            let begins = name == "\\begin";
+            let options = self.environment(environment, begins, &behind[length..], state, to);
+            return (from + length + options, false);
+        }
+        to.push_str(name);
+        // `\let\ifdraft\iffalse` only gives it another name.
+        let is_named = || {
+            let words = ["\\let", "\\def"];
+            words.iter().any(|word| line[..at].contains(word))
+        };
+        let is_mark = MARKING.contains(&name);
+        if is_skipping(name, behind) && !is_named() && Until::Fi(0).ends_in(behind, next) {
+            state.until = Some(Until::Fi(0));
+        } else if SETTING.contains(&name)
+            && behind.starts_with(['{', '['])
+            && Until::Groups(0).ends_in(behind, next)
+        {
+            state.until = Some(Until::Groups(0));
+        } else if is_mark || UNMARKING.contains(&name) {
+            if let Some((mark, end)) = mark(behind) {
+                state.marks.retain(|other| *other != mark);
+                state.marks.extend(is_mark.then_some(mark));
+                to.push_str(&behind[..end]);
+                return (from + end, false);
+            }
+        } else if CODES.contains(&name) {
+            let sign_behind = behind.trim_start().strip_prefix('`');
+            if let Some(c) = sign_behind.filter(|c| c.starts_with(is_sign)) {
+                let end = behind.len() - c.len();
+                to.push_str(&behind[..end]);
+                to.push(sign(1));
+                return (from + end + 1, false);
+            }
+        } else if !is_defined(&line[..at]) {
+            // In an argument, TeX has read this as text, with its braces and comments.
+            let is_read = state.braces.last() == Some(&true);
+            let text = if is_read { code(behind) } else { behind };
+            if let Some((begin, end)) = inline(name, text) {
+                to.push_str(&text[..begin]);
+                if is_read {
+                    hide_signs(&text[begin..end], to);
+                } else {
+                    hide(&text[begin..end], to);
+                }
+                // The `}` of the address comes before the text of the link.
+                let is_brace = text[end..].starts_with('}');
+                state.braces.extend(is_brace.then_some(true));
+                return (from + end, false);
+            }
+        }
+        (from, TAKING.contains(&name))
+    }
+
+    /// Read what is behind the beginning or end of an environment. Returns how much of
+    /// it that was.
+    fn environment(
+        &self,
+        name: &str,
+        begins: bool,
+        behind: &str,
+        state: &mut State,
+        to: &mut String,
+    ) -> usize {
+        let is_own = || self.environments.iter().any(|other| other == name);
+        if !begins {
+            // In a brace, it is a part of a definition.
+            let is_end = name == "document" && state.braces.is_empty();
+            state.until = is_end.then_some(Until::Never);
+        } else if name == "alltt" {
+            state.until = Some(Until::AllTt);
+        } else if VERBATIM.contains(&name) || is_own() {
+            state.until = Some(Until::End(format!("\\end{{{name}}}")));
+            if let (Some(option), rest) = option(behind) {
+                to.push('[');
+                hide_values(option, to);
+                to.push(']');
+                return behind.len() - rest.len();
+            }
+        }
+        0
     }
 }
 
@@ -335,17 +427,32 @@ fn code_environment(definition: &str) -> Option<String> {
 /// The character that a command such as `\MakeShortVerb{\|}` is about, and where the
 /// argument ends.
 fn mark(rest: &str) -> Option<(char, usize)> {
-    let text = option(rest.trim_start_matches('*')).1;
-    let inside = text.strip_prefix('{');
+    let text = option(rest.trim_start_matches('*').trim_start()).1;
+    let text = text.trim_start();
+    let inside = text.strip_prefix('{').map(str::trim_start);
     let name = inside.unwrap_or(text);
     let name = name.strip_prefix('\\').unwrap_or(name);
-    let mark = name.chars().next()?;
+    let is_mark = |c: &char| !c.is_whitespace() && !c.is_alphanumeric() && !matches!(c, '{' | '}');
+    let mark = name.chars().next().filter(is_mark)?;
     let behind = &name[mark.len_utf8()..];
     let behind = match inside {
-        Some(_) => behind.strip_prefix('}')?,
+        Some(_) => behind.trim_start().strip_prefix('}')?,
         None => behind,
     };
     Some((mark, rest.len() - behind.len()))
+}
+
+/// Whether the next command on a line gets its meaning there, or gives it to another
+/// one, as in `\let\code\verb`.
+fn is_defined(before: &str) -> bool {
+    let is_defining = |text: &str| {
+        let words = ["\\let", "\\def", "\\newcommand", "\\renewcommand"];
+        words.iter().any(|word| text.ends_with(word))
+    };
+    let text = before.trim_end_matches(['=', ' ', '{', '*']);
+    let last = text.rfind('\\').map(|at| text.split_at(at));
+    let first = last.filter(|(_, name)| command(name) == Some(name));
+    is_defining(text) || first.is_some_and(|(first, _)| is_defining(first.trim_end()))
 }
 
 /// Whether TeX skips what is behind a command: `\iffalse`, or `\if0` alone.
@@ -368,6 +475,7 @@ impl Until {
             Self::End(end) => return text.find(end.as_str()),
             Self::AllTt => return text.find("\\end{alltt}"),
             Self::Never => return None,
+            Self::Groups(open) => return end_of_groups(code(text), open),
             Self::Fi(open) => open,
         };
         let text = code(text);
@@ -385,6 +493,26 @@ impl Until {
         }
         None
     }
+}
+
+/// Where some groups in a row end. Before the first one can be an option.
+fn end_of_groups(text: &str, open: &mut usize) -> Option<usize> {
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '{' => *open += 1,
+            '}' => {
+                *open = open.saturating_sub(1);
+                if *open == 0 && !text[at + 1..].trim_start().starts_with(['{', '[']) {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether a command needs a `\fi`. Those of packages such as `etoolbox` have their
@@ -410,10 +538,10 @@ fn inline(name: &str, rest: &str) -> Option<(usize, usize)> {
     }
     let mut text = rest.trim_start_matches('*');
     if name != "\\verb" {
-        text = option(text).1;
+        text = option(text.trim_start()).1.trim_start();
     }
     if name == "\\mintinline" {
-        text = &text[argument(text)?.1..];
+        text = text[argument(text)?.1..].trim_start();
     }
     let from = rest.len() - text.len();
     let mark = text.chars().next()?;
@@ -431,12 +559,17 @@ fn inline(name: &str, rest: &str) -> Option<(usize, usize)> {
     }
     // A definition can have the bare name of the command, and TikZ has a `\path`
     // with its own text behind it.
-    let is_mark = !mark.is_alphanumeric() && !mark.is_whitespace() && !matches!(mark, '\\' | '}');
-    if !is_mark || is_address && (name, mark) != ("\\path", '|') {
-        return None;
-    }
+    let is_mark = match name {
+        "\\path" => mark == '|',
+        "\\href" => false,
+        "\\url" | "\\nolinkurl" => "|!+\"/@*~$&^_<>-?".contains(mark),
+        _ => !mark.is_alphanumeric() && !mark.is_whitespace() && !matches!(mark, '\\' | '}'),
+    };
     let length = mark.len_utf8();
     let end = text[length..].find(mark);
+    if !is_mark || is_address && end.is_none() {
+        return None;
+    }
     let end = end.map_or(text.len(), |end| length + end + length);
     Some((from, from + end))
 }
@@ -488,8 +621,25 @@ fn hide(text: &str, to: &mut String) {
 
 /// Hide only the characters that are no commands in `alltt`.
 fn hide_signs(text: &str, to: &mut String) {
-    let is_text = |c| matches!(c, '$' | '%' | '&' | '#' | '^' | '_' | '~');
-    to.extend(text.chars().map(|c| if is_text(c) { sign(1) } else { c }));
+    to.extend(text.chars().map(|c| if is_sign(c) { sign(1) } else { c }));
+}
+
+fn is_sign(c: char) -> bool {
+    matches!(c, '$' | '%' | '&' | '#' | '^' | '_' | '~')
+}
+
+/// Hide the signs in the options of code, but not those in its caption, which is text.
+fn hide_values(options: &str, to: &mut String) {
+    let mut rest = options;
+    while !rest.is_empty() {
+        let end = end_of(rest, ',').map_or(rest.len(), |end| end + 1);
+        let (one, behind) = rest.split_at(end);
+        match one.split('=').next().unwrap_or_default().trim() {
+            "caption" | "title" => to.push_str(one),
+            _ => hide_signs(one, to),
+        }
+        rest = behind;
+    }
 }
 
 /// The signs by their bytes. None is a letter or a space.
@@ -516,6 +666,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // One example after the other.
     fn what_tex_does_not_read_is_covered() {
         for (text, covered) in [
             (r"a \verb|{%| {b}", r"a \verb~~~~ {b}"),
@@ -530,7 +681,7 @@ mod tests {
             // Here the `%` hides the braces.
             (r"\footnote{\url{a%b}}", r"\footnote{\url{a%b}}"),
             (r"{\small \url{a%b}}", r"{\small \url{~~~}}"),
-            (r"\newcommand\verb{a}", r"\newcommand\verb~~~"),
+            (r"\newcommand\verb{a}", r"\newcommand\verb{a}"),
             (r"% \verb|a|", r"% \verb|a|"),
             (
                 r"\begin{verbatim}1%\end{verbatim} {",
@@ -580,7 +731,36 @@ mod tests {
             (r"\textbf{a} {\url{b%c}}", r"\textbf{a} {\url{~~~}}"),
             (r"\begin{a}{\url{b%c}}", r"\begin{a}{\url{~~~}}"),
             (r"\item{\url{b%c}}", r"\item{\url{~~~}}"),
-            (r"\a[b]{\url{b%c}}", r"\a[b]{\url{b%c}}"),
+            (r"\a[b]{\url{b%c}}", r"\a[b]{\url{~~~}}"),
+            (r"\section[b]{\url{b%c}}", r"\section[b]{\url{b%c}}"),
+            (r"\emph{\url{b$c} \url{b%c}}", r"\emph{\url{b~c} \url{b%c}}"),
+            (
+                "\\MakeShortVerb \\|\n$a +b$ |$| \\DeleteShortVerb { \\| } $|$",
+                "\\MakeShortVerb \\|\n$a +b$ ~~~ \\DeleteShortVerb { \\| } $|$",
+            ),
+            (
+                "\\lstMakeShortInline[a=b] |$a +b$ |$|",
+                "\\lstMakeShortInline[a=b] |$a +b$ ~~~",
+            ),
+            (
+                "\\begin{lstlisting}[a={$,&}, caption={a_b}, c=$]\n$\\end{lstlisting}",
+                "\\begin{lstlisting}[a={~,~}, caption={a_b}, c=~]\n~\\end{lstlisting}",
+            ),
+            (r"\lstinline[a=b] |a $b| $", r"\lstinline[a=b] ~~~~~~ $"),
+            (r"\lstinline {a$} $", r"\lstinline {~~} $"),
+            (r"\url|a%$| \url {a%b} $", r"\url~~~~~ \url {~~~} $"),
+            (r"\let\address\url $a$", r"\let\address\url $a$"),
+            (r"\def\url#1{$#1$}", r"\def\url#1{$#1$}"),
+            (
+                "\\lstset{a=$, % {\n  b={{$}{a}}} $",
+                "\\lstset{a=~, % {\n  b={{~}{a}}} $",
+            ),
+            (r"\lstdefinestyle{a}{b=$} $", r"\lstdefinestyle{a}{b=~} $"),
+            (r"\catcode`$=12 \char`\$ $", r"\catcode`~=12 \char`\$ $"),
+            (
+                "\\specialcomment{note}{a}{b}\n\\begin{note}$\\end{note}",
+                "\\specialcomment{note}{a}{b}\n\\begin{note}$\\end{note}",
+            ),
             (
                 "\\begin{lstlisting}[a={b[0]}]\n{\n\\end{lstlisting} {",
                 "\\begin{lstlisting}[a={b[0]}]\n~\n\\end{lstlisting} {",
@@ -604,6 +784,16 @@ mod tests {
         ] {
             assert_eq!(cover(text), covered, "{text}");
         }
+    }
+
+    #[test]
+    fn a_mark_of_a_preamble_is_one_in_the_other_files() {
+        let marks = "\\MakeShortVerb{\\|}";
+        let mut covers = Covers::default();
+        covers.learn(&format!("{marks} |$|"));
+        assert_eq!(covers.cover("$|$"), "$|$");
+        covers.learn(&format!("\\usepackage{{shortvrb}}\n{marks}"));
+        assert_eq!(covers.cover("|$|"), "\u{1}\u{1}\u{1}");
     }
 
     #[test]

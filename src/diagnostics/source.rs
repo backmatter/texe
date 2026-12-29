@@ -283,6 +283,52 @@ impl<'a> Paper<'a> {
         })
     }
 
+    /// The place in a file up to a line that has the text which TeX shows as the
+    /// beginning of an argument. TeX has read it to the end of the paragraph or the
+    /// file, but it only shows the first words.
+    pub(super) fn shown(
+        &self,
+        file: &str,
+        shown: &str,
+        last: u32,
+        is_paragraph: bool,
+    ) -> Option<(u32, usize)> {
+        let text = text(self.names.project_root, file)?;
+        let lines = text.lines().collect::<Vec<_>>();
+        let short = shown.strip_suffix("\\ETC.");
+        let all = tokens(short.unwrap_or(shown)).replace('\n', "");
+        // What an engine shows of other characters is not what the source has.
+        let is_other = |(at, c): (usize, char)| !c.is_ascii() || all[at..].starts_with("^^");
+        let end = all.char_indices().find(|at| is_other(*at));
+        let words = &all[..end.map_or(all.len(), |(at, _)| at)];
+        let first = words.chars().next()?;
+        let is_whole = short.is_none() && end.is_none();
+        let fits = |number: usize, from: usize| {
+            let mut words = words.chars().peekable();
+            for (index, line) in lines[number..].iter().enumerate() {
+                let line = if index == 0 { &line[from..] } else { line };
+                let is_blank = line.trim().is_empty();
+                let line = tokens(if is_blank { "\\par" } else { code(line) });
+                for c in line.chars() {
+                    if words.peek().is_none() {
+                        // Here TeX has stopped.
+                        return !is_whole || is_paragraph && c == '\n';
+                    }
+                    if c != '\n' && words.next() != Some(c) {
+                        return false;
+                    }
+                }
+            }
+            words.peek().is_none()
+        };
+        let numbers = (0..lines.len().min(last as usize)).rev();
+        numbers.into_iter().find_map(|number| {
+            let mut places = lines[number].rmatch_indices(first).map(|(from, _)| from);
+            let from = places.find(|from| fits(number, *from))?;
+            Some((number as u32 + 1, from))
+        })
+    }
+
     /// The `%` of a comment that hides the end of so many open braces, of which this
     /// is the last one. And whether it can be meant as a character, as in `50%` and
     /// `50 %`.
@@ -291,10 +337,16 @@ impl<'a> Paper<'a> {
         file: &str,
         (number, brace): (u32, usize),
         open: usize,
+        is_read: bool,
     ) -> Option<(Span, bool)> {
-        let line = self.line(file, number)?;
-        let text = code(&line);
-        let from = text.len();
+        // What TeX has read as text is no address or code, whatever it looks like.
+        let line = if is_read {
+            self.written(file, number)?
+        } else {
+            self.line(file, number)?
+        };
+        let from = brace + code(line.get(brace..)?).len();
+        let text = &line[..from];
         let (mut open, mut depth) = (open, 0);
         for c in line[from..].chars() {
             match c {
@@ -343,6 +395,23 @@ impl<'a> Paper<'a> {
         found.sort();
         found
     }
+}
+
+/// A text without the spaces, which TeX shows in other places, and with one `#` for
+/// each pair. A line feed stands for the end of a paragraph.
+fn tokens(text: &str) -> String {
+    let mut found = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let name = command(rest).filter(|name| *name == "\\par");
+        rest = &rest[name.map_or(c.len_utf8(), str::len)..];
+        if name.is_some() {
+            found.push('\n');
+        } else if !c.is_whitespace() && (c != '#' || !found.ends_with('#')) {
+            found.push(c);
+        }
+    }
+    found
 }
 
 /// Where the lines of a text begin.

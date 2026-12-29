@@ -5,6 +5,10 @@ use crate::diagnostics::source::command;
 use crate::diagnostics::structure::{LINES, Point as Place, Structure};
 use crate::diagnostics::{Diagnostic, Paper, Span, packages};
 
+/// For something that is outside of a formula only because TeX pairs the `$` in
+/// another way than the author.
+const LOOK_FOR_DOLLAR: &str = "look for a `$` without a partner in this paragraph";
+
 /// An error as the log has it.
 #[derive(Debug, Default)]
 struct Fact {
@@ -21,6 +25,9 @@ struct Fact {
     inside: String,
     /// The files of the paper that TeX had read until then.
     read: Vec<String>,
+    /// The beginning of the argument or text that has no end, as TeX shows it behind
+    /// `Runaway argument?`.
+    open: Option<String>,
 }
 
 /// Where an error is in the paper.
@@ -64,7 +71,24 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
     let lines = log.lines().collect::<Vec<_>>();
     let mut facts: Vec<Fact> = Vec::new();
     let mut index = 0;
+    let mut open = None;
     while index < lines.len() {
+        if let Some(what) = lines[index].strip_prefix("Runaway ") {
+            // The text is no part of the log, whatever parentheses it has.
+            let rest = lines[index + 1..].iter().take(5);
+            let text =
+                rest.take_while(|line| file_and_line(line).is_none() && !line.starts_with('!'));
+            let text = text.copied().collect::<Vec<_>>();
+            index += 1 + text.len();
+            let text = text.join(" ");
+            // Only an argument has its brace, and a definition its parameters.
+            open = Some(match text.split_once("->") {
+                Some((_, text)) if what.starts_with("definition") => format!("{{{text}"),
+                _ if what.starts_with("text") => format!("{{{text}"),
+                _ => text,
+            });
+            continue;
+        }
         let Some((mut fact, mut next)) = begin(&lines, index) else {
             files.read(lines[index]);
             index += 1;
@@ -72,6 +96,7 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
         };
         fact.inside = files.current().to_string();
         fact.read.clone_from(&files.seen);
+        fact.open = open.take();
         // Behind the message come advice and the context, each up to a pair of
         // lines that show how far TeX has read.
         let mut context = Vec::new();
@@ -400,7 +425,13 @@ impl Words<'_> {
             "File ended",
             "job aborted",
         ];
+        // An argument without its `}` is a mistake of its own.
+        let is_argument = || {
+            let is_scan = text.starts_with("Paragraph ended") || text.starts_with("File ended");
+            is_scan && self.opened().is_some_and(|(.., is_brace)| is_brace)
+        };
         if is_open.iter().any(|start| text.starts_with(start))
+            && !is_argument()
             && let Some(found) = self.mistake()
         {
             return Some(found);
@@ -936,7 +967,6 @@ impl Words<'_> {
     fn math(&self) -> Diagnostic {
         let read = self.fact.source.as_deref().unwrap_or_default().trim_end();
         let help = "close the formula in the same paragraph, or write `\\$` for a dollar sign";
-        let open = self.here().and_then(|at| self.structure.unclosed_math(at));
         // The last command, of which TeX can have read the argument already, as
         // in `\frac12`.
         let last = self.last_command();
@@ -944,8 +974,12 @@ impl Words<'_> {
         let name = from.and_then(|from| command(&read[from..]));
         let name = name.filter(|name| last.is_some() && packages::is_math(&name[1..]));
         let is_at_name = name.is_some_and(|name| read.ends_with(name));
-        // TeX has just read the character or the command that needs a formula.
+        // TeX has just read the character or the command that needs a formula, so it is
+        // in none, whatever the source looks like.
         let sign = ["_", "^"].into_iter().find(|sign| read.ends_with(sign));
+        let is_text = is_at_name || sign.is_some();
+        let open = self.here().filter(|_| !is_text);
+        let open = open.and_then(|at| self.structure.unclosed_math(at));
         let script = match sign {
             Some(sign) => Some((sign, self.back(sign))),
             None if is_at_name => None,
@@ -962,9 +996,8 @@ impl Words<'_> {
             )
             .at(here.clone(), "this text is not in a formula");
             // With one `$` too few, the formula has the wrong end.
-            let line = here.as_ref().map(|here| here.line);
-            if line.is_some_and(|line| self.structure.is_shifted(line)) {
-                return found.help("look for a `$` without a partner in this paragraph");
+            if self.here().is_some_and(|at| self.is_shifted(at)) {
+                return found.help(LOOK_FOR_DOLLAR);
             }
             return found
                 .help(format!(
@@ -986,16 +1019,21 @@ impl Words<'_> {
             let mut letters = line.char_indices();
             Some((span.line, letters.nth(span.column as usize - 1)?.0))
         });
-        let is_text = at.or(self.here()).is_some_and(|at| {
-            !self.structure.is_math(at) || self.structure.is_in_text_argument(at)
-        });
+        let is_text = is_text
+            || at.or(self.here()).is_some_and(|at| {
+                !self.structure.is_math(at) || self.structure.is_in_text_argument(at)
+            });
         match name.filter(|_| is_text) {
-            Some(name) => Diagnostic::error(
-                "math-outside-math-mode",
-                format!("`{name}` only works in a formula"),
-            )
-            .at(last, "this text is not in a formula")
-            .help("put the formula between `$` and `$`, or `\\[` and `\\]`"),
+            Some(name) => {
+                let help = "put the formula between `$` and `$`, or `\\[` and `\\]`";
+                let is_shifted = self.here().is_some_and(|at| self.is_shifted(at));
+                Diagnostic::error(
+                    "math-outside-math-mode",
+                    format!("`{name}` only works in a formula"),
+                )
+                .at(last, "this text is not in a formula")
+                .help(if is_shifted { LOOK_FOR_DOLLAR } else { help })
+            }
             None => Diagnostic::error(
                 "math-mode-mismatch",
                 "a formula begins or ends where TeX does not expect it",
@@ -1005,6 +1043,12 @@ impl Words<'_> {
                  works in a formula or only outside of one",
             ),
         }
+    }
+
+    /// Whether text can be outside of a formula because a `$` is missing before it. TeX
+    /// was in the text, so the source must have pairs of `$` before this place.
+    fn is_shifted(&self, at: Place) -> bool {
+        self.structure.is_shifted(at.0) && !self.structure.is_math(at)
     }
 
     /// With more than one `$` in the paragraph, only the author knows which of
@@ -1241,22 +1285,17 @@ impl Words<'_> {
     /// Without a proof in the source, the words of TeX say more.
     fn unclosed(&self, user: Option<&str>, paragraph: bool) -> Option<Diagnostic> {
         let at = self.point?;
-        let mut file = at.file.clone();
-        let mut open = self.structure.open_braces(at.line);
-        if paragraph {
-            // The argument has begun in the paragraph that ends here.
-            let from = self.structure.paragraph(at.line);
-            open.retain(|((line, _), _)| *line >= from);
-        } else if open.is_empty() {
-            // TeX notices the end of a file when it is back in the one before.
-            let files = self.fact.read.iter().rev();
-            let mut files = files.map(|file| {
-                let open = Structure::new(self.paper, file).open_braces(u32::MAX);
-                (file.clone(), open)
-            });
-            if let Some(found) = files.find(|(_, open)| !open.is_empty()) {
-                (file, open) = found;
-            }
+        let Some((file, begin, is_brace)) = self.opened() else {
+            // TeX has read no brace of the source here.
+            return self.wrong_columns(user);
+        };
+        // This is what TeX has read, and the others are around it.
+        let last = if file == at.file { at.line } else { u32::MAX };
+        let mut open = Structure::new(self.paper, &file).open_braces(last);
+        open.retain(|(brace, _)| *brace >= begin);
+        if is_brace && open.first().is_none_or(|(brace, _)| *brace != begin) {
+            // The source seems to have an end of it, so it says nothing about it.
+            open = vec![(begin, None)];
         }
         // The user can be something inside of LaTeX.
         let mut braces = open.iter().rev();
@@ -1265,8 +1304,9 @@ impl Words<'_> {
             return self.wrong_columns(user);
         };
         // A comment can hide the end of a brace while another one stays open.
-        let comment = self.paper.hiding(&file, found.0, open.len());
-        let is_hidden = |brace| comment.is_none() && self.paper.hiding(&file, brace, 1).is_some();
+        let comment = self.paper.hiding(&file, found.0, open.len(), is_brace);
+        let is_hidden =
+            |brace| comment.is_none() && self.paper.hiding(&file, brace, 1, is_brace).is_some();
         let structure = Structure::new(self.paper, &file);
         let taken = structure.taken_brace(found.0);
         let taken = taken.filter(|(brace, _)| !is_hidden(*brace));
@@ -1314,6 +1354,22 @@ impl Words<'_> {
         } else {
             "add the missing `}`"
         }))
+    }
+
+    /// The file and the place where TeX has begun to read what it has not found the end
+    /// of: at a `{`, or behind a command, so that no brace before it matters.
+    fn opened(&self) -> Option<(String, Place, bool)> {
+        let at = self.point?;
+        let shown = self.fact.open.as_deref()?.trim();
+        let is_paragraph = self.fact.text.starts_with("Paragraph");
+        // TeX notices the end of a file when it is back in the one before.
+        let others = self.fact.read.iter().rev();
+        let others = others.filter(|file| !is_paragraph && **file != at.file);
+        std::iter::once(&at.file).chain(others).find_map(|file| {
+            let last = if *file == at.file { at.line } else { u32::MAX };
+            let found = self.paper.shown(file, shown, last, is_paragraph)?;
+            Some((file.clone(), found, shown.starts_with('{')))
+        })
     }
 
     /// `\cline{2}` without its last column.

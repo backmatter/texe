@@ -114,6 +114,8 @@ Text.
 \end{document}
 --- log of pdflatex, xelatex, lualatex
 (./main.tex
+Runaway argument?
+ x &= 1 \\
 ./main.tex:6: Paragraph ended before \align was complete.
 <to be read again>
                    \par
@@ -153,6 +155,8 @@ Next paragraph.
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{bold text here. \par Next paragraph. \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -169,6 +173,8 @@ unclosed-brace main.tex:4:13 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{bold text here. \par Next paragraph. \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -235,6 +241,8 @@ b & 2 \\
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+2\@nil  b & 2 \\ \end {tabular} \end {document}
 ! File ended while scanning use of \@cline.
 <inserted text>
                 \par
@@ -250,6 +258,8 @@ wrong-argument main.tex:5:1 `\cline` needs a first and a last column
   help: write both, such as `\cline{2-3}` or `\cline{2-2}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+2\@nil  b & 2 \\ \end {tabular} \end {document}
 ! File ended while scanning use of \@cline.
 <inserted text>
                 \par
@@ -409,6 +419,8 @@ and so on.
 \end{document}
 --- log of pdflatex, xelatex, lualatex
 (./main.tex
+Runaway argument?
+ x &= 1 \\ y &= 2 and so on.
 ./main.tex:8: Paragraph ended before \align was complete.
 <to be read again>
                    \par
@@ -1092,6 +1104,8 @@ Next.
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{100\par Next. \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -1109,6 +1123,8 @@ unclosed-brace main.tex:3:12 the argument of `\textbf` is never closed
   fix: show the character with `\%` at 3:12
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{100\par Next. \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -1391,6 +1407,8 @@ More.
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{Introduction \par Some text. \par \section {Next} More. \end {docume\ETC.
 ! File ended while scanning use of \@xdblarg.
 <inserted text>
                 \par
@@ -1407,6 +1425,8 @@ unclosed-brace main.tex:3:9 the argument of `\section` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{Introduction \par Some text. \par \section {Next} More. \end {docume\ETC.
 ! File ended while scanning use of \@xdblarg.
 <inserted text>
                 \par
@@ -1454,6 +1474,8 @@ End.
 --- log of pdflatex, xelatex, lualatex
 (./main.tex
 (./chapters/one.tex
+Runaway argument?
+{word command.
 ./main.tex:3: File ended while scanning use of \emph .
 <inserted text>
                 \par
@@ -1669,6 +1691,8 @@ Text.
 \end{document}
 --- log of pdflatex, xelatex, lualatex
 (./main.tex
+Runaway argument?
+ a &= 1 \\ b &= 2 and so on.
 ./main.tex:9: Paragraph ended before \align was complete.
 <to be read again>
                    \par
@@ -1717,6 +1741,8 @@ Text.
 \end{document}
 --- log of pdflatex, xelatex, lualatex
 (./main.tex
+Runaway argument?
+ a &= \frac {1}{n \\ b &= 2 \end {align}
 ./main.tex:8: Paragraph ended before \align was complete.
 <to be read again>
                    \par
@@ -1738,6 +1764,8 @@ unclosed-brace main.tex:5:16 the argument of `\frac` does not end in its paragra
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{\begin {tabular}{l} \textbf {a \\ \end {tabular}} \end {document}
 ! File ended while scanning use of \Gscale@box@dd.
 <inserted text>
                 \par
@@ -1754,6 +1782,8 @@ unclosed-brace main.tex:6:12 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{\begin {tabular}{l} \textbf {a \\ \end {tabular}} \end {document}
 ! File ended while scanning use of \Gscale@box@dd.
 <inserted text>
                 \par
@@ -2306,6 +2336,8 @@ y = 2
 \end{document}
 --- log of pdflatex, xelatex, lualatex
 (./main.tex
+Runaway argument?
+ x = 1
 ./main.tex:7: Paragraph ended before \align was complete.
 <to be read again>
                    \par
@@ -2371,6 +2403,8 @@ y &= \textbf{a
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+ \lp x \right ) &= 1 \\ y &= \textbf {a \end {align} \end {document}
 ! File ended while scanning use of \align.
 <inserted text>
                 \par
@@ -2387,6 +2421,8 @@ unclosed-brace main.tex:7:13 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+ \lp x \right ) &= 1 \\ y &= \textbf {a \end {align} \end {document}
 ! File ended while scanning use of \align.
 <inserted text>
                 \par
@@ -2490,6 +2526,8 @@ l.3 \verb*§
 latex-error main.tex:3:1 invalid UTF-8 byte "A7
 --- log of xelatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2506,6 +2544,8 @@ unclosed-brace main.tex:4:8 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2529,6 +2569,8 @@ y = 2
 \end{document}
 --- log of pdflatex, xelatex, lualatex
 (./main.tex
+Runaway argument?
+ x = 1
 ./main.tex:6: Paragraph ended before \align was complete.
 <to be read again>
                    \par
@@ -2550,6 +2592,8 @@ world
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2566,6 +2610,8 @@ unclosed-brace main.tex:3:43 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2586,6 +2632,8 @@ world
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2602,6 +2650,8 @@ unclosed-brace main.tex:3:8 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2622,6 +2672,8 @@ world
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2638,6 +2690,8 @@ unclosed-brace main.tex:3:15 the argument of `\textbf` is never closed
   help: put the `}` before the comment
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2807,6 +2861,8 @@ y = 2
 \end{document}
 --- log of pdflatex, xelatex, lualatex
 (./main.tex
+Runaway argument?
+ x = 1
 ./main.tex:7: Paragraph ended before \align was complete.
 <to be read again>
                    \par
@@ -2837,6 +2893,8 @@ y = 2
 \end{document}
 --- log of pdflatex, xelatex, lualatex
 (./main.tex
+Runaway argument?
+ x = 1
 ./main.tex:12: Paragraph ended before \align was complete.
 <to be read again>
                    \par
@@ -2859,6 +2917,8 @@ world
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2875,6 +2935,8 @@ unclosed-brace main.tex:4:33 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{hello \par world \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -2896,6 +2958,8 @@ world
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{See \url {https://a.eu/b\par world \end {document}
 ! File ended while scanning use of \@footnotetext.
 <inserted text>
                 \par
@@ -2913,6 +2977,8 @@ unclosed-brace main.tex:4:38 the argument of `\url` is never closed
   fix: show the character with `\%` at 4:38
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{See \url {https://a.eu/b\par world \end {document}
 ! File ended while scanning use of \@footnotetext.
 <inserted text>
                 \par
@@ -2937,6 +3003,8 @@ a & b \\
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+2\@nil  \end {tabular} \end {document}
 ! File ended while scanning use of \@cline.
 <inserted text>
                 \par
@@ -2952,6 +3020,8 @@ wrong-argument main.tex:7:1 `\cline` needs a first and a last column
   help: write both, such as `\cline{2-3}` or `\cline{2-2}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+2\@nil  \end {tabular} \end {document}
 ! File ended while scanning use of \@cline.
 <inserted text>
                 \par
@@ -2974,6 +3044,8 @@ Next.
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{Introduction \par Next. \end {document}
 ! File ended while scanning use of \@xdblarg.
 <inserted text>
                 \par
@@ -2990,6 +3062,8 @@ unclosed-brace main.tex:6:9 the argument of `\section` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{Introduction \par Next. \end {document}
 ! File ended while scanning use of \@xdblarg.
 <inserted text>
                 \par
@@ -3015,6 +3089,8 @@ Next.
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{Intro \par Next. \end {document}
 ! File ended while scanning use of \@xdblarg.
 <inserted text>
                 \par
@@ -3031,6 +3107,8 @@ unclosed-brace main.tex:8:9 the argument of `\section` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{Intro \par Next. \end {document}
 ! File ended while scanning use of \@xdblarg.
 <inserted text>
                 \par
@@ -3055,6 +3133,8 @@ after
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{unclosed \par after \end {myproof} \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -3071,6 +3151,8 @@ unclosed-brace main.tex:6:8 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{unclosed \par after \end {myproof} \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -3140,6 +3222,8 @@ Next.
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{Intro \par Next. \end {document}
 ! File ended while scanning use of \@xdblarg.
 <inserted text>
                 \par
@@ -3156,6 +3240,8 @@ unclosed-brace main.tex:9:9 the argument of `\section` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{Intro \par Next. \end {document}
 ! File ended while scanning use of \@xdblarg.
 <inserted text>
                 \par
@@ -3232,6 +3318,8 @@ after \fi
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{real unclosed \par after \fi \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -3248,6 +3336,8 @@ unclosed-brace main.tex:3:52 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{real unclosed \par after \fi \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -3269,6 +3359,8 @@ next
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{oops \par next \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -3285,6 +3377,8 @@ unclosed-brace main.tex:4:8 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{oops \par next \end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -3307,6 +3401,8 @@ unclosed-brace main.tex:4:8 the argument of `\textbf` is never closed
 \end{document}
 --- log of pdflatex, xelatex
 (./main.tex
+Runaway argument?
+{oops^^M^^M\end {alltt}^^M\end {document}^^M
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -3323,6 +3419,11 @@ unclosed-brace main.tex:5:8 the argument of `\textbf` is never closed
   help: add the missing `}`
 --- log of lualatex
 (./main.tex
+Runaway argument?
+{oops
+
+\end {alltt}
+\end {document}
 ! File ended while scanning use of \textbf .
 <inserted text>
                 \par
@@ -3332,3 +3433,432 @@ unclosed-brace main.tex:5:8 the argument of `\textbf` is never closed
   here: this `{` has no matching `}`
   main.tex:8:1: TeX has read up to here
   help: add the missing `}`
+
+=== markwithspace
+--- main.tex
+\documentclass{article}
+\usepackage{shortvrb}
+\begin{document}
+\MakeShortVerb \|
+Here is $a +b$ and |x_1|.
+Also \alpha.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:6: Missing $ inserted.
+<inserted text>
+                $
+l.6 Also \alpha
+               .
+--- says
+math-outside-math-mode main.tex:6:6 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== unmarkwithspace
+--- main.tex
+\documentclass{article}
+\usepackage{shortvrb}
+\begin{document}
+\MakeShortVerb{\|}
+Inline |a_b| code.
+\DeleteShortVerb \|
+Let $P(A | B) = 1$ and \alpha.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:7: Missing $ inserted.
+<inserted text>
+                $
+l.7 Let $P(A | B) = 1$ and \alpha
+                                 .
+--- says
+math-outside-math-mode main.tex:7:24 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== listingmark
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+\lstMakeShortInline[columns=fixed] |
+Here is $a +b$ and |x_1|.
+Also \alpha.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:6: Missing $ inserted.
+<inserted text>
+                $
+l.6 Also \alpha
+               .
+--- says
+math-outside-math-mode main.tex:6:6 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== escapecharacter
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+\begin{lstlisting}[escapechar=$]
+int x = 0;
+\end{lstlisting}
+And here is \alpha in text.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:7: Missing $ inserted.
+<inserted text>
+                $
+l.7 And here is \alpha
+                       in text.
+--- says
+math-outside-math-mode main.tex:7:13 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== listingwords
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+\begin{lstlisting}[otherkeywords={$,&,_}]
+int x = 0;
+\end{lstlisting}
+And here is \alpha in text.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:7: Missing $ inserted.
+<inserted text>
+                $
+l.7 And here is \alpha
+                       in text.
+--- says
+math-outside-math-mode main.tex:7:13 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== inlinewithspace
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+Run \lstinline[language=bash] |echo $HOME| first.
+Then \alpha.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+l.5 Then \alpha
+               .
+--- says
+math-outside-math-mode main.tex:5:6 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== addressinbars
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+See \url|https://example.com/$x| here.
+And \alpha outside math.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+l.5 And \alpha
+               outside math.
+--- says
+math-outside-math-mode main.tex:5:5 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== addressinbarsgroup
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+{\small \url|https://example.com/a%20b|}
+
+\section{Intro
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{Intro \end {document}
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:6:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{Intro \end {document}
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:6:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+
+=== addresswithspace
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+{\small \url {https://example.com/a%20b}}
+
+\section{Intro
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{Intro \end {document}
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:6:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{Intro \end {document}
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:6:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+
+=== endafteraddress
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\newcommand{\finish}{\url{https://example.com} \end{document}}
+\begin{document}
+\textbf{unclosed
+
+Next paragraph.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{unclosed \par Next paragraph. \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:5:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:8:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{unclosed \par Next paragraph. \end {document}
+! File ended while scanning use of \textbf .
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:5:8 the argument of `\textbf` is never closed
+  here: this `{` has no matching `}`
+  main.tex:8:1: TeX has read up to here
+  help: add the missing `}`
+
+=== captionwithaddress
+--- main.tex
+\documentclass{article}
+\usepackage{listings,url}
+\begin{document}
+\begin{figure}
+\caption{Use \lstinline{foo} and \url{https://example.com/a%20b}}
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{Use \lstinline {foo} and \url {https://example.com/a\end {figure} \end \ETC.
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:5:60 the argument of `\url` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:5:38: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 5:60
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{Use \lstinline {foo} and \url {https://example.com/a\end {figure} \end \ETC.
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:5:60 the argument of `\url` is never closed
+  here: this `%` begins a comment, which hides the `}`
+  main.tex:5:38: the `{` without a `}`
+  help: write `\%` for the character itself
+  fix: show the character with `\%` at 5:60
+
+=== rootwithoption
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+$x^\sqrt[n]2$
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing { inserted.
+<to be read again>
+                   \let
+l.4 $x^\sqrt
+            [n]2$
+--- says
+missing-left-brace main.tex:4:4 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== specialcomment
+--- main.tex
+\documentclass{article}
+\usepackage{comment}
+\begin{document}
+\specialcomment{note}{\begin{quote}}{\end{quote}}
+\begin{note}\textbf{unclosed
+
+Next.\end{note}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+! File ended while scanning use of \next.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+latex-error main.tex:8:1 file ended while scanning use of \next
+--- log of lualatex
+(./main.tex
+Runaway argument?
+! File ended while scanning use of \next.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+latex-error main.tex:8:1 file ended while scanning use of \next
+
+=== skipwithgroup
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\begin{document}
+a\medskip{\small \url{https://example.com/a%20b}}
+
+\section{Intro
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+Runaway argument?
+{Intro \end {document}
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+
+I suspect you have forgotten a `}', causing me
+to read past where you wanted me to stop.
+I'll try to recover; but if the error is serious,
+you'd better type `E' or `X' now and fix your file.
+--- says
+unclosed-brace main.tex:6:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+--- log of lualatex
+(./main.tex
+Runaway argument?
+{Intro \end {document}
+! File ended while scanning use of \@xdblarg.
+<inserted text>
+                \par
+<*> main.tex
+--- says
+unclosed-brace main.tex:6:9 the argument of `\section` is never closed
+  here: this `{` has no matching `}`
+  main.tex:7:1: TeX has read up to here
+  help: add the missing `}`
+
+=== listingsettings
+--- main.tex
+\documentclass{article}
+\usepackage{listings}
+\begin{document}
+\lstset{escapechar=$}
+Here is \alpha.
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+l.5 Here is \alpha
+                  .
+--- says
+math-outside-math-mode main.tex:5:9 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
