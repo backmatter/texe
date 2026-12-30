@@ -281,6 +281,144 @@ fn arguments(name: &str) -> (&'static [&'static str], usize) {
     }
 }
 
+/// How many arguments a common command has, so that a `{` behind them is a group.
+pub(super) fn arity(name: &str) -> usize {
+    const TWO: [&str; 9] = [
+        "\\frac",
+        "\\dfrac",
+        "\\tfrac",
+        "\\cfrac",
+        "\\binom",
+        "\\dbinom",
+        "\\tbinom",
+        "\\overset",
+        "\\underset",
+    ];
+    const ONE: [&str; 38] = [
+        "\\acute",
+        "\\bar",
+        "\\bm",
+        "\\boldsymbol",
+        "\\breve",
+        "\\caption",
+        "\\check",
+        "\\cite",
+        "\\ddot",
+        "\\dot",
+        "\\emph",
+        "\\footnote",
+        "\\grave",
+        "\\hat",
+        "\\label",
+        "\\mathbb",
+        "\\mathbf",
+        "\\mathcal",
+        "\\mathfrak",
+        "\\mathit",
+        "\\mathrm",
+        "\\mathsf",
+        "\\mathtt",
+        "\\mbox",
+        "\\operatorname",
+        "\\overline",
+        "\\ref",
+        "\\sqrt",
+        "\\text",
+        "\\textbf",
+        "\\textit",
+        "\\textrm",
+        "\\texttt",
+        "\\tilde",
+        "\\underline",
+        "\\vec",
+        "\\widehat",
+        "\\widetilde",
+    ];
+    if ONE.contains(&name) {
+        1
+    } else if TWO.contains(&name) {
+        2
+    } else {
+        usize::MAX
+    }
+}
+
+/// The last `{` that is still open where a formula ends, if TeX has stopped there, or
+/// else in the formula that it reads.
+pub(super) fn open_in_formula(
+    pieces: &[Piece],
+    at: Point,
+    user: impl Fn(usize) -> Option<String>,
+) -> Option<(Point, Option<String>)> {
+    // The formulas around a piece, each with its first sign and its open braces.
+    let mut formulas: Vec<(&str, Vec<usize>)> = Vec::new();
+    let read = pieces.iter().take_while(|piece| piece.at < at).count();
+    // The braces that have been open at the end of the last formula.
+    let mut ended: Option<usize> = None;
+    for (index, piece) in pieces[..read].iter().enumerate() {
+        let is_last = index + 1 == read;
+        let (mark, begins) = match (&piece.kind, &*piece.text) {
+            (Kind::Blank, _) => {
+                formulas.clear();
+                ended = None;
+                continue;
+            }
+            (Kind::BraceOpen, _) => {
+                if let Some((_, braces)) = formulas.last_mut() {
+                    braces.push(index);
+                }
+                ended = None;
+                continue;
+            }
+            (Kind::BraceClose, _) => {
+                // TeX has read the argument behind the formula up to this one.
+                if is_last && let Some(brace) = ended {
+                    return Some((pieces[brace].at, user(brace)));
+                }
+                // A formula that has begun in this argument has no end in it.
+                while let Some((_, braces)) = formulas.last_mut() {
+                    if braces.pop().is_some() {
+                        break;
+                    }
+                    formulas.pop();
+                }
+                ended = None;
+                continue;
+            }
+            (Kind::Begin(name), _) if is_formula(name) => (&**name, true),
+            (Kind::End(name), _) if is_formula(name) => (&**name, false),
+            (Kind::Math, "\\(" | "\\[") => (&*piece.text, true),
+            (Kind::Math, "\\)") => ("\\(", false),
+            (Kind::Math, "\\]") => ("\\[", false),
+            (Kind::Math, mark) => {
+                // In a brace, it begins another formula, as in `\mbox{$x$}`, if TeX
+                // has not stopped at it.
+                let open = formulas.last();
+                let is_end = open
+                    .is_some_and(|(open, braces)| *open == mark && (braces.is_empty() || is_last));
+                (mark, !is_end)
+            }
+            _ => {
+                ended = None;
+                continue;
+            }
+        };
+        if begins {
+            formulas.push((mark, Vec::new()));
+            ended = None;
+            continue;
+        }
+        // Another end is a mistake of its own.
+        ended = match formulas.pop() {
+            Some((open, braces)) if open == mark => braces.last().copied(),
+            _ => None,
+        };
+    }
+    let open = formulas.last().and_then(|(_, braces)| braces.last());
+    let brace = ended.or(open.copied())?;
+    Some((pieces[brace].at, user(brace)))
+}
+
 /// What a file is made of, with the questions that errors are about.
 pub(super) struct Structure<'s> {
     paper: &'s Paper<'s>,
@@ -627,20 +765,31 @@ impl<'s> Structure<'s> {
         None
     }
 
+    /// The command that the argument at a brace belongs to.
+    pub fn user_at(&self, brace: Point) -> Option<String> {
+        let mut pieces = self.pieces.iter();
+        self.user_of(pieces.position(|piece| piece.at == brace)?)
+    }
+
     /// The command that the argument at a brace belongs to. Other arguments and
     /// a star can stand between them.
     fn user_of(&self, brace: usize) -> Option<String> {
         let mut index = brace;
+        let mut arguments_before = 0;
         loop {
             index = index.checked_sub(1)?;
             let piece = &self.pieces[index];
             let begins = match &*piece.text {
-                "}" => "{",
+                "}" => {
+                    arguments_before += 1;
+                    "{"
+                }
                 "]" => "[",
                 "*" => continue,
                 _ if piece.kind == Kind::Command => {
                     let is_word = piece.text.ends_with(|c: char| c.is_ascii_alphabetic());
-                    return is_word.then(|| piece.text.clone());
+                    let is_argument = arguments_before < arity(&piece.text);
+                    return (is_word && is_argument).then(|| piece.text.clone());
                 }
                 _ => return None,
             };
@@ -696,72 +845,6 @@ impl<'s> Structure<'s> {
         (!self.has_end(open.at, &open.text)).then_some((span, &open.text))
     }
 
-    /// The first `_` or `^` in the text of the paragraph up to a place. TeX
-    /// stops at it, but reads an argument to its end before that.
-    pub fn script_in_text(&self, at: Point) -> Option<(&str, Span)> {
-        const TEXTS: [&str; 20] = [
-            "\\resizebox",
-            "\\scalebox",
-            "\\caption",
-            "\\title",
-            "\\textcolor",
-            "\\multicolumn",
-            "\\multirow",
-            "\\mbox",
-            "\\emph",
-            "\\textbf",
-            "\\textit",
-            "\\texttt",
-            "\\textsc",
-            "\\textsf",
-            "\\underline",
-            "\\section",
-            "\\subsection",
-            "\\subsubsection",
-            "\\paragraph",
-            "\\footnote",
-        ];
-        // The author can have made them characters like others.
-        if self.paper.has_plain_scripts() {
-            return None;
-        }
-        let from = self.paragraph(at.0);
-        let pieces = self.pieces.iter().enumerate();
-        let pieces = pieces.skip_while(|(_, piece)| piece.at.0 < from);
-        let mut texts = Vec::new();
-        for (index, piece) in pieces.take_while(|(_, piece)| piece.at < at) {
-            match piece.kind {
-                Kind::BraceOpen => {
-                    let user = self.user_of(index);
-                    // Others before the text are a color, a size or a number.
-                    let is_text =
-                        |user: String| TEXTS.contains(&&*user) && !self.has_next_argument(index);
-                    texts.push(user.is_none_or(is_text));
-                }
-                Kind::BraceClose => drop(texts.pop()),
-                Kind::Script if texts.iter().all(|text| *text) && !self.is_math(piece.at) => {
-                    return Some((&piece.text, self.span(piece.at, 1)?));
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-
-    /// Whether another argument follows that of a brace.
-    fn has_next_argument(&self, brace: usize) -> bool {
-        let mut depth = 0;
-        let mut rest = self.pieces[brace..].iter().skip_while(|piece| {
-            match piece.kind {
-                Kind::BraceOpen => depth += 1,
-                Kind::BraceClose => depth -= 1,
-                _ => {}
-            }
-            depth > 0
-        });
-        rest.nth(1).is_some_and(|next| next.kind == Kind::BraceOpen)
-    }
-
     /// How many `$` the paragraph around a line has.
     pub fn dollars(&self, line: u32) -> usize {
         let from = self.paragraph(line);
@@ -788,9 +871,21 @@ impl<'s> Structure<'s> {
         }
     }
 
-    /// Whether a place is in an argument whose text is no formula, also if the
-    /// command is in one: `$\mbox{a}$`.
+    /// Whether something that needs a formula is wrong at a place.
+    pub fn is_text(&self, at: Point) -> bool {
+        let in_argument = self.signs_in_text_argument(at);
+        in_argument.map_or_else(|| !self.is_math(at), |signs| signs % 2 == 0)
+    }
+
+    /// Whether a place is in the text of such an argument.
     pub fn is_in_text_argument(&self, at: Point) -> bool {
+        self.signs_in_text_argument(at)
+            .is_some_and(|signs| signs % 2 == 0)
+    }
+
+    /// How many signs begin or end a formula before a place in an argument whose text is
+    /// no formula, also if the command is in one: `$\mbox{a}$`.
+    fn signs_in_text_argument(&self, at: Point) -> Option<usize> {
         const TEXTS: [&str; 6] = [
             "\\mbox",
             "\\fbox",
@@ -800,7 +895,7 @@ impl<'s> Structure<'s> {
             "\\caption",
         ];
         const STYLES: [&str; 2] = ["\\textcolor", "\\textstyle"];
-        let mut depth = 0;
+        let (mut depth, mut signs) = (0, 0);
         let before = self.pieces.iter().enumerate();
         let before = before.take_while(|(_, piece)| piece.at < at);
         let before = before.collect::<Vec<_>>();
@@ -809,18 +904,22 @@ impl<'s> Structure<'s> {
                 Kind::BraceClose => depth += 1,
                 Kind::BraceOpen if depth > 0 => depth -= 1,
                 Kind::BraceOpen => {
-                    return self.user_of(index).is_some_and(|user| {
-                        let user = &*user;
-                        TEXTS.contains(&user)
-                            || user.starts_with("\\text") && !STYLES.contains(&user)
-                    });
+                    let user = self.user_of(index).unwrap_or_default();
+                    if user == "\\ensuremath" {
+                        return Some(1);
+                    }
+                    let is_text = TEXTS.contains(&&*user)
+                        || user.starts_with("\\text") && !STYLES.contains(&&*user);
+                    if is_text {
+                        return Some(signs);
+                    }
                 }
-                Kind::Math if depth == 0 => return false,
-                Kind::Blank => return false,
+                Kind::Math if depth == 0 => signs += 1,
+                Kind::Blank => return None,
                 _ => {}
             }
         }
-        false
+        None
     }
 
     /// Whether a `$` is missing in the paragraph around a line, or one is too
@@ -828,6 +927,11 @@ impl<'s> Structure<'s> {
     /// formulas for text.
     pub fn is_shifted(&self, line: u32) -> bool {
         self.dollars(line) % 2 == 1
+    }
+
+    /// A `{` that is still open where the last formula up to a place ends.
+    pub fn open_in_formula(&self, at: Point) -> Option<(Point, Option<String>)> {
+        open_in_formula(&self.pieces, at, |brace| self.user_of(brace))
     }
 
     /// Whether the author has begun a formula before a place.
@@ -862,20 +966,6 @@ impl<'s> Structure<'s> {
         is_bare.then(|| (table.name.clone(), span))
     }
 
-    /// The script before a place that starts with a command, such as the one of
-    /// `x^\sqrt{2}`: its mark, the command and the place of this.
-    pub fn bare_script(&self, at: Point) -> Option<(&str, &str, Span)> {
-        let before = self.pieces.iter().take_while(|piece| piece.at < at);
-        let before = before.collect::<Vec<_>>();
-        let index = before
-            .iter()
-            .rposition(|piece| piece.kind == Kind::Script)?;
-        let command = before.get(index + 1)?;
-        let is_near = command.kind == Kind::Command && command.at.0 == at.0;
-        let span = self.span(command.at, command.text.len())?;
-        is_near.then_some((&before[index].text, &command.text, span))
-    }
-
     /// The last command before a place, up to the paragraph that it is in,
     /// whose argument `is` wrong.
     pub fn wrong_argument(
@@ -904,7 +994,7 @@ impl<'s> Structure<'s> {
     /// `text` is what TeX says there.
     pub fn mistake(&self, at: Point, text: &str) -> Option<Diagnostic> {
         self.empty_line(at)
-            .or_else(|| self.without_end(at))
+            .or_else(|| self.without_end(at, text))
             .or_else(|| self.without_end_inside(at, text))
             .or_else(|| self.without_begin(at))
             .or_else(|| self.without_partner(at))
@@ -937,14 +1027,23 @@ impl<'s> Structure<'s> {
         )
     }
 
-    fn without_end(&self, at: Point) -> Option<Diagnostic> {
+    fn without_end(&self, at: Point, text: &str) -> Option<Diagnostic> {
+        // Without its `}`, TeX cannot get out of an older paragraph. So this is
+        // something that it does not read as this does, such as code.
+        let from = self.paragraph(at.0);
+        let mut braces = self.open_braces(u32::MAX).into_iter();
+        if !text.contains("ended") && braces.any(|((line, _), _)| line < from) {
+            return None;
+        }
         let mut unclosed = self.outline.unclosed();
         let part = unclosed.rfind(|part| {
             let name = &part.name;
             // With another name at its end, TeX says so itself.
             let mut strays = self.outline.strays.iter();
             let other = strays.any(|(end, _)| part.has(*end));
-            name != "document" && !name.starts_with('\\') && part.has(at) && !other
+            // At the end of the environment around it, TeX would have said so.
+            let is_open = part.until.is_none_or(|(line, _)| line >= at.0);
+            name != "document" && !name.starts_with('\\') && part.has(at) && !other && is_open
         })?;
         self.unclosed(part)
     }

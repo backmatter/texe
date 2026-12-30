@@ -438,9 +438,16 @@ pub(super) fn shell_escape_path(binary_dir: &Path) -> OsString {
 }
 
 /// TeX wraps its log at 79 columns (80 for `LuaTeX`), splitting the paths and
-/// messages that texe, editors and hosts read from it. Write each line whole.
-pub(super) fn unwrapped_log_environment() -> (OsString, OsString) {
-    (OsString::from("max_print_line"), OsString::from("10000"))
+/// messages that texe, editors and hosts read from it. Write each line whole, and
+/// as much of the text around an error as TeX can show, half of it for what it has
+/// not read yet.
+pub(super) fn unwrapped_log_environment() -> [(OsString, OsString); 3] {
+    [
+        ("max_print_line", "10000"),
+        ("error_line", "254"),
+        ("half_error_line", "127"),
+    ]
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
 }
 
 /// Pins every clock the engine can observe: `SOURCE_DATE_EPOCH` fixes the PDF

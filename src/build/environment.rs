@@ -38,7 +38,7 @@ pub(super) fn engine_environment(
             package_search_path,
         ));
         environment.extend(source_date);
-        environment.push(unwrapped_log_environment());
+        environment.extend(unwrapped_log_environment());
         return environment;
     };
     managed_engine_environment(toolchain, context, format, source_date)
@@ -95,7 +95,7 @@ fn managed_engine_environment(
         ));
     }
     environment.extend(source_date);
-    environment.push(unwrapped_log_environment());
+    environment.extend(unwrapped_log_environment());
     environment
 }
 

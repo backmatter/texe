@@ -234,7 +234,7 @@ fn here(files: &Files<'_>, line: Option<u32>, name: &str) -> Option<Span> {
     let others = files.seen.iter().map(|file| &**file);
     let mut on_line = std::iter::once(current).chain(others);
     on_line
-        .find_map(|file| paper.on_line(file, line, name, None))
+        .find_map(|file| paper.on_line(file, line, name))
         .or_else(|| paper.before(current, line, name))
 }
 

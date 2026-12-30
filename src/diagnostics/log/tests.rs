@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use super::{errors, says_no_pages, unresolved, warnings};
+use super::{errors, says_no_pages, unresolved, unwrap_log, warnings};
 use crate::diagnostics::{Diagnostic, Names, Paper, Severity};
 
 /// A paper with some files, of which the first is the main one.
@@ -679,4 +679,46 @@ fn common_warnings_say_whether_there_is_anything_to_do() {
     assert_eq!(list[2].help.as_deref(), Some("did you mean `knuth`?"));
     assert_eq!(list[3].related[0].span.line, 1);
     assert!(list.iter().all(|one| one.help.is_some()));
+}
+
+#[test]
+fn a_full_line_before_an_error_has_ended() {
+    let text = r"{unclosed text \par more words \par \par AtBegShi page one. \par \newpage \ETC.";
+    assert_eq!(text.len(), 79);
+    for error in [
+        "! File ended while scanning",
+        "./main.tex:5: Paragraph ended",
+    ] {
+        let log = format!("Runaway argument?\n{text}\n{error}");
+        assert_eq!(unwrap_log(&log), log);
+    }
+    let log = format!("{}\n! Undefined control sequence.", "a".repeat(79));
+    assert_eq!(unwrap_log(&log), log);
+}
+
+#[test]
+fn what_tex_has_yet_to_read_proves_the_place_in_an_argument() {
+    let source = "\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\n\
+        See\\footnote{the \\hyperref[sec:our_model]{our train_set} of 2025} and more.\n\
+        \\end{document}\n";
+    let log = r"! Missing $ inserted.
+<inserted text> 
+                $
+<to be read again> 
+                   _
+<argument> our train_
+                     set
+\label@@hyperref ...warning {Hyper reference `#2' undefined}\begingroup \hyperrefundefinedlink {#3}
+                                                                                                  \endgroup 
+<argument> ...ignorespaces the \hyperref [sec:our_model]{our train_set}
+                                                                        of 2025
+l.4 See\footnote{the \hyperref[sec:our_model]{our train_set} of 2025}
+                                                                      and more.
+";
+    assert_eq!(place(&diagnose(log, source)), "main.tex:4:52");
+    // Without what is around the error, any `_` could be the one.
+    let start = log.find("<argument>").unwrap();
+    let end = log.find("l.4 ").unwrap();
+    let short = format!("{}...\n{}", &log[..start], &log[end..]);
+    assert_eq!(place(&diagnose(&short, source)), "main.tex:4:1");
 }

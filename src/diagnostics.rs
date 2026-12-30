@@ -5,6 +5,7 @@
 //! which [`log`] makes the same kind of diagnostics, with the same codes and
 //! words. So a program needs one reader, and people read one language.
 
+mod argument;
 mod cover;
 pub(crate) mod log;
 mod packages;
