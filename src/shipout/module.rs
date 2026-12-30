@@ -153,6 +153,15 @@ fn store(
     from_compiled(engine, &path).ok()
 }
 
+/// Give code its own name once it is on the disk, which takes no time by now.
+fn keep(unsure: &Path, path: &Path) -> std::io::Result<()> {
+    // Windows only does this for a file that can be written.
+    let file = std::fs::File::options().append(true).open(unsure)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(unsure, path)
+}
+
 /// The code that an earlier process has left. Nothing checks it again once it is
 /// on the disk; until then, a power failure can have damaged it.
 fn stored(engine: &wasmtime::Engine, directory: &Path, name: &str) -> Option<wasmtime::Module> {
@@ -174,19 +183,13 @@ fn stored(engine: &wasmtime::Engine, directory: &Path, name: &str) -> Option<was
             let _ = std::fs::remove_file(&unsure);
             continue;
         }
-        let Ok(module) = from_compiled(engine, &unsure) else {
-            continue;
-        };
         let modified = file.metadata().and_then(|data| data.modified()).ok();
         let age = modified.and_then(|time| time.elapsed().ok());
-        if age.is_some_and(|age| age > SETTLED) {
-            std::thread::spawn(move || {
-                // Windows only does this for a file that can be written.
-                let file = std::fs::File::options().append(true).open(&unsure)?;
-                file.sync_all()?;
-                std::fs::rename(&unsure, &path)
-            });
-        }
+        // Windows does not rename a file whose code runs, so this comes first.
+        let is_kept = age.is_some_and(|age| age > SETTLED) && keep(&unsure, &path).is_ok();
+        let Ok(module) = from_compiled(engine, if is_kept { &path } else { &unsure }) else {
+            continue;
+        };
         return Some(module);
     }
     None
@@ -248,16 +251,13 @@ mod tests {
         assert_eq!(names(), [] as [&str; 0]);
 
         store(&engine, directory, "a-1", &code).unwrap();
+        let before = std::time::SystemTime::now() - 2 * SETTLED;
         let mut file = std::fs::File::options();
         let file = file.append(true).open(directory.join(&unsure)).unwrap();
-        let before = std::time::SystemTime::now() - 2 * SETTLED;
         file.set_modified(before).unwrap();
+        drop(file);
         assert!(stored(&engine, directory, "a-1").is_some());
-        let begun = std::time::Instant::now();
-        while names() != ["a-1"] {
-            assert!(begun.elapsed() < SETTLED);
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert_eq!(names(), ["a-1"]);
         assert!(stored(&engine, directory, "a-1").is_some());
     }
 }
