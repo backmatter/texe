@@ -363,12 +363,19 @@ fn run_build(
         && (!options.protected || process::source_read_roots(project_root, manifest)?.is_empty());
     if cacheable
         && !options.force
-        && let Some(report) = context.current_build()
+        && let Some(mut report) = context.current_build()
         && context.has_what_is_asked(&report)
         // A PDF with a substituted language or font is only up to date for
         // a build that cannot repair it; any other build locks what it lacks.
         && (report.diagnostics.is_empty() || frozen_packages || options.offline)
     {
+        // An editor shows what the report says in the place of what it said before.
+        if options.while_writing
+            && let Some(said) = saved::of_success(project_root, &context.diagnostics_path()?)
+        {
+            report.warning_count = warning_count(&said);
+            report.diagnostics = said;
+        }
         return Ok(report);
     }
     // A save during compilation must not associate its new bytes with a PDF
@@ -705,6 +712,11 @@ impl<'a> BuildContext<'a> {
         publish()
     }
 
+    fn diagnostics_path(&self) -> Result<PathBuf, TexeError> {
+        let stem = job_stem(&self.manifest.project.entry)?;
+        Ok(self.output_dir.join(format!("{stem}.diagnostics.json")))
+    }
+
     /// Leave what a build said beside the engine's log, for editors and others
     /// that did not start it.
     fn save_diagnostics(&self, built: &Result<BuildReport, TexeError>) {
@@ -712,13 +724,16 @@ impl<'a> BuildContext<'a> {
         if built.is_err() && process::is_stopped() {
             return;
         }
-        let Ok(stem) = job_stem(&self.manifest.project.entry) else {
+        let Ok(path) = self.diagnostics_path() else {
             return;
         };
-        let path = self.output_dir.join(format!("{stem}.diagnostics.json"));
         let (status, list) = match built {
             // A cached build does not say again what the PDF's own one said.
-            Ok(report) if report.cached && saved::is_of_success(self.project_root, &path) => return,
+            Ok(report)
+                if report.cached && saved::of_success(self.project_root, &path).is_some() =>
+            {
+                return;
+            }
             Ok(report) => ("success", report.diagnostics.as_slice()),
             Err(error) => {
                 let failure = error.failure();

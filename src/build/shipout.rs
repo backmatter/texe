@@ -10,6 +10,7 @@
 //! What a session leaves in `.texe` makes the next one begin faster.
 
 mod packages;
+mod source_map;
 mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +36,7 @@ use crate::config::ProjectManifest;
 use crate::diagnostics::{self, Diagnostic, Failure, Severity};
 use crate::package::{Convergence, PackageEnvironment, ReconcileRequest};
 use crate::progress::PhaseKind;
-use crate::shipout::{Request, Session, auxiliary_file};
+use crate::shipout::{Output, Request, Session, auxiliary_file};
 use crate::toolchain::{ensure_bundled_biber, registry_may_have};
 use packages::{Answers, Packages};
 use sources::{Source, Sources, Stamp};
@@ -444,18 +445,36 @@ impl BuildContext<'_> {
 
         *course.passes += output.passes;
         self.write_state(stem, &output.state)?;
+        self.write_made(stem, &output, &sources, &paths)?;
+        Ok((self.for_people(output.diagnostics, &sources), missing))
+    }
+
+    /// Leave the PDF, and what belongs to it, for the publication.
+    fn write_made(
+        &self,
+        stem: &str,
+        output: &Output,
+        sources: &Sources,
+        paths: &Answers,
+    ) -> Result<(), TexeError> {
         let synctex = synctex::with_paths(&output.synctex, |name| {
             let path = sources.get(name).and_then(|source| source.path.clone());
             let path = path.or_else(|| paths.own(name))?;
             Some(process::engine_path(&path).to_string_lossy().into_owned())
         });
         let synctex = synctex.unwrap_or_default();
+        let source_map = source_map::with_names(&output.source_map, |name| {
+            let named = self.name_in_project(name, sources);
+            (named != name).then_some(named)
+        });
+        // The PDF is right without it, and a jump then says that there is none.
+        let source_map = source_map.unwrap_or_default();
         for (end, bytes) in [
             ("pdf", &output.pdf),
             ("log", &output.log),
             ("synctex.gz", &synctex),
             ("presentation.json", &output.presentation),
-            ("source-map.json.gz", &output.source_map),
+            ("source-map.json.gz", &source_map),
         ] {
             let path = self.output_dir.join(format!("{stem}.{end}"));
             if bytes.is_empty() {
@@ -464,19 +483,23 @@ impl BuildContext<'_> {
                 generated::write(self.project_root, &path, bytes)?;
             }
         }
-        Ok((self.for_people(output.diagnostics, &sources), missing))
+        Ok(())
+    }
+
+    /// The path from the project of a file that Shipout may know by another name, as
+    /// one below an input root.
+    fn name_in_project(&self, name: &str, sources: &Sources) -> String {
+        let path = sources.get(name).and_then(|source| source.path.as_deref());
+        let path = path.and_then(|path| path.strip_prefix(self.project_root).ok());
+        path.map_or_else(
+            || name.to_owned(),
+            |path| path.to_string_lossy().replace('\\', "/"),
+        )
     }
 
     /// Name the files as the project does, and say what texe knows of its own.
     fn for_people(&self, mut found: Vec<Diagnostic>, sources: &Sources) -> Vec<Diagnostic> {
-        diagnostics::rename_files(&mut found, |name| {
-            let path = sources.get(name).and_then(|source| source.path.as_deref());
-            let path = path.and_then(|path| path.strip_prefix(self.project_root).ok());
-            path.map_or_else(
-                || name.to_owned(),
-                |path| path.to_string_lossy().replace('\\', "/"),
-            )
-        });
+        diagnostics::rename_files(&mut found, |name| self.name_in_project(name, sources));
         for one in &mut found {
             if one.code == "font-not-found" {
                 one.help = Some(

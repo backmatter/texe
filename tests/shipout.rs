@@ -599,6 +599,33 @@ fn an_editor_can_ask_where_each_word_is_from() {
 }
 
 #[test]
+fn a_map_names_a_file_below_an_input_root_as_the_project_does() {
+    let paper = Paper::new("\\input{one}");
+    fs::create_dir(paper.project().join("chapters")).unwrap();
+    paper.file("chapters/one.tex", "Some words");
+    let settings = fs::read_to_string(paper.project().join("texe.toml")).unwrap();
+    paper.file(
+        "texe.toml",
+        &format!("{settings}\n[inputs]\nroots = [\"chapters\"]\n"),
+    );
+    let mut serve = Serve::start(&paper);
+    let request = serde_json::json!({
+        "id": serve.id, "project": paper.project(), "offline": true, "source_map": true
+    });
+    writeln!(serve.requests.as_ref().unwrap(), "{request}").unwrap();
+    let event = serve.answer();
+    let map = event["report"]["source_map"].as_str();
+    let map = fs::File::open(map.unwrap_or_else(|| panic!("{event:#}"))).unwrap();
+    let mut json = String::new();
+    let mut map = flate2::read::GzDecoder::new(map);
+    map.read_to_string(&mut json).unwrap();
+    let head: Value = serde_json::from_str(json.lines().next().unwrap()).unwrap();
+    let files = head["files"].as_array().unwrap();
+    assert!(files.contains(&"chapters/one.tex".into()), "{head}");
+    assert!(!files.contains(&"one.tex".into()), "{head}");
+}
+
+#[test]
 fn one_texe_builds_what_an_editor_asks_for() {
     let paper = Paper::new("Text");
     let mut serve = Serve::start(&paper);
@@ -606,6 +633,10 @@ fn one_texe_builds_what_an_editor_asks_for() {
     let event = serve.build(&paper);
     assert_eq!(event["event"], "build-succeeded", "{event:#}");
     assert_eq!(codes(&event["report"])[0], "undefined-reference");
+    let again = serve.build(&paper)["report"].clone();
+    assert_eq!(again["cached"], true);
+    assert_eq!(again["diagnostics"], event["report"]["diagnostics"]);
+    assert_eq!(again["warning_count"], event["report"]["warning_count"]);
     let asked = paper.lines("environments");
 
     let before = fs::read(paper.project().join("main.pdf")).unwrap();

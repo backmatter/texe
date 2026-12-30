@@ -29,6 +29,7 @@ This release also brings everything of 0.1.18, which was never published.
 - Build a paper offline after a file of its own was added
 - Do not wait for a slow disk to write what the next build can make again
 - Leave the files and diagnostics of the last build when a build is stopped
+- Repeat the warnings of a paper when an editor builds it again without a change
 
 ## [0.1.18](https://github.com/backmatter/texe/compare/v0.1.17...v0.1.18) - 2026-12-29
 

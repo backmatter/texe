@@ -26,7 +26,7 @@ use index::Index;
 use module::Module;
 use parts::Parts;
 pub(crate) use records::auxiliary_file;
-pub(crate) use session::{Request, Session, stop};
+pub(crate) use session::{Output, Request, Session, stop};
 
 /// The release that this version of texe uses.
 #[derive(Debug, Deserialize)]

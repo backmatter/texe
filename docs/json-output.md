@@ -157,6 +157,7 @@ These two come first in `diagnostics`, are repeated by a cached build
 change its lock (`--frozen`, `--offline`, or a hosted build of an existing
 lock). Treat them as failures of the result: `texe build --strict` does so
 itself and exits with a `texe.error/v1` build error after publishing the PDF.
+A cached build of `texe serve` repeats all the diagnostics of its PDF.
 
 ## Errors
 
