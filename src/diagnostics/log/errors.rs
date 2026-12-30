@@ -44,6 +44,8 @@ struct Point {
     end: Option<usize>,
     /// What tells the place in an argument.
     around: Option<Around>,
+    /// Whether TeX is in another file, which this line has loaded.
+    loads: bool,
 }
 
 /// The errors of an engine that has failed, at least one.
@@ -289,6 +291,7 @@ fn explain(paper: &Paper<'_>, fact: &Fact) -> Diagnostic {
             line,
             end,
             around,
+            loads: false,
         })
     } else {
         // The place in a package tells an author little. The line that loads
@@ -298,13 +301,22 @@ fn explain(paper: &Paper<'_>, fact: &Fact) -> Diagnostic {
         if !name.is_empty() {
             notes.push(format!("found while reading {name}:{line}"));
         }
-        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        let load = paper.before(&fact.inside, u32::MAX, stem);
+        // LaTeX has written the lists itself.
+        let (stem, end) = name.rsplit_once('.').unwrap_or((name, ""));
+        let load = match end {
+            "toc" => "\\tableofcontents",
+            "lof" => "\\listoffigures",
+            "lot" => "\\listoftables",
+            "bbl" => "\\bibliography",
+            _ => stem,
+        };
+        let load = paper.before(&fact.inside, u32::MAX, load);
         load.map(|span| Point {
             file: span.file,
             line: span.line,
             end: None,
             around: None,
+            loads: true,
         })
     };
     let words = Words {
@@ -469,13 +481,6 @@ impl Words<'_> {
         self.find("&", |places| (places.len() == 1).then_some(0), is_wrong)
     }
 
-    /// The line up to the point where TeX is.
-    fn read(&self) -> Option<String> {
-        let point = self.point?;
-        let line = self.paper.line(&point.file, point.line)?;
-        Some(line.get(..point.end?)?.to_string())
-    }
-
     /// The same for something at which TeX stops each time, so that it is the
     /// first one.
     fn first(&self, what: &str) -> Option<Span> {
@@ -489,6 +494,10 @@ impl Words<'_> {
         is_wrong: impl Fn(&str, usize, Place) -> bool,
     ) -> Option<Span> {
         let point = self.point?;
+        // A sign is in the file that TeX reads, and not on this line.
+        if point.loads && what.starts_with(['_', '^', '&', '#']) {
+            return None;
+        }
         let from = self.structure.paragraph(point.line);
         let mut places = self.paper.all(&point.file, what);
         places.retain(|place| {
@@ -549,7 +558,7 @@ impl Words<'_> {
     fn last_call(&self, what: &str) -> Option<(String, Span)> {
         let point = self.point?;
         let seen = self.paper.seen(&point.file, point.line, point.end?)?;
-        let uses = |name: &str| self.paper.uses(name, what);
+        let uses = |name: &str| self.paper.used(name, what).is_some();
         let is_wrong = |at| self.structure.is_text(seen.point(at));
         let (from, to) = argument::last_call(&seen.text, point.around.as_ref(), uses, is_wrong)?;
         let (line, at) = seen.point(from);
@@ -632,6 +641,7 @@ impl Words<'_> {
             )
         } else if text.starts_with("Misplaced alignment tab") {
             let here = self.cell(|read, at| !is_in_environment(read, at));
+            let here = here.or_else(|| self.kept("&"));
             Diagnostic::error(
                 "misplaced-ampersand",
                 "`&` only works in a table or a matrix",
@@ -1219,10 +1229,22 @@ impl Words<'_> {
         // A macro can have it.
         let what = sign.or(name).filter(|_| again.is_some());
         let what = what.filter(|what| self.outside_math(what).is_none());
-        if let Some((name, call)) = what.and_then(|what| self.last_call(what)) {
-            return outside(&name, Some(call));
+        let mut kept = None;
+        if let Some((what, (name, call))) =
+            what.and_then(|what| Some((what, self.last_call(what)?)))
+        {
+            if !self.paper.is_defined(&name) {
+                kept = self.kept(what);
+            }
+            if kept.is_none() && (sign.is_some() || name == "\\maketitle") {
+                return self.in_call(what, &name, call);
+            }
+            if kept.is_none() || sign.is_none() {
+                let name = if kept.is_some() { what } else { &name };
+                return outside(name, kept.or(Some(call)));
+            }
         }
-        let script = sign.map(|sign| (sign, self.outside_math(sign)));
+        let script = sign.map(|sign| (sign, kept.or_else(|| self.outside_math(sign))));
         if let Some((sign, here)) = script.filter(|_| open.is_none()) {
             let plain = if sign == "_" { "\\_" } else { "\\^{}" };
             let found = Diagnostic::error(
@@ -1269,6 +1291,48 @@ impl Words<'_> {
                  works in a formula or only outside of one",
             ),
         }
+    }
+
+    /// Something that needs a formula in an argument that TeX has kept, such as the one of
+    /// `\title`.
+    fn kept(&self, what: &str) -> Option<Span> {
+        let point = self.point?;
+        let around = point.around.as_ref()?;
+        let is_text = |file: &str, at| Structure::new(self.paper, file).is_text(at);
+        let paper = self.paper;
+        paper.kept(&point.file, (point.line, point.end?), what, around, is_text)
+    }
+
+    /// Something that needs a formula is not on the line, but this command has brought it.
+    fn in_call(&self, what: &str, name: &str, call: Span) -> Diagnostic {
+        let found = Diagnostic::error(
+            "math-outside-math-mode",
+            format!("`{what}` only works in a formula"),
+        );
+        if self.here().is_some_and(|at| self.is_shifted(at)) {
+            let found = found.at(Some(call), "this text is not in a formula");
+            return found.help(LOOK_FOR_DOLLAR);
+        }
+        let inside = self.paper.used(name, what);
+        if inside.is_none() {
+            return found
+                .at(Some(call), format!("something that `{name}` shows has it"))
+                .help(format!(
+                    "look for a `{what}` that is not between `$` and `$` in the text that \
+                     `{name}` shows"
+                ));
+        }
+        let plain = if what == "_" { "\\_" } else { "\\^{}" };
+        found
+            .at(
+                Some(call),
+                format!("`{name}` uses it, and this text is not in a formula"),
+            )
+            .related(inside, format!("in the definition of `{name}`"))
+            .help(format!(
+                "write `{plain}` in the definition for the character itself, or put `{name}` \
+                 between `$` and `$`"
+            ))
     }
 
     /// Whether text can be outside of a formula because a `$` is missing before it. TeX
@@ -1375,14 +1439,18 @@ impl Words<'_> {
         if let Some(found) = self.letter() {
             return found;
         }
-        let read = self.read().unwrap_or_default();
-        let around = self.point.and_then(|point| point.around.as_ref());
-        let script = argument::bare_script(&read, around, |name| arity(name) != usize::MAX);
-        let script = script.and_then(|(from, to)| {
-            let point = self.point?;
-            let mark = &read[..from].trim_end()[read[..from].trim_end().len() - 1..];
-            let here = self.paper.part(&point.file, point.line, from, to)?;
-            Some((mark, &read[from..to], here))
+        let seen = self.point.and_then(|point| {
+            let seen = self.paper.seen(&point.file, point.line, point.end?)?;
+            Some((point, seen))
+        });
+        let script = seen.as_ref().and_then(|(point, seen)| {
+            let takes = |name: &str| arity(name) != usize::MAX;
+            let around = point.around.as_ref();
+            let (from, to) = argument::bare_script(&seen.text, around, takes)?;
+            let before = seen.text[..from].trim_end();
+            let (line, at) = seen.point(from);
+            let here = self.paper.part(&point.file, line, at, at + to - from)?;
+            Some((&before[before.len() - 1..], &seen.text[from..to], here))
         });
         if let Some((mark, name, here)) = script {
             return Diagnostic::error(

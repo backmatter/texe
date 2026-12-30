@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use super::argument::{Around, Seen, culprit, is_escaped, is_in_formula};
+use super::argument::{self, Around, Seen, culprit, is_escaped, is_in_formula};
 use super::cover::Covers;
 use super::{Diagnostic, Span};
 use crate::build::generated::{self, MAX_METADATA};
@@ -182,9 +182,10 @@ impl<'a> Paper<'a> {
         is_wrong: impl Fn(&str, usize, (u32, usize)) -> bool,
     ) -> Option<Span> {
         let seen = self.seen(file, line, end)?;
-        let found = places(&seen.text, what);
+        let found = places(&seen.text, what).into_iter();
+        let found: Vec<_> = found.map(|at| (at, at + what.len())).collect();
         let is_wrong = |at| is_wrong(&seen.text, at, seen.point(at));
-        let found = culprit(&seen.text, &found, what.len(), around, is_wrong)?;
+        let found = culprit(&seen.text, &found, around, is_wrong)?;
         let (line, from) = seen.point(found);
         self.part(file, line, from, from + what.len())
     }
@@ -207,31 +208,91 @@ impl<'a> Paper<'a> {
         )
     }
 
-    /// Whether the author has defined a command with this in its text.
-    pub(super) fn uses(&self, name: &str, what: &str) -> bool {
+    /// Where the author has defined a command with something in its text that needs a
+    /// formula and is in none.
+    pub(super) fn used(&self, name: &str, what: &str) -> Option<Span> {
         let uses = |text: &str| {
             let mut found = places(text, what).into_iter();
-            found.any(|at| !is_in_formula(&text[..at]))
+            found.find(|at| !is_in_formula(&text[..*at]))
         };
-        !what.is_empty() && self.is_defined_as(name, uses)
+        let (file, number, at) = self.defined(name, uses).filter(|_| !what.is_empty())?;
+        self.part(&file, number, at, at + what.len())
     }
 
     /// Whether the author has defined a command.
     pub(super) fn is_defined(&self, name: &str) -> bool {
-        self.is_defined_as(name, |_| true)
+        self.defined(name, |_| Some(0)).is_some()
     }
 
-    fn is_defined_as(&self, name: &str, is_so: impl Fn(&str) -> bool) -> bool {
+    /// The place that somebody looks for on the line behind the name of a new command.
+    fn defined(
+        &self,
+        name: &str,
+        find: impl Fn(&str) -> Option<usize>,
+    ) -> Option<(String, u32, usize)> {
         let defines = |line: &str| {
             let line = code(line);
-            places(line, name).into_iter().any(|at| {
+            places(line, name).into_iter().find_map(|at| {
                 let head = line[..at].trim_end_matches(['{', '*', ' ']);
-                DEFINING.iter().any(|word| head.ends_with(word)) && is_so(&line[at + name.len()..])
+                let is_new = DEFINING.iter().any(|word| head.ends_with(word));
+                let end = at + name.len();
+                find(&line[end..]).filter(|_| is_new).map(|at| end + at)
             })
         };
-        let files = self.files(&["tex", "sty", "cls"]);
-        let mut texts = files.iter().filter_map(|file| self.text(file));
-        texts.any(|text| text.lines().any(defines))
+        let files = self.files(&["tex", "sty", "cls"]).into_iter();
+        let mut found = files.filter_map(|file| {
+            let text = self.text(&file)?;
+            let (number, at) = (1..)
+                .zip(text.lines())
+                .find_map(|(number, line)| Some((number, defines(line)?)))?;
+            Some((file, number, at))
+        });
+        found.next()
+    }
+
+    /// Something that needs a formula in an argument that TeX has kept until now, such as
+    /// the one of `\title`. It is before this place, or in another file.
+    pub(super) fn kept(
+        &self,
+        near: &str,
+        (last, end): (u32, usize),
+        what: &str,
+        around: &Around,
+        is_text: impl Fn(&str, (u32, usize)) -> bool,
+    ) -> Option<Span> {
+        let files = self.files(&["tex", "sty", "cls"]).into_iter();
+        let mut found = files.flat_map(|file| {
+            let last = if file == near { last } else { u32::MAX };
+            let line = |number| {
+                let line = self.line(&file, number).filter(|_| number <= last)?;
+                let end = if number == last { end } else { line.len() };
+                Some(line[..end.min(line.len())].to_string())
+            };
+            let lines = (1..).map_while(line);
+            let lines = lines.map(|line| argument::whole_line(&line));
+            let lines = lines.collect::<Vec<_>>();
+            let starts = lines.iter().scan(0, |at, line| {
+                *at += line.len();
+                Some(*at - line.len())
+            });
+            let starts = starts.collect::<Vec<_>>();
+            let point = |at: usize| {
+                let line = starts.partition_point(|start| *start <= at);
+                (line as u32, at - starts[line - 1])
+            };
+            let all = lines.iter().zip(&starts).flat_map(|(line, start)| {
+                let all = places(line, what).into_iter();
+                all.map(move |at| (start + at, start + at + what.len()))
+            });
+            let all = all.filter(|(at, _)| is_text(&file, point(*at)));
+            let all = argument::kept(&lines.concat(), all, around).into_iter();
+            let spans = all.filter_map(|at| {
+                let (line, at) = point(at);
+                self.part(&file, line, at, at + what.len())
+            });
+            spans.collect::<Vec<_>>()
+        });
+        found.next().filter(|_| found.next().is_none())
     }
 
     /// Whether the paper loads a package.

@@ -16,12 +16,14 @@ pub(super) struct Around {
 const HIDDEN: char = '\u{1}';
 /// Here TeX shows no more.
 const CUT: char = '\u{2}';
+/// Nothing else is likely to have so many equal characters.
+const ENOUGH: usize = 16;
 /// Characters outside of ASCII, which an engine can show as `^^c3`.
 const OTHER: char = '\u{80}';
 
 impl Around {
     /// The tokens as TeX shows them, those that it has read and the next ones. A list that
-    /// is too long has `...` instead of its end. `read` can be empty if nobody knows it.
+    /// is too long has `...` instead of its end, or before what TeX has read.
     pub fn new<'t>(read: &str, unread: impl IntoIterator<Item = &'t str>) -> Self {
         let mut next = String::new();
         for part in unread {
@@ -54,14 +56,18 @@ impl Around {
             0
         };
         let shown = tokens(&argument[from - word..to]);
+        // Something can have come between the word and what TeX has read before it.
         let is_read = !is_sign || {
             let read = self.read.trim_start_matches("...");
-            read.ends_with(&*shown) || read.len() < shown.len() && shown.ends_with(read)
+            read.ends_with(&*shown)
+                || read.len() > to - from && shown.ends_with(read)
+                // What a table puts into a cell comes first.
+                || read.is_empty() && shown == "&"
         };
         let is_next = |behind: &str| {
             let (inner, outer) = behind.split_at(end_of_group(behind));
-            let rest = fits(unread, &tokens(inner), 0);
-            rest.is_some_and(|rest| is_ahead(rest, outer))
+            let rest = fits(unread, &tokens(inner), 0).filter(|_| !unread.starts_with(CUT));
+            rest.is_some_and(|rest| is_ahead(rest, outer, 0))
         };
         let behind = &argument[to..];
         let arguments = match &argument[from..to] {
@@ -70,7 +76,7 @@ impl Around {
         };
         // One of them can be without braces.
         let is_bare = arguments.len() == behind.trim_start_matches([' ', '*', '\n']).len();
-        let is_later = |behind: &str| !is_sign && is_ahead(unread, behind);
+        let is_later = |behind: &str| !is_sign && is_ahead(unread, behind, ENOUGH);
         let is_here = is_read && is_next(behind)
             || is_later(arguments)
             || is_bare && is_later(behind_token(arguments));
@@ -160,15 +166,21 @@ fn without(text: &str, what: &str) -> String {
 }
 
 /// Whether TeX has yet to read all parts of a text between its braces. A macro can put
-/// something of its own between them.
-fn is_ahead(unread: &str, text: &str) -> bool {
+/// something of its own between them. Where TeX shows no more, a part with so many
+/// characters before this proves it.
+fn is_ahead(unread: &str, text: &str, least: usize) -> bool {
     let mut rest = unread;
-    let mut parts = text.split(['{', '}']).map(tokens);
-    parts.all(|part| {
-        let behind = find(rest, &part, 0).or(part.is_empty().then_some(rest));
-        rest = behind.unwrap_or_default();
-        behind.is_some()
-    })
+    let parts = text.split(['{', '}']).map(tokens);
+    for part in parts.filter(|part| !part.is_empty()) {
+        let Some(behind) = find(rest, &part, least) else {
+            return false;
+        };
+        if behind.starts_with(CUT) {
+            return part.chars().count() >= least;
+        }
+        rest = behind;
+    }
+    true
 }
 
 /// The characters at the end of a text that TeX surely reads as they are.
@@ -244,19 +256,18 @@ fn behind_token(text: &str) -> &str {
     &text[command(text).map_or(first, str::len)..]
 }
 
-/// Which of these places on a line TeX complains about, by the text up to the point where
-/// it is. What it has just read is the one. In an argument, it is the one that `around`
+/// Which of these places on a line, each with its end, TeX complains about, by the text up
+/// to the point where it is. What it has just read is the one. In an argument, it is the one that `around`
 /// proves.
 pub(super) fn culprit(
     read: &str,
-    places: &[usize],
-    length: usize,
+    places: &[(usize, usize)],
     around: Option<&Around>,
     is_wrong: impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    let behind = |at: usize| read.get(at + length..).unwrap_or_default();
-    let last = *places.last()?;
-    if behind(last).trim().is_empty() || is_call(behind(last)) && is_wrong(last) {
+    let (last, to) = *places.last()?;
+    let behind = read.get(to..).unwrap_or_default();
+    if behind.trim().is_empty() || is_call(behind) && is_wrong(last) {
         return Some(last);
     }
     // TeX has said this name itself, and it is there only once.
@@ -265,11 +276,10 @@ pub(super) fn culprit(
         return Some(last);
     }
     if let Some((from, end)) = last_argument(read).filter(|(_, end)| last < *end) {
-        let mut places = places.iter().map(|at| (*at, *at + length));
-        return only(&mut places, read, (from, end), around?).map(|(at, _)| at);
+        return only(&mut places.iter().copied(), read, (from, end), around?).map(|(at, _)| at);
     }
     // Without another command, nothing else can say it.
-    (!behind(last).contains(['\\', '$']) && is_wrong(last)).then_some(last)
+    (!behind.contains(['\\', '$']) && is_wrong(last)).then_some(last)
 }
 
 /// The one of these places at which TeX has stopped in an argument.
@@ -452,7 +462,8 @@ impl Seen {
                 return on_line(read, number);
             }
             let lines = (from..first).map(|number| line(number).unwrap_or_default());
-            let lines = lines.map(|line| code(&line).to_owned() + "\n");
+            // A line with only a comment ends no paragraph.
+            let lines = lines.map(|line| whole_line(&line));
             text.insert_str(0, &lines.collect::<String>());
             (first, count) = (from, count * 2);
         }
@@ -472,6 +483,14 @@ impl Seen {
         let line = before.rfind('\n').map_or(0, |end| end + 1);
         let number = (self.first..).zip(before.split('\n')).last();
         (number.map_or(self.first, |(number, _)| number), at - line)
+    }
+}
+
+/// A line without its comment. One with only a comment ends no paragraph.
+pub(super) fn whole_line(line: &str) -> String {
+    match code(line) {
+        text if text.trim().is_empty() && text != line => format!("{HIDDEN}\n"),
+        text => text.to_owned() + "\n",
     }
 }
 
@@ -546,21 +565,62 @@ pub(super) fn bare_script(
     takes: impl Fn(&str) -> bool,
 ) -> Option<(usize, usize)> {
     let name = |at: usize| command(&read[at..]).unwrap_or_default();
-    let mut places: Vec<_> = read.match_indices('\\').map(|(at, _)| at).collect();
-    places.retain(|&at| {
+    let places = read.match_indices('\\').map(|(at, _)| at);
+    let mut places: Vec<_> = places.map(|at| (at, at + name(at).len())).collect();
+    places.retain(|&(at, _)| {
         let before = read[..at].trim_end();
         before
             .strip_suffix(['^', '_'])
             .is_some_and(|text| !is_escaped(text))
     });
-    let last = *places.last()?;
-    let length = name(last).len();
-    let found = if is_call(&read[last + length..]) {
+    let (last, end) = *places.last()?;
+    let found = if is_call(&read[end..]) {
         last
     } else {
-        culprit(read, &places, length, around, |at| takes(name(at)))?
+        culprit(read, &places, around, |at| takes(name(at)))?
     };
     Some((found, found + name(found).len()))
+}
+
+/// Which of these places are in an argument that TeX has kept and reads now, such as the
+/// one of `\title`. The text is all of what comes before.
+pub(super) fn kept(
+    text: &str,
+    places: impl Iterator<Item = (usize, usize)>,
+    around: &Around,
+) -> Vec<usize> {
+    let mut groups = Vec::new();
+    let (mut depth, mut first) = (0, 0);
+    let mut signs = text.char_indices();
+    while let Some((at, sign)) = signs.next() {
+        match sign {
+            '\\' => drop(signs.next()),
+            '{' => {
+                first = if depth == 0 { at + 1 } else { first };
+                depth += 1;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                groups.extend((depth == 0).then_some((first, at)));
+            }
+            _ => {}
+        }
+    }
+    let is_kept = |&(at, to): &(usize, usize)| {
+        let group = groups.partition_point(|(_, end)| *end < to);
+        let group = groups.get(group).filter(|(from, _)| *from <= at);
+        group.is_some_and(|&(from, end)| {
+            // The definition of a macro is no use of what is in it.
+            let line = text[..from].rfind('\n').map_or(0, |end| end + 1);
+            if users(&text[line..from]).into_iter().any(is_defining) {
+                return false;
+            }
+            let argument = &text[from..end];
+            let unread = around.without_copies(argument);
+            around.is_at(&unread, argument, at - from, to - from)
+        })
+    };
+    places.filter(is_kept).map(|(at, _)| at).collect()
 }
 
 /// A `\verb` in an argument, where TeX has stopped at a sign of its text. A cover hides
@@ -642,9 +702,10 @@ mod tests {
 
     /// What TeX complains about: the text from there on.
     fn found<'t>(read: &'t str, what: &str, around: (&str, &str)) -> Option<&'t str> {
-        let places: Vec<_> = read.match_indices(what).map(|(at, _)| at).collect();
+        let places = read.match_indices(what);
+        let places: Vec<_> = places.map(|(at, _)| (at, at + what.len())).collect();
         let around = Around::new(around.0, [around.1]);
-        let at = culprit(read, &places, what.len(), Some(&around), |_| false);
+        let at = culprit(read, &places, Some(&around), |_| false);
         at.map(|at| &read[at..])
     }
 
@@ -654,7 +715,7 @@ mod tests {
         assert_eq!(found("a_b \\emph{c} \\x", "_", ("", "")), None);
         let read = "\\emph{a_b} and c";
         assert_eq!(found(read, "_", ("c", "")), None);
-        assert_eq!(culprit(read, &[7], 1, None, |_| true), None);
+        assert_eq!(culprit(read, &[(7, 8)], None, |_| true), None);
     }
 
     #[test]

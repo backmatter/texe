@@ -8875,9 +8875,10 @@ Text\footnote{See \crefrange{sec:a_b}{sec:c} and \bad.}
                                                                                                                                \par \color@endgroup }
 l.7 Text\footnote{See \crefrange{sec:a_b}{sec:c} and \bad.}
 --- says
-math-outside-math-mode main.tex:7:50 `\bad` only works in a formula
-  here: this text is not in a formula
-  help: put the formula between `$` and `$`, or `\[` and `\]`
+math-outside-math-mode main.tex:7:50 `_` only works in a formula
+  here: `\bad` uses it, and this text is not in a formula
+  main.tex:3:24: in the definition of `\bad`
+  help: write `\_` in the definition for the character itself, or put `\bad` between `$` and `$`
 
 === macroinnoteafterownlink
 --- main.tex
@@ -8907,9 +8908,10 @@ Text\footnote{See \figlink{sec:our_model} and \bad.}
                                                                                                                                \par \color@endgroup }
 l.8 Text\footnote{See \figlink{sec:our_model} and \bad.}
 --- says
-math-outside-math-mode main.tex:8:47 `\bad` only works in a formula
-  here: this text is not in a formula
-  help: put the formula between `$` and `$`, or `\[` and `\]`
+math-outside-math-mode main.tex:8:47 `_` only works in a formula
+  here: `\bad` uses it, and this text is not in a formula
+  main.tex:5:24: in the definition of `\bad`
+  help: write `\_` in the definition for the character itself, or put `\bad` between `$` and `$`
 
 === codeinsmallbraces
 --- main.tex
@@ -9258,3 +9260,738 @@ math-outside-math-mode main.tex:3:44 `_` only works in a formula
   here: this text is not in a formula
   help: write `$...$` around the formula, or `\_` for the character itself
   fix: show the character with `\_` at 3:44
+
+=== rootinnotewithumlaut
+--- main.tex
+\documentclass{article}
+\begin{document}
+\footnote{Let $x^\pi$ über and $y^\sqrt{2}$ and $z^\alpha$ here.}
+\end{document}
+--- log of pdflatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+\@ifnextchar #1#2#3->\let
+                          \reserved@d =#1\def \reserved@a {#2}\def \reserved@b {#3}\futurelet \@let@token \@ifnch
+<argument> \rule \z@ \footnotesep \ignorespaces Let $x^\pi $ über and $y^\sqrt
+                                                                                {2}$ and $z^\alpha $ here.\@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.3 \footnote{Let $x^\pi$ über and $y^\sqrt{2}$ and $z^\alpha$ here.}
+--- says
+missing-left-brace main.tex:3:35 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+--- log of xelatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+\@ifnextchar #1#2#3->\let
+                          \reserved@d =#1\def \reserved@a {#2}\def \reserved@b {#3}\futurelet \@let@token \@ifnch
+<argument> \rule \z@ \footnotesep \ignorespaces Let $x^\pi $ über and $y^\sqrt
+                                                                               {2}$ and $z^\alpha $ here.\@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.3 \footnote{Let $x^\pi$ über and $y^\sqrt{2}$ and $z^\alpha$ here.}
+--- says
+missing-left-brace main.tex:3:35 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== rootinemphasis
+--- main.tex
+\documentclass{article}
+\begin{document}
+\emph{Let $x^\pi$ and $y^\sqrt{2}$ and $z^\varepsilon$ here.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing { inserted.
+<to be read again>
+                   \let
+\@ifnextchar #1#2#3->\let
+                          \reserved@d =#1\def \reserved@a {#2}\def \reserved@b {#3}\futurelet \@let@token \@ifnch
+<argument> Let $x^\pi $ and $y^\sqrt
+                                     {2}$ and $z^\varepsilon $ here.
+\emph  #1->\ifmmode \nfss@text {\em #1}\else \hmode@bgroup \text@command {#1}\em \check@icl #1
+                                                                                              \check@icr \expandafter \egroup \fi
+l.3 \emph{Let $x^\pi$ and $y^\sqrt{2}$ and $z^\varepsilon$ here.}
+--- says
+missing-left-brace main.tex:3:26 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== macroinlongnote
+--- main.tex
+\documentclass{article}
+\usepackage{amssymb}
+\newcommand{\R}{\mathbb{R}}
+\begin{document}
+Text\footnote{Consider $\mathbb{R}$ and later \R{} followed by a long explanation that is definitely longer than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+\end{document}
+--- log of pdflatex, lualatex
+(./main.tex
+./main.tex:5: LaTeX Error: \mathbb allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ... explanation.
+Type  H <return>  for immediate help\@err@
+
+\GenericError  ...pe  H <return>  for immediate help\@err@
+                                                                                                                               \endgroup
+\mathbb  ->\relax \ifmmode \else \non@alpherr \mathbb
+                                                       \fi \use@mathgroup \M@U \symAMSb
+\R ->\mathbb
+             {R}
+<argument> \rule \z@ \footnotesep \ignorespaces Consider $\mathbb {R}$ and later \R
+                                                                                    {} followed by a long explanation that is definitely longer than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots ...
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.5 ... than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+--- says
+math-outside-math-mode main.tex:5:47 `\R` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+--- log of xelatex
+(./main.tex
+./main.tex:5: LaTeX Error: \mathbb allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...xplanation.^^JType  H <return>  for immediate help\@err@
+
+\GenericError  ...pe  H <return>  for immediate help\@err@
+                                                                                                                               \endgroup
+\mathbb  ->\relax \ifmmode \else \non@alpherr \mathbb
+                                                       \fi \use@mathgroup \M@U \symAMSb
+\R ->\mathbb
+             {R}
+<argument> \rule \z@ \footnotesep \ignorespaces Consider $\mathbb {R}$ and later \R
+                                                                                    {} followed by a long explanation that is definitely longer than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots ...
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.5 ... than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+--- says
+math-outside-math-mode main.tex:5:47 `\R` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== macroinverylongnote
+--- main.tex
+\documentclass{article}
+\newcommand{\bad}{\alpha}
+\begin{document}
+Text\footnote{Consider $\alpha$ in a very long discussion that has more than one hundred and thirty characters before the actual mistake happens right here \bad{} and continues followed by a long explanation that is definitely longer than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   \alpha
+<argument> ...iscussion that has more than one hundred and thirty characters before the actual mistake happens right here \bad
+                                                                                                                               {} and continues followed by a long explanation that is definitely longer than one hundred and twenty seven characters so th...
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.4 ... than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+--- says
+math-outside-math-mode main.tex:4:157 `\bad` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== macroofmacroinlongnote
+--- main.tex
+\documentclass{article}
+\usepackage{amssymb}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\bad}{\R}
+\begin{document}
+\footnote{Let $x \in \R$ and later \bad{} followed by a long explanation that is definitely longer than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+\end{document}
+--- log of pdflatex, lualatex
+(./main.tex
+./main.tex:6: LaTeX Error: \mathbb allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ... explanation.
+Type  H <return>  for immediate help\@err@
+
+\GenericError  ...pe  H <return>  for immediate help\@err@
+                                                                                                                               \endgroup
+\mathbb  ->\relax \ifmmode \else \non@alpherr \mathbb
+                                                       \fi \use@mathgroup \M@U \symAMSb
+\R ->\mathbb
+             {R}
+<argument> \rule \z@ \footnotesep \ignorespaces Let $x \in \R $ and later \bad
+                                                                               {} followed by a long explanation that is definitely longer than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at th...
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.6 ... than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+--- says
+math-outside-math-mode main.tex:6:1 `\mathbb` only works in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+--- log of xelatex
+(./main.tex
+./main.tex:6: LaTeX Error: \mathbb allowed only in math mode.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...xplanation.^^JType  H <return>  for immediate help\@err@
+
+\GenericError  ...pe  H <return>  for immediate help\@err@
+                                                                                                                               \endgroup
+\mathbb  ->\relax \ifmmode \else \non@alpherr \mathbb
+                                                       \fi \use@mathgroup \M@U \symAMSb
+\R ->\mathbb
+             {R}
+<argument> \rule \z@ \footnotesep \ignorespaces Let $x \in \R $ and later \bad
+                                                                               {} followed by a long explanation that is definitely longer than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at th...
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.6 ... than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+--- says
+math-outside-math-mode main.tex:6:1 `\mathbb` only works in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== protectedaddressinlongheading
+--- main.tex
+\documentclass{article}
+\usepackage{url}
+\newcommand{\bad}{\url{https://b.eu}}
+\begin{document}
+\tableofcontents\section{See \protect\url{https://a.eu} and \bad{} followed by a long explanation that is definitely longer than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Undefined control sequence.
+\Url Error ->\url used in a moving argument.
+
+\Url@movingtest ->\begingroup \ifx \let \HyPsd@LetCommand \expandafter \Url@unmove \fi \let \Url@moving
+                                                                                                        \relax \relax \relax \ifx \Url@moving \relax \else \expandafter \Url@unmove \fi \endgroup
+\Url ->\Url@movingtest
+                       \ifmmode \@inmatherr $\fi \let \do \@makeother \dospecials \catcode `{\@ne \catcode `}\tw@ \catcode `\ =10 \catcode `\#=6 \@ifnextchar \bgroup {\obeyspaces \obeylines \Url@z }\Url@y
+\bad ->\url
+            {https://b.eu}
+<argument> ...numdepth \else \protect \numberline {\csname thesection\endcsname }\fi See \protect \url {https://a.eu} and \bad
+                                                                                                                               {} followed by a long explanation that is definitely longer than one hundred and twenty seven characters so that TeX truncat...
+\protected@write ...group \let \thepage \relax #2\let \protect \@unexpandable@protect \edef \reserved@a {\endgroup \write #1{#3
+                                                                                                                               }}\reserved@a \if@nobreak \ifvmode \nobreak \fi \fi
+\@sect ... {#7}\addcontentsline {toc}{#1}{\ifnum #2>\c@secnumdepth \else \protect \numberline {\csname the#1\endcsname }\fi #7}
+                                                                                                                               \else \def \@svsechd {#6{\hskip #3\relax \@svsec #8}\csname #1mark\endcsname {#7}\addcontentsline {toc}{#1}{\ifnum #2>\c@sec...
+l.5 ... than one hundred and twenty seven characters so that TeX truncates the unread context line with three dots at the end.}
+--- says
+wrong-place main.tex:5:1 `\url` does not work in a heading or a caption without `\protect`
+  help: write `\protect\url{...}`; for an address with a `%` or `#`, define it in the preamble with `\urldef{\address}\url{...}`, and write `\protect\address` here
+
+=== macrowithkeyandscript
+--- main.tex
+\documentclass{article}
+\newcommand{\myref}[1]{\ref{#1} and x_1}
+\begin{document}
+\section{A}\label{fig_1}
+\footnote{See \myref{fig_1}}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\myref #1->\ref {#1} and x_
+                           1
+<argument> \rule \z@ \footnotesep \ignorespaces See \myref {fig_1}
+                                                                  \@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.5 \footnote{See \myref{fig_1}}
+--- says
+math-outside-math-mode main.tex:5:15 `_` only works in a formula
+  here: `\myref` uses it, and this text is not in a formula
+  main.tex:2:38: in the definition of `\myref`
+  help: write `\_` in the definition for the character itself, or put `\myref` between `$` and `$`
+
+=== macrowithkeyandname
+--- main.tex
+\documentclass{article}
+\newcommand{\dataset}[1]{Table~\ref{#1} (train_set)}
+\begin{document}
+\begin{table}\caption{E}\label{tab:data_set}\end{table}
+See\footnote{The training data are in \dataset{tab:data_set}.
+We omit duplicate rows.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\dataset #1->Table~\ref {#1} (train_
+                                    set)
+<argument> \rule \z@ \footnotesep \ignorespaces The training data are in \dataset {tab:data_set}
+                                                                                                . We omit duplicate rows.\@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.6 We omit duplicate rows.}
+--- says
+math-outside-math-mode main.tex:5:39 `_` only works in a formula
+  here: `\dataset` uses it, and this text is not in a formula
+  main.tex:2:47: in the definition of `\dataset`
+  help: write `\_` in the definition for the character itself, or put `\dataset` between `$` and `$`
+
+=== macrowithtableandsign
+--- main.tex
+\documentclass{article}
+\newcommand{\mytab}[1]{\begin{tabular}{ll}#1\end{tabular} and R&b}
+\begin{document}
+\footnote{See \mytab{a&b}}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Misplaced alignment tab character &.
+\mytab #1->\begin {tabular}{ll}#1\end {tabular} and R&
+                                                      b
+<argument> \rule \z@ \footnotesep \ignorespaces See \mytab {a&b}
+                                                                \@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.4 \footnote{See \mytab{a&b}}
+--- says
+misplaced-ampersand main.tex:4:1 `&` only works in a table or a matrix
+  help: write `\&` for the character itself
+
+=== macrowithcolorandname
+--- main.tex
+\documentclass{article}
+\usepackage{xcolor}\definecolor{my_red}{RGB}{200,0,0}
+\newcommand{\mycol}[1]{\textcolor{#1}{x} a_red}
+\begin{document}
+\textbf{See \mycol{my_red}}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\mycol #1->\textcolor {#1}{x} a_
+                                red
+\textbf  #1->\ifmmode \nfss@text {\bfseries #1}\else \hmode@bgroup \text@command {#1}\bfseries \check@icl #1
+                                                                                                            \check@icr \expandafter \egroup \fi
+l.5 \textbf{See \mycol{my_red}}
+--- says
+math-outside-math-mode main.tex:5:13 `_` only works in a formula
+  here: `\mycol` uses it, and this text is not in a formula
+  main.tex:3:43: in the definition of `\mycol`
+  help: write `\_` in the definition for the character itself, or put `\mycol` between `$` and `$`
+
+=== nameintitle
+--- main.tex
+\documentclass{article}
+\title{Analysis of train_set}\author{A. Author}
+\begin{document}
+\maketitle
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\@title ->Analysis of train_
+                            set
+\@maketitle ->\newpage \null \vskip 2em\begin {center}\let \footnote \thanks {\LARGE \@title
+                                                                                             \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.4 \maketitle
+--- says
+math-outside-math-mode main.tex:2:25 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 2:25
+
+=== nameinauthor
+--- main.tex
+\documentclass{article}
+\title{Title}\author{Dr Jane Doe\\jane_doe@example.org}
+\begin{document}
+\maketitle
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\@author ->Dr Jane Doe\\jane_
+                             doe@example.org
+\@maketitle ...r}\let \footnote \thanks {\LARGE \@title \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author
+                                                                                                                               \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.4 \maketitle
+--- says
+math-outside-math-mode main.tex:2:39 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 2:39
+
+=== commandintitle
+--- main.tex
+\documentclass{article}
+\title{On \alpha and $\alpha$}
+\author{A \and B}
+\begin{document}
+\maketitle
+\end{document}
+--- log of pdflatex, xelatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   \alpha
+\@title ->On \alpha
+                    and $\alpha $
+\@maketitle ->\newpage \null \vskip 2em\begin {center}\let \footnote \thanks {\LARGE \@title
+                                                                                             \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.5 \maketitle
+--- says
+math-outside-math-mode main.tex:2:11 `\alpha` only works in a formula
+  here: this text is not in a formula
+  help: put the formula between `$` and `$`, or `\[` and `\]`
+
+=== nameintitleoverlines
+--- main.tex
+\documentclass{article}
+\title{A long title\\ with $x_1$ of train_set}
+\author{A\thanks{See $a_b$}}\date{2025}
+\begin{document}
+\maketitle
+Text a.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\@title ->A long title\\ with $x_1$ of train_
+                                             set
+\@maketitle ->\newpage \null \vskip 2em\begin {center}\let \footnote \thanks {\LARGE \@title
+                                                                                             \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.5 \maketitle
+--- says
+math-outside-math-mode main.tex:2:42 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 2:42
+
+=== macrointitle
+--- main.tex
+\documentclass{article}
+\newcommand{\bad}{u_v}\title{See \bad}
+\begin{document}
+\maketitle
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\bad ->u_
+         v
+\@maketitle ->\newpage \null \vskip 2em\begin {center}\let \footnote \thanks {\LARGE \@title
+                                                                                             \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.4 \maketitle
+--- says
+math-outside-math-mode main.tex:4:1 `_` only works in a formula
+  here: something that `\maketitle` shows has it
+  help: look for a `_` that is not between `$` and `$` in the text that `\maketitle` shows
+
+=== commentinnote
+--- main.tex
+\documentclass{article}
+\begin{document}
+Text\footnote{See \ref{a_b} and train_set
+% a comment
+and more text.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> \rule \z@ \footnotesep \ignorespaces See \ref {a_b} and train_
+                                                                         set and more text.\@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.5 and more text.}
+--- says
+math-outside-math-mode main.tex:3:38 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:38
+
+=== hlineinindentedtable
+--- main.tex
+\documentclass{article}
+\begin{document}
+  \begin{tabular}{lr} Mean & 42 \hline Total & 45 \\ \end{tabular}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Misplaced \noalign.
+\hline ->\noalign
+                  {\ifnum 0=`}\fi \hrule \@height \arrayrulewidth \futurelet \reserved@a \@xhline
+l.3   \begin{tabular}{lr} Mean & 42 \hline
+                                           Total & 45 \\ \end{tabular}
+--- says
+misplaced-table-command main.tex:3:33 `\hline` must come directly after the end of a row
+  here: the row before has not ended
+  help: end the row before with `\\`
+  fix: end the row with ` \\` at 3:32
+
+=== unknowncrefinnote
+--- main.tex
+\documentclass{article}
+\begin{document}
+\section{First}\label{sec:our_model}
+One\footnote{See \cref{sec:our_model} for details.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Undefined control sequence.
+<argument> \rule \z@ \footnotesep \ignorespaces See \cref
+                                                          {sec:our_model} for details.\@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.4 One\footnote{See \cref{sec:our_model} for details.}
+--- says
+undefined-command main.tex:4:18 `\cref` is not defined
+  here: no command has this name
+  help: the package `cleveref` defines it: add `\usepackage{cleveref}`
+  fix: load `cleveref` with `\usepackage{cleveref}` at 2:1
+
+=== nameintheoremtitle
+--- main.tex
+\documentclass{article}
+\newtheorem{thm}{Theorem}
+\begin{document}
+\begin{thm}[For $x_1$ and test_set]The proof.\end{thm}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> ...inkTarget {\@currentcounter }\hskip \labelsep {\bfseries Theorem\ \csname thethm\endcsname \ (For $x_1$ and test_
+                                                                                                                               set)}
+\makelabel #1->#1
+
+\sbox  #1#2->\setbox #1\hbox {\color@setgroup #2
+                                                \color@endgroup }
+\@item ...\fi }\if@noitemarg \@noitemargfalse \if@nmbrlist \refstepcounter \@listctr \fi \fi \sbox \@tempboxa {\makelabel {#1}}
+                                                                                                                               \global \setbox \@labels \hbox {\unhbox \@labels \hskip \itemindent \hskip -\labelwidth \hskip -\labelsep \ifdim \wd \@tempb...
+\@opargbegintheorem #1#2#3->\trivlist \item [\MakeLinkTarget {\@currentcounter }\hskip \labelsep {\bfseries #1\ #2\ (#3)}]
+                                                                                                                          \itshape
+\@ythm #1#2[#3]->\@opargbegintheorem {#2}{\csname the#1\endcsname }{#3}
+                                                                       \ignorespaces
+l.4 \begin{thm}[For $x_1$ and test_set]
+                                       The proof.\end{thm}
+--- says
+math-outside-math-mode main.tex:4:31 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:31
+
+=== ampersandintitle
+--- main.tex
+\documentclass{article}
+\title{The R&D report of \emph{x}}\author{A \and B}
+\begin{document}
+\maketitle
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Misplaced alignment tab character &.
+\@title ->The R&
+                D report of \emph {x}
+\@maketitle ->\newpage \null \vskip 2em\begin {center}\let \footnote \thanks {\LARGE \@title
+                                                                                             \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.4 \maketitle
+--- says
+misplaced-ampersand main.tex:2:13 `&` only works in a table or a matrix
+  here: no table is open here
+  help: write `\&` for the character itself
+  fix: show the character with `\&` at 2:13
+
+=== nameintitlewithlines
+--- main.tex
+\documentclass{article}
+\title{Über train_set die Größe\\ im Überblick}
+\begin{document}
+\maketitle
+\end{document}
+--- log of pdflatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\@title ->Über train_
+                      set die Größe\\ im Überblick
+\@maketitle ->\newpage \null \vskip 2em\begin {center}\let \footnote \thanks {\LARGE \@title
+                                                                                             \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.4 \maketitle
+--- says
+math-outside-math-mode main.tex:2:18 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 2:18
+--- log of xelatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\@title ->Über train_
+                     set die Größe\\ im Überblick
+\@maketitle ->\newpage \null \vskip 2em\begin {center}\let \footnote \thanks {\LARGE \@title
+                                                                                             \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.4 \maketitle
+--- says
+math-outside-math-mode main.tex:2:18 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 2:18
+
+=== rootinnoteoverlines
+--- main.tex
+\documentclass{article}
+\begin{document}
+\footnote{Mit $x^\sqrt{2}$
+\ref{a_b}
+$x^\pi$} End.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing { inserted.
+<to be read again>
+                   \let
+\@ifnextchar #1#2#3->\let
+                          \reserved@d =#1\def \reserved@a {#2}\def \reserved@b {#3}\futurelet \@let@token \@ifnch
+<argument> \rule \z@ \footnotesep \ignorespaces Mit $x^\sqrt
+                                                             {2}$ \ref {a_b} $x^\pi $\@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.5 $x^\pi$}
+             End.
+--- says
+missing-left-brace main.tex:3:18 the script behind `^` starts with `\sqrt` and has no braces
+  here: this needs braces around it
+  help: put `\sqrt` and its argument in braces: `^{\sqrt ...}`
+
+=== scriptbeforefigure
+--- main.tex
+\documentclass{article}
+\begin{document}
+where $x$ y^2 is noise.
+\begin{figure}
+\centering X
+\end{figure}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   ^
+l.3 where $x$ y^
+                2 is noise.
+--- says
+math-outside-math-mode main.tex:3:12 `^` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\^{}` for the character itself
+  fix: show the character with `\^{}` at 3:12
+
+=== hashinthanks
+--- main.tex
+\documentclass{article}
+\title{T}\author{J\thanks{Nr. #2 Uni} \and A}
+\begin{document}
+\maketitle
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:2: Illegal parameter number in definition of \@author.
+<to be read again>
+                   2
+<argument> J\thanks {Nr. ##2
+                             Uni} \and A
+\author  #1->\gdef \@author {#1
+                               }
+l.2 \title{T}\author{J\thanks{Nr. #2 Uni} \and A}
+--- says
+misplaced-parameter main.tex:2:31 `#` only works in the definition of a command
+  here: no definition is open here
+  help: write `\#` for the character itself
+  fix: show the character with `\#` at 2:31

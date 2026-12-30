@@ -295,9 +295,10 @@ fn engines_show_the_text_around_an_error_of_the_entry() {
     let argument = |entry: &str| entry_argument(entry.as_ref()).into_string().unwrap();
     assert_eq!(
         argument("paper/main.tex"),
-        "\\errorcontextlines=50 \\csname @@input\\endcsname paper/main.tex"
+        "\\errorcontextlines=50 \\csname @@input\\endcsname\\detokenize{paper/main.tex}"
     );
-    assert!(argument("my paper/main.tex").ends_with("\\endcsname \"my paper/main.tex\""));
+    assert!(argument("my paper/ü.tex").ends_with("\\detokenize{\"my paper/ü.tex\"}"));
+    assert!(argument("a#b.tex").ends_with("\\detokenize{a}\\string#\\detokenize{b.tex}"));
 }
 
 #[test]
