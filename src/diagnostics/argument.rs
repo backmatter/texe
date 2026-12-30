@@ -401,8 +401,8 @@ fn head_of<'t>(text: &'t str, brace: usize, groups: &[(usize, usize)]) -> Option
         let Some(begin) = begin else {
             return Some((before, number));
         };
-        // A group often follows an argument and a space.
-        if before.len() < end {
+        // A group of its own often follows an argument and a space.
+        if before.len() < end && before.ends_with('}') {
             return None;
         }
         end = begin;
@@ -598,11 +598,15 @@ pub(super) fn is_in_formula(text: &str) -> bool {
     ];
     let (mut open, mut depth) = (None, 0_usize);
     // The text in `$\text{...}$` is in none.
-    let braces = braces(text).0.into_iter().rev();
-    let inner = braces.map(|brace| (brace, owner(&text[..brace])));
-    let mut inner = inner.filter_map(|(brace, owner)| owner.map(|(from, to)| (brace, from, to)));
-    let text = match inner.find(|(_, from, to)| leaves_formula(&text[*from..*to])) {
-        Some((brace, ..)) => &text[brace + 1..],
+    let (braces, groups) = braces(text);
+    let is_text = |brace: &usize| {
+        let head = head_of(text, *brace, &groups);
+        head.is_some_and(|(before, number)| {
+            last_name(before).is_some_and(|from| leaves_formula(&before[from..], number))
+        })
+    };
+    let text = match braces.into_iter().rev().find(is_text) {
+        Some(brace) => &text[brace + 1..],
         None => text,
     };
     let mut at = 0;
@@ -736,12 +740,107 @@ fn text_argument(name: &str) -> Option<usize> {
 }
 
 /// Whether TeX leaves a formula for the text in an argument of a command.
-fn leaves_formula(name: &str) -> bool {
-    TAKING.contains(&name)
-        || matches!(
-            name,
-            "\\text" | "\\intertext" | "\\hbox" | "\\makebox" | "\\framebox" | "\\parbox"
-        )
+fn leaves_formula(name: &str, number: usize) -> bool {
+    let is_box = matches!(
+        name,
+        "\\text" | "\\intertext" | "\\hbox" | "\\makebox" | "\\framebox" | "\\parbox"
+    );
+    (is_box || TAKING.contains(&name)) && text_argument(name) == Some(number)
+}
+
+/// Where the option of a command begins that is open at the end of a text, but in none of
+/// its braces.
+fn open_option(text: &str) -> Option<usize> {
+    let mut open = Vec::new();
+    let mut signs = text.bytes().enumerate();
+    let mut depth = 0_usize;
+    while let Some((at, sign)) = signs.next() {
+        match sign {
+            b'\\' => drop(signs.next()),
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            b'[' if depth == 0 => open.push(at),
+            b']' if depth == 0 => drop(open.pop()),
+            _ => {}
+        }
+    }
+    open.first().copied()
+}
+
+/// What happens to the text in an option. Most of them have names and settings.
+fn role_of_option(text: &str, at: usize) -> Role {
+    const NAMED: [&str; 11] = [
+        "thm", "theo", "lem", "prop", "cor", "def", "rem", "example", "proof", "claim", "conj",
+    ];
+    let before = text[..at].trim_end_matches([' ', '*', '\n']);
+    let is_setting = text[at..].contains('=');
+    if let Some(name) = last_name(before).map(|from| &before[from..]) {
+        return if name.to_ascii_lowercase().contains("cite") {
+            // The text before a citation is shown.
+            Role::Shown
+        } else if is_name_for(name) {
+            Role::Hidden
+        } else if !is_setting && (TAKING.contains(&name) || is_keeping(name) || name == "\\item") {
+            Role::Shown
+        } else {
+            Role::Unsure
+        };
+    }
+    if !before.is_empty() && !before.ends_with(['}', ']']) {
+        return Role::Shown;
+    }
+    let environment = before
+        .rfind("\\begin{")
+        .map(|at| &before[at + "\\begin{".len()..]);
+    let environment = environment.and_then(|name| name.strip_suffix('}'));
+    let is_named =
+        environment.is_some_and(|name| NAMED.iter().any(|known| name.starts_with(known)));
+    if is_named && !is_setting {
+        Role::Shown
+    } else {
+        Role::Unsure
+    }
+}
+
+/// Whether the end of a text is in a drawing, but not in the text of a node. There,
+/// nearly everything is a name.
+fn is_in_drawing(text: &str, open: &[usize]) -> bool {
+    const PARTS: [&str; 7] = [
+        "tikz", "pgf", "axis", "scope", "forest", "picture", "circuit",
+    ];
+    let is_drawn = |(at, to): (usize, usize)| {
+        let behind = &text[to..];
+        let is_open = match &text[at..to] {
+            "\\begin" => {
+                let name = behind
+                    .strip_prefix('{')
+                    .and_then(|name| name.split_once('}'));
+                name.is_some_and(|(name, behind)| {
+                    PARTS.iter().any(|part| name.contains(part))
+                        && !behind.contains(&format!("\\end{{{name}}}"))
+                })
+            }
+            "\\tikz" | "\\node" | "\\draw" | "\\path" | "\\coordinate" | "\\addplot" => {
+                !behind.contains(';')
+            }
+            _ => false,
+        };
+        is_open.then_some(at)
+    };
+    let last = commands(text).filter_map(is_drawn).last();
+    last.is_some_and(|at| {
+        // `\node (a) {...}` and `node[above] {...}`
+        let brace = open.iter().find(|brace| **brace > at);
+        brace.is_none_or(|brace| {
+            let mut before = text[at..*brace].trim_end();
+            if before.ends_with(']') {
+                before = before
+                    .rfind('[')
+                    .map_or(before, |at| before[..at].trim_end());
+            }
+            !(before.ends_with(')') || before.ends_with("node"))
+        })
+    })
 }
 
 /// The commands in a text that TeX uses there: not those which it defines.
@@ -774,8 +873,17 @@ struct Macro {
     /// Where the text begins in the file.
     from: usize,
     text: String,
+    /// Where it begins behind what stands for an option.
+    body: usize,
     /// The numbers of the arguments that have braces.
     arguments: Vec<usize>,
+}
+
+/// What some roles have in common.
+fn same(roles: &[Role]) -> Role {
+    let first = roles.first().copied().unwrap_or(Role::Hidden);
+    let is_same = roles.iter().all(|role| *role == first);
+    if is_same { first } else { Role::Unsure }
 }
 
 impl Macros {
@@ -789,11 +897,12 @@ impl Macros {
             plain.push_str(&line[all.len()..]);
         }
         let found = commands(&plain).filter_map(|(at, to)| {
-            let (name, arguments, text) = definition(&plain, &plain[at..to], to)?;
+            let (name, arguments, body, text) = definition(&plain, &plain[at..to], to)?;
             Some(Macro {
                 name: name.to_owned(),
                 file: file.to_owned(),
                 from: text.start,
+                body: body - text.start,
                 text: plain[text].to_owned(),
                 arguments,
             })
@@ -805,22 +914,31 @@ impl Macros {
     /// in no formula.
     pub fn brings(&self, name: &str, what: &str) -> bool {
         // In a definition, a `#` is a parameter.
-        !what.starts_with('#') && self.finds(name, &|text| !self.shown(text, what).is_empty())
+        !what.starts_with('#') && self.finds(name, &|own| !self.shown(own, what).is_empty())
     }
 
-    fn finds(&self, name: &str, is_there: &dyn Fn(&str) -> bool) -> bool {
+    /// The same, but only if it surely is text for the page.
+    pub fn shows(&self, name: &str, what: &str) -> bool {
+        let is_text =
+            |own: &Macro, at: usize| at >= own.body && self.role_at(own, at) == Role::Shown;
+        let is_there = |own: &Macro| self.shown(own, what).iter().any(|at| is_text(own, *at));
+        !what.starts_with('#') && self.finds(name, &is_there)
+    }
+
+    fn finds(&self, name: &str, is_there: &dyn Fn(&Macro) -> bool) -> bool {
         let mut names = vec![name];
         let mut next = 0;
         while let Some(&name) = names.get(next) {
             next += 1;
             for own in self.0.iter().filter(|own| own.name == name) {
-                if is_there(&own.text) {
+                if is_there(own) {
                     return true;
                 }
+                let is_hidden = own.body > 0 && self.role_at(own, 0) == Role::Hidden;
                 for (at, to) in commands(&own.text) {
                     let name = &own.text[at..to];
                     let is_new = !names.contains(&name) && self.0.iter().any(|m| m.name == name);
-                    if is_new && !is_in_formula(&own.text[..at]) {
+                    if is_new && !is_in_formula(&own.text[..at]) && !(at < own.body && is_hidden) {
                         names.push(name);
                     }
                 }
@@ -836,26 +954,20 @@ impl Macros {
 
     fn role_in<'t>(&'t self, text: &'t str, seen: &mut Vec<&'t str>) -> Role {
         let (open, groups) = braces(text);
-        let from = open.last().map_or(0, |at| at + 1);
-        let option = text[from..].rfind('[');
-        let option = option.filter(|at| !text[from + at..].contains(']'));
-        let option = option.map(|at| text[..from + at].trim_end_matches([' ', '*']));
-        let option = option.and_then(|before| Some(&before[last_name(before)?..]));
-        let option = option.map_or(Role::Shown, |name| {
-            // The text before a citation is shown.
-            if name.to_ascii_lowercase().contains("cite") {
-                Role::Shown
-            } else if is_name_for(name) {
-                Role::Hidden
-            } else if text_argument(name).is_some() {
-                Role::Shown
-            } else {
-                Role::Unsure
-            }
+        let begins = [0].into_iter().chain(open.iter().map(|at| at + 1));
+        let ends = open.iter().copied().chain([text.len()]);
+        let options = begins.zip(ends).filter_map(|(from, end)| {
+            let at = from + open_option(&text[from..end])?;
+            Some(role_of_option(&text[..end], at))
         });
+        let mut other = options.max().unwrap_or(Role::Shown);
+        if is_in_drawing(text, &open) {
+            other = other.max(Role::Unsure);
+        }
         let mut role = |brace: usize| {
+            // Behind other arguments and a space, it can be one more of them.
             let Some((before, number)) = head_of(text, brace, &groups) else {
-                return Role::Shown;
+                return Role::Unsure;
             };
             // What a definition has is no use of it.
             if defining(without_parameters(before)).is_some() {
@@ -878,7 +990,7 @@ impl Macros {
             }
         };
         let roles = open.into_iter().map(&mut role);
-        roles.max().unwrap_or(Role::Shown).max(option)
+        roles.max().unwrap_or(Role::Shown).max(other)
     }
 
     /// What a macro does with its argument.
@@ -889,26 +1001,47 @@ impl Macros {
         seen.push(name);
         let mut roles = Vec::new();
         for own in self.0.iter().filter(|own| own.name == name) {
-            let Some(number) = own.arguments.get(number - 1) else {
-                return Role::Unsure;
-            };
-            let sign = format!("#{number}");
-            let places = own.text.match_indices(&sign);
-            roles.extend(places.map(|(at, _)| match &own.text[..at] {
-                before if is_in_formula(before) => Role::Hidden,
-                before if before.contains("\\if") => Role::Unsure,
-                before => self.role_in(before, seen),
-            }));
+            roles.push(match own.arguments.get(number - 1) {
+                Some(number) => self.role_of_parameter(own, *number, seen),
+                None => Role::Unsure,
+            });
         }
         seen.pop();
-        // It can be both, as in `\ref{#1} (#1)`.
-        let first = roles.first().copied().unwrap_or(Role::Hidden);
-        let is_same = roles.iter().all(|role| *role == first);
-        if is_same { first } else { Role::Unsure }
+        same(&roles)
     }
 
-    /// Where a text can show a sign or a command outside of its formulas and names.
-    fn shown(&self, text: &str, what: &str) -> Vec<usize> {
+    fn role_of_parameter<'t>(
+        &'t self,
+        own: &'t Macro,
+        number: usize,
+        seen: &mut Vec<&'t str>,
+    ) -> Role {
+        let sign = format!("#{number}");
+        let places = own.text.match_indices(&sign);
+        let roles = places.map(|(at, _)| match &own.text[..at] {
+            before if is_in_formula(before) => Role::Hidden,
+            before if before.contains("\\if") => Role::Unsure,
+            before => self.role_in(before, seen),
+        });
+        // It can be both, as in `\ref{#1} (#1)`.
+        same(&roles.collect::<Vec<_>>())
+    }
+
+    /// What happens to a place in the definition of a macro. Before its text is what
+    /// stands for an option that is not there.
+    fn role_at(&self, own: &Macro, at: usize) -> Role {
+        if at < own.body {
+            self.role_of_parameter(own, 1, &mut Vec::new())
+        } else if is_in_formula(&own.text[..at]) {
+            Role::Hidden
+        } else {
+            self.role(&own.text[..at])
+        }
+    }
+
+    /// Where a macro can show a sign or a command outside of its formulas and names.
+    fn shown(&self, own: &Macro, what: &str) -> Vec<usize> {
+        let text = &own.text;
         let mut found = Vec::new();
         if what.is_empty() {
             return found;
@@ -920,10 +1053,7 @@ impl Macros {
             let same = text.match_indices(what).map(|(at, _)| at);
             found.extend(same.filter(|at| !is_escaped(&text[..*at])));
         }
-        found.retain(|at| {
-            let before = &text[..*at];
-            !is_in_formula(before) && self.role(before) != Role::Hidden
-        });
+        found.retain(|at| self.role_at(own, *at) != Role::Hidden);
         found
     }
 
@@ -932,23 +1062,24 @@ impl Macros {
     pub fn place(&self, name: &str, what: &str) -> Option<(&str, usize)> {
         let mut all = self.0.iter().filter(|own| own.name == name);
         let own = all.next().filter(|_| all.next().is_none())?;
-        let mut places = self.shown(&own.text, what).into_iter();
+        let mut places = self.shown(own, what).into_iter();
         let at = places.next().filter(|_| places.next().is_none())?;
         let mut inner = commands(&own.text).map(|(at, to)| &own.text[at..to]);
         let is_only = !inner.any(|inner| inner != name && self.brings(inner, what))
-            && self.role(&own.text[..at]) == Role::Shown
+            && at >= own.body
+            && self.role_at(own, at) == Role::Shown
             && !own.text[..at].contains("\\if");
         is_only.then_some((&own.file, own.from + at))
     }
 }
 
 /// The name of the macro that a command defines before a place, the numbers of its
-/// arguments with braces, and where its text is.
+/// arguments with braces, where its text begins, and where all of it is.
 fn definition<'t>(
     text: &'t str,
     user: &str,
     to: usize,
-) -> Option<(&'t str, Vec<usize>, Range<usize>)> {
+) -> Option<(&'t str, Vec<usize>, usize, Range<usize>)> {
     let skip = |at: usize, signs: &[char]| text.len() - text[at..].trim_start_matches(signs).len();
     let is_same = matches!(user, "\\let" | "\\LetLtxMacro") || user.ends_with("CommandCopy");
     if !is_same && !is_defining(user) {
@@ -961,12 +1092,12 @@ fn definition<'t>(
     let token = |at: usize| command(&text[at..]).map(|name| at..at + name.len());
     if is_same {
         let at = skip(at, &['{', ' ']);
-        return Some((name, Vec::new(), token(at)?));
+        return Some((name, Vec::new(), at, token(at)?));
     }
     let group = |at: usize| (at + 2 + end_of_group(&text[at + 1..])).min(text.len());
     if user.ends_with("def") {
         let brace = at + text[at..].find('{')?;
-        return Some((name, (1..10).collect(), brace..group(brace)));
+        return Some((name, (1..10).collect(), brace, brace..group(brace)));
     }
     let mut arguments = Vec::new();
     if user.to_ascii_lowercase().ends_with("documentcommand") && text[at..].starts_with('{') {
@@ -996,10 +1127,10 @@ fn definition<'t>(
         arguments.retain(|number| *number > 1);
     }
     if !text[at..].starts_with('{') {
-        return Some((name, arguments, token(at)?));
+        return Some((name, arguments, at, token(at)?));
     }
     // What stands for an option that is not there can be shown as well.
-    Some((name, arguments, from..group(at)))
+    Some((name, arguments, at, from..group(at)))
 }
 
 /// The macro of the paper that has used something which is not on the line: one with it
@@ -1475,6 +1606,56 @@ mod tests {
         assert_eq!(seen.point(at), (2, 7));
         assert_eq!(Seen::new("a}", 1, line).text, "a}");
         assert_eq!(Seen::new("\\end{center}", 4, line).text, "\\end{center}");
+    }
+
+    #[test]
+    fn names_in_options_and_drawings_are_never_blamed() {
+        let macros = Macros::default();
+        for text in [
+            "See \\cite[p.~1] {train",
+            "\\includegraphics[width=1cm]\n  {train",
+            "\\crefrange{sec:a} {train",
+            "\\begin{frame}[label=train",
+            "\\todo[inline, color=my",
+            "\\begin{tikzpicture}\\node (train",
+            "\\begin{tikzpicture}\\foreach \\i in {a",
+            "\\resizebox{1cm}{!}{\\begin{tikzpicture}[x=1cm]\\node (train",
+            "\\tikz \\node (train",
+            "\\begin{tcolorbox}[title={A [b] c",
+        ] {
+            assert_ne!(macros.role(text), Role::Shown, "{text}");
+        }
+        for text in [
+            "\\begin{thm}[For $x_1$ and test",
+            "\\section[short",
+            "\\item[a",
+            "\\cite[p. a",
+            "in [0, 1) the train",
+            "\\begin{tikzpicture}\\node (a) {the train",
+            "\\begin{tikzpicture}\\draw (a) -- (b) node[above] {the \\emph{train",
+            "\\begin{tikzpicture}\\node (a) {b};\\end{tikzpicture} the train",
+            "\\begin{frame}[label=a]{My train",
+        ] {
+            assert_eq!(macros.role(text), Role::Shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_stands_for_an_option_is_no_text_of_the_macro() {
+        let mut macros = Macros::default();
+        macros.learn(
+            "a.tex",
+            "\\newcommand{\\vecof}[2][x_1]{$#1$ for #2}\n\\newcommand{\\tab}[2][tab:a_b]{\\ref{#1} (#2)}\n\\newcommand{\\named}[2][a_b]{#1 and #2}\n\\newcommand{\\range}[1]{\\crefrange{a}{b_c} (#1)}\n\\newcommand{\\boxed}[1]{$x = \\parbox{2cm}{#1}$}",
+        );
+        for name in ["\\vecof", "\\tab"] {
+            assert!(!macros.brings(name, "_"), "{name}");
+            assert_eq!(macros.place(name, "_"), None, "{name}");
+        }
+        assert!(macros.brings("\\named", "_"));
+        assert_eq!(macros.place("\\named", "_"), None);
+        assert!(macros.brings("\\range", "_"));
+        assert!(!macros.shows("\\range", "_"));
+        assert_eq!(macros.role("\\boxed{a"), Role::Shown);
     }
 
     #[test]

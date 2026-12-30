@@ -10767,8 +10767,8 @@ l.6 See \showtab{val_set}
                           here.
 --- says
 math-outside-math-mode main.tex:6:5 `_` only works in a formula
-  here: `\showtab` uses it, and this text is not in a formula
-  help: write `\_` in the definition for the character itself, or put the formula there between `$` and `$`
+  here: something that `\showtab` shows has it
+  help: look for a `_` that is not between `$` and `$` in the text that `\showtab` shows
 
 === textinformulaintitle
 --- main.tex
@@ -10901,3 +10901,242 @@ math-outside-math-mode main.tex:4:36 `_` only works in a formula
   here: this text is not in a formula
   help: write `$...$` around the formula, or `\_` for the character itself
   fix: show the character with `\_` at 4:36
+
+=== keybehindspaceintitle
+--- main.tex
+\documentclass{article}
+\newcommand{\eqbox}[1]{$x = \parbox{2cm}{#1}$}
+\title{About \eqbox{train_set}}
+\author{A. Smith\thanks{See \cite[p.~1] {train_set}}}
+\begin{document}
+\maketitle
+\begin{thebibliography}{1}\bibitem{train_set} A.\bibitem{smith_2024} B.\end{thebibliography}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> \hsize \@tempdima \@parboxrestore train_
+                                                   set\@@par
+\@begin@tempboxa #1#2->\begingroup \setbox \@tempboxa #1{\color@begingroup #2
+                                                                             \color@endgroup }\def \width {\wd \@tempboxa }\def \height {\ht \@tempboxa }\def \depth {\dp \@tempboxa }\let \totalheight \@ovri \totalheight \height \advance \totalheight \...
+\@iiiparbox ...ode \@pboxswfalse \setlength \@tempdima {#4}\@begin@tempboxa \vbox {\hsize \@tempdima \@parboxrestore #5\@@par }
+                                                                                                                               \ifx \relax #2\else \setlength \@tempdimb {#2}\edef \@parboxto {to\the \@tempdimb }\fi \if #1b\vbox \else \if #1t\vtop \else...
+\eqbox #1->$x = \parbox {2cm}{#1}
+                                 $
+\@maketitle ->\newpage \null \vskip 2em\begin {center}\let \footnote \thanks {\LARGE \@title
+                                                                                             \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.6 \maketitle
+--- says
+math-outside-math-mode main.tex:3:26 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 3:26
+
+=== keyonnextlineinmacro
+--- main.tex
+\documentclass{article}
+\newcommand{\showcite}[1]{\cite[Section~2]
+  {smith_2024} (#1)}
+\begin{document}
+See \showcite{val_set} here.
+\begin{thebibliography}{1}\bibitem{train_set} A.\bibitem{smith_2024} B.\end{thebibliography}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> val_
+               set
+\showcite #1->\cite [Section~2] {smith_2024} (#1
+                                                )
+l.5 See \showcite{val_set}
+                           here.
+--- says
+math-outside-math-mode main.tex:5:18 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 5:18
+
+=== defaultinformula
+--- main.tex
+\documentclass{article}
+\newcommand{\myvec}[2][x_1]{$#1$ for #2}
+\begin{document}
+See \myvec{train_set} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> train_
+                 set
+\\myvec [#1]#2->$#1$ for #2
+
+l.4 See \myvec{train_set}
+                          here.
+--- says
+math-outside-math-mode main.tex:4:17 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:17
+
+=== defaultkey
+--- main.tex
+\documentclass{article}
+\newcommand{\myref}[2][tab:train_set]{Table~\ref{#1} (#2)}
+\begin{document}
+\begin{table}\caption{E}\label{tab:train_set}\end{table}
+See \myref{val_set} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> val_
+               set
+\\myref [#1]#2->Table~\ref {#1} (#2
+                                   )
+l.5 See \myref{val_set}
+                        here.
+--- says
+math-outside-math-mode main.tex:5:15 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 5:15
+
+=== slidelabelinmacro
+--- main.tex
+\documentclass{beamer}
+\newcommand{\myslide}[1]{\begin{frame}[label=my_slide]{#1}Body.\end{frame}}
+\begin{document}
+\myslide{train_set}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\insertframetitle ->{train_
+                           set\ifnum \beamer@autobreakcount >0 \relax {}\space \beamer@insertframetitlecontinuation \fi }
+\beamer@@tmpl@frametitle ...\vbox {}\vskip -1ex\if@tempswa \else \csname beamer@fteleft\endcsname \fi \strut \insertframetitle
+                                                                                                                               \strut \par {\ifx \insertframesubtitle \@empty \else {\usebeamerfont {framesubtitle}\usebeamercolor [fg]{framesubtitle}\stru...
+\beamer@usebeamertemplatedosss #1->{{\usebeamerfont *{#1}\usebeamercolor *[fg]{#1}\csname beamer@@tmpl@#1\endcsname
+                                                                                                                    }}
+\endbeamer@frameslide ...@x \else \setbox \beamer@frametitlebox =\vbox {\vbox {}{\parskip 0pt\usebeamertemplate ***{frametitle}
+                                                                                                                               \vskip 0.25em}}\fi \ifbeamer@plainframe \beamer@frametextheight =\paperheight \else \beamer@frametextheight =\textheight \fi...
+\end  #1->\romannumeral \IfHookEmptyTF {env/#1/end}{\expandafter \z@ }{\z@ \UseHook {env/#1/end}}\csname end#1\endcsname
+                                                                                                                         \@checkend {#1}\endgroup \UseHook {env/#1/after}\if@ignore \@ignorefalse \ignorespaces \fi
+\iterate ...eamer@frameslide}{train_set}Body.\end {beamer@frameslide}}\beamer@masterdecode {\beamer@whichframes }\beamer@donow
+                                                                                                                               \ifbeamer@twoscreenstext \beamer@dosecondscreennow {{train_set}Body.}\fi \ifbeamer@anotherslide \advance \beamer@slideinfram...
+\loop #1\repeat ->\def \iterate {#1\relax \expandafter \iterate \fi }\iterate
+                                                                              \let \iterate \relax
+\beamer@howtotreatframe ...r@dosecondscreennow {#1}\fi \ifbeamer@anotherslide \advance \beamer@slideinframe by 1\relax \repeat
+                                                                                                                               \beamer@writeslidentry \beamer@reseteecodes
+l.4 \myslide{train_set}
+--- says
+math-outside-math-mode main.tex:4:1 `_` only works in a formula
+  here: something that `\myslide` shows has it
+  help: look for a `_` that is not between `$` and `$` in the text that `\myslide` shows
+
+=== optioninmacro
+--- main.tex
+\documentclass{article}
+\usepackage{xcolor}
+\usepackage{todonotes}
+\definecolor{my_blue}{RGB}{180,200,255}
+\newcommand{\note}[1]{\todo[color=my_blue]{#1}}
+\begin{document}
+See \note{val_set} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\@todonotes@text ->val_
+                       set
+\@todonotes@drawMarginNote ...onotes@useSizeCommand ,anchor=north] (inNote) at (X.north){\@todonotes@format {\@todonotes@text }
+                                                                                                                               };\fi \end {tikzpicture}\hbadness \originalHbadness \fi
+<argument> \@todonotes@drawMarginNote
+                                      \@todonotes@drawLineToLeftMargin
+\@savemarbox #1#2->\global \setbox #1\color@vbox \vtop {\hsize \marginparwidth \@parboxrestore \@marginparreset #2
+                                                                                                                  \par \@minipagefalse \outer@nobreak }\color@endbox
+\@xmpar [#1]#2->\@savemarbox \@marbox {#1}
+                                          \@savemarbox \@currbox {#2}\@xympar
+\\@todo ...s@caption : #2}\fi \fi \if@todonotes@inlinenote \@todonotes@drawInlineNote \else \@todonotes@drawMarginNoteWithLine
+                                                                                                                               \fi \fi
+\\todo ...ar \ifhmode \@bsphack \@todonotes@vmodefalse \else \@savsf \@m \@savsk \z@ \@todonotes@vmodetrue \fi {\@todo [#1]{#2}
+                                                                                                                               }\@esphack \if@todonotes@vmode \par \fi \else \@todo [#1]{#2}\fi
+l.7 See \note{val_set}
+                       here.
+--- says
+math-outside-math-mode main.tex:7:5 `_` only works in a formula
+  here: something that `\note` shows has it
+  help: look for a `_` that is not between `$` and `$` in the text that `\note` shows
+
+=== nodenameinmacro
+--- main.tex
+\documentclass{article}
+\usepackage{tikz}
+\newcommand{\myfig}[1]{\begin{tikzpicture}\node (node_a) {#1};\end{tikzpicture}}
+\begin{document}
+See \myfig{val_set} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> val_
+               set
+\myfig #1->\begin {tikzpicture}\node (node_a) {#1
+                                                 };\end {tikzpicture}
+l.5 See \myfig{val_set}
+                        here.
+--- says
+math-outside-math-mode main.tex:5:5 `_` only works in a formula
+  here: something that `\myfig` shows has it
+  help: look for a `_` that is not between `$` and `$` in the text that `\myfig` shows
+
+=== nodetext
+--- main.tex
+\documentclass{article}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}\node (train_set) {the test_set};\end{tikzpicture}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+l.4 \begin{tikzpicture}\node (train_set) {the test_
+                                                   set};\end{tikzpicture}
+--- says
+math-outside-math-mode main.tex:4:47 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:47

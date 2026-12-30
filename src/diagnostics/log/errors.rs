@@ -1349,7 +1349,7 @@ impl Words<'_> {
         };
         let is_shown = is_sign || token.len() > 2 && token.starts_with('\\') && is_known();
         let is_shifted = self.here().is_some_and(|at| self.is_shifted(at));
-        let brings = self.paper.macros().brings(name, token);
+        let brings = self.paper.macros().shows(name, token);
         if !is_shown || !brings && argument::is_math(name) {
             let found = error(&if argument::is_math(name) {
                 format!("`{name}`")
