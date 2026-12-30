@@ -7,6 +7,7 @@ mod languages;
 pub(crate) mod process;
 pub(crate) mod shared_tree;
 mod shipout;
+pub(crate) use shipout::forget_session;
 mod synctex;
 mod trace;
 
@@ -52,6 +53,12 @@ pub struct BuildOptions {
     pub strict: bool,
     /// Also write the pages as slides, which only Shipout can do.
     pub presentation: bool,
+    /// Write which text each word of the PDF is from, if the engine can. This
+    /// takes the place of `SyncTeX`, which only knows lines.
+    pub source_map: bool,
+    /// Show the PDF also of sources that somebody goes on writing, and say so,
+    /// as another build is going to follow. Only Shipout can do that.
+    pub while_writing: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +69,9 @@ pub struct BuildReport {
     /// The slides, if the build should make them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presentation: Option<PathBuf>,
+    /// Which text each word of the PDF is from, if the build should say it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_map: Option<PathBuf>,
     pub engine_passes: usize,
     pub bibliography_runs: usize,
     pub index_runs: usize,
@@ -70,6 +80,9 @@ pub struct BuildReport {
     /// True when the published artifact was already current and no engine,
     /// package, or bibliography work ran.
     pub cached: bool,
+    /// The sources changed during the build, so the PDF is not of the last ones.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sources_changed: bool,
     pub duration_millis: u64,
     pub warning_count: usize,
     /// The warnings, and then the remarks, which do not count.
@@ -95,6 +108,12 @@ struct BuildContext<'a> {
     registry_misses_path: PathBuf,
     timestamp: BuildTimestamp,
     presentation: bool,
+    source_map: bool,
+    /// The files of the paper when this build began, for Shipout.
+    seen: std::cell::OnceCell<shipout::Seen>,
+    /// Whether Shipout has looked for files beside the project, which nobody
+    /// looks at before the next build.
+    has_read_elsewhere: std::cell::Cell<bool>,
     /// Whether this only gets what a later build needs.
     only_fetches: bool,
     progress: Progress,
@@ -152,6 +171,17 @@ struct EngineRun {
     fls_path: PathBuf,
 }
 
+/// What texe keeps for itself in a project. No setting can put anything else there.
+pub(crate) const RESERVED: [&str; 7] = [
+    ".texe/recovery",
+    ".texe/editor",
+    ".texe/project",
+    ".texe/runtime",
+    ".texe/descriptors",
+    ".texe/published.json",
+    ".texe/published",
+];
+
 /// Resolve only derived paths in memory, then reject source aliases before the
 /// protected caller creates a project lock, package tree or output directory.
 pub(crate) fn protected_manifest(
@@ -198,14 +228,6 @@ pub(crate) fn protected_manifest(
             ));
         }
     }
-    let reserved = [
-        ".texe/recovery",
-        ".texe/editor",
-        ".texe/project",
-        ".texe/runtime",
-        ".texe/descriptors",
-        ".texe/published.json",
-    ];
     for path in [
         &effective.project.build_dir,
         &effective.packages.texmf,
@@ -214,7 +236,7 @@ pub(crate) fn protected_manifest(
     .into_iter()
     .chain(effective.packages.store.iter())
     {
-        if reserved
+        if RESERVED
             .iter()
             .any(|private| path.starts_with(private) || Path::new(private).starts_with(path))
         {
@@ -285,11 +307,12 @@ pub fn build_project(
     let started = Instant::now();
     let mut context = BuildContext::new(project_root, manifest, toolchain, tools, progress)?;
     context.presentation = options.presentation;
+    context.source_map = options.source_map;
     // Held for the whole build, including the fast path: the check reads the
     // published outputs another build could be replacing.
     let _guard = BuildGuard::acquire(&context.build_root)?;
     let built = run_build(
-        &mut context,
+        &context,
         options,
         frozen_packages,
         original_project_lock.as_deref(),
@@ -324,7 +347,7 @@ pub(crate) fn fetch_for_shipout(
 /// The build itself, with the lock held.
 #[allow(clippy::too_many_lines)]
 fn run_build(
-    context: &mut BuildContext<'_>,
+    context: &BuildContext<'_>,
     options: BuildOptions,
     frozen_packages: bool,
     original_project_lock: Option<&[u8]>,
@@ -340,41 +363,26 @@ fn run_build(
         && (!options.protected || process::source_read_roots(project_root, manifest)?.is_empty());
     if cacheable
         && !options.force
-        // Nobody records the slides.
-        && !options.presentation
-        && let Some(report) = context.current_build()
+        && let Some(mut report) = context.current_build()
+        && context.has_what_is_asked(&report)
         // A PDF with a substituted language or font is only up to date for
         // a build that cannot repair it; any other build locks what it lacks.
         && (report.diagnostics.is_empty() || frozen_packages || options.offline)
     {
+        // An editor shows what the report says in the place of what it said before.
+        if options.while_writing
+            && let Some(said) = saved::of_success(project_root, &context.diagnostics_path()?)
+        {
+            report.warning_count = warning_count(&said);
+            report.diagnostics = said;
+        }
         return Ok(report);
     }
-    if toolchain.engine == "shipout"
-        && let Some((prepared, built, [engine_passes, bibliography_runs])) =
-            context.build_edit(original_project_lock)?
-    {
-        let published = publish_artifact(project_root, &built.artifact, prepared.project_lock())?;
-        let environment_fingerprint = prepared.environment_fingerprint().to_string();
-        return Ok(BuildReport {
-            schema: "texe.build-report/v1".to_string(),
-            engine: toolchain.engine.clone(),
-            artifact: published.artifact,
-            presentation: context.written_presentation()?,
-            engine_passes,
-            convergence_rounds: 0,
-            environment_fingerprint,
-            bibliography_runs,
-            index_runs: 0,
-            cached: false,
-            duration_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            warning_count: warning_count(&built.diagnostics),
-            diagnostics: built.diagnostics,
-        });
-    }
-    context.progress.announce_rebuild();
     // A save during compilation must not associate its new bytes with a PDF
     // the engine already rendered from the earlier source.
-    let rendered_sources = if options.protected {
+    let rendered_sources = if toolchain.engine == "shipout" {
+        Some(context.seen()?.stamp.clone())
+    } else if options.protected {
         Some(capture_render_sources(project_root, manifest)?)
     } else if cacheable {
         state::source_fingerprint(project_root, manifest)
@@ -383,35 +391,16 @@ fn run_build(
     } else {
         None
     };
-    let mut state = context.prepare(options.frozen, frozen_packages)?;
-    let (internal_artifact, remarks) = if toolchain.engine == "shipout" {
-        let built = context.build_with_shipout(&mut state, frozen_packages)?;
-        (built.artifact, built.diagnostics)
+    let edited = if toolchain.engine == "shipout" {
+        context.build_edit(original_project_lock)?
     } else {
-        if !frozen_packages && context.discovery_required(&state) {
-            context.discover_packages(&mut state)?;
-        }
-        context.frozen_build(&mut state, frozen_packages)?
+        None
     };
-    let log_path = context
-        .output_dir
-        .join(format!("{}.log", job_stem(&manifest.project.entry)?));
-    // What makes the PDF differ from the document leads the list.
-    let wrong_output = context.wrong_output_warnings(&state, &log_path);
-    let mut diagnostics = wrong_output.clone();
-    // Babel says in its own way that patterns are missing.
-    let told = |one: &Diagnostic| {
-        let mut list = wrong_output.iter();
-        list.any(|wrong| wrong.code == fidelity::MISSING_HYPHENATION)
-            && one.message.contains("hyphenation patterns were")
+    let is_edit = edited.is_some();
+    let made = match edited {
+        Some(made) => made,
+        None => context.build_whole(options.frozen, frozen_packages)?,
     };
-    diagnostics.extend(remarks.into_iter().filter(|one| !told(one)));
-    let project_lock = project_lock_bytes(
-        project_root,
-        &context.lock,
-        &toolchain.identity,
-        context.timestamp.locked,
-    )?;
     let publish = || {
         if generated::optional(
             project_root,
@@ -424,68 +413,101 @@ fn run_build(
         {
             return Err(TexeError::SourcesChanged);
         }
-        publish_artifact(project_root, &internal_artifact, &project_lock)
+        let extras = context.extras_asked_for();
+        publish_artifact(project_root, &made.artifact, &made.project_lock, &extras)
     };
-    let published = if options.protected {
-        match publish_if_sources_unchanged(
-            project_root,
-            manifest,
-            rendered_sources.as_deref().unwrap(),
-            publish,
-        ) {
-            Ok(published) => published,
-            Err(error) => {
-                let _ =
-                    generated::remove(project_root, &context.build_root.join(state::STATE_NAME));
-                return Err(error);
-            }
+    let sources_changed = toolchain.engine == "shipout"
+        && options.while_writing
+        && rendered_sources.as_ref() != Some(&context.look_at_sources()?.stamp);
+    let published = match &rendered_sources {
+        // While somebody writes, the look above is the last one, and changes since
+        // then are for the build that follows.
+        Some(rendered)
+            if options.protected && !(toolchain.engine == "shipout" && options.while_writing) =>
+        {
+            context.publish_if_unchanged(rendered, publish)
         }
-    } else {
-        publish()?
+        _ => publish(),
     };
-    if let Err(error) = context.record_build(
-        &published,
-        &state.environment.fingerprint,
-        rendered_sources.as_deref(),
-        &wrong_output,
-    ) {
+    if sources_changed || (published.is_err() && options.protected) {
+        let _ = generated::remove(project_root, &context.state_path);
+    }
+    let published = published?;
+    let presentation = published.extra(PRESENTATION);
+    if options.presentation && presentation.is_none() {
+        return Err(TexeError::Build("Shipout produced no slides".into()));
+    }
+    let source_map = published.extra(SOURCE_MAP);
+    if !sources_changed
+        && let Err(error) = context.record_build(
+            &published,
+            &made.environment.fingerprint,
+            rendered_sources.as_deref(),
+            &made.wrong_output,
+        )
+    {
         eprintln!("texe: warning: could not save build cache: {error}");
     }
-    let auxiliary_cache = auxiliary::AuxiliaryCache::from_entries(
-        &state.auxiliary_cache_key,
-        state.bibliography.cache_entries(),
-        state.index.cache_entries(),
-    );
-    if let Err(error) = auxiliary::write(&context.auxiliary_cache_path, &auxiliary_cache) {
+    if let Some(auxiliary_cache) = &made.auxiliary_cache
+        && let Err(error) = auxiliary::write(&context.auxiliary_cache_path, auxiliary_cache)
+    {
         eprintln!("texe: warning: could not save auxiliary build cache: {error}");
     }
-    let bibliography_runs = state.bibliography.runs();
-    if toolchain.engine == "shipout" {
-        context.record_prepared_build(&state.environment, &project_lock);
+    if toolchain.engine == "shipout" && !is_edit {
+        context.record_prepared_build(&made.environment, &made.project_lock);
     }
     let report = BuildReport {
         schema: "texe.build-report/v1".to_string(),
         engine: toolchain.engine.clone(),
         artifact: published.artifact,
-        presentation: context.written_presentation()?,
-        engine_passes: state.engine_passes,
-        convergence_rounds: state.convergence_rounds,
-        environment_fingerprint: state.environment.fingerprint,
-        bibliography_runs,
-        index_runs: state.index.runs(),
+        presentation,
+        source_map,
+        engine_passes: made.engine_passes,
+        convergence_rounds: made.convergence_rounds,
+        environment_fingerprint: made.environment.fingerprint,
+        bibliography_runs: made.bibliography_runs,
+        index_runs: made.index_runs,
         cached: false,
+        sources_changed,
         duration_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        warning_count: warning_count(&diagnostics),
-        diagnostics,
+        warning_count: warning_count(&made.diagnostics),
+        diagnostics: made.diagnostics,
     };
-    context.progress.finish(
-        report.engine_passes,
-        report.bibliography_runs,
-        report.index_runs,
-        report.convergence_rounds,
-        &report.environment_fingerprint,
-    );
+    if !is_edit {
+        context.progress.finish(
+            report.engine_passes,
+            report.bibliography_runs,
+            report.index_runs,
+            report.convergence_rounds,
+            &report.environment_fingerprint,
+        );
+    }
     Ok(report)
+}
+
+/// Whether there is more in a tree than what pqty and texe write about it.
+fn has_packages(texmf: &Path) -> bool {
+    let is_about = |name: &std::ffi::OsStr| name == ".pqty-materialized.json" || name == "ls-R";
+    fs::read_dir(texmf).is_ok_and(|files| {
+        let mut files = files.filter_map(Result::ok);
+        files.any(|file| !is_about(&file.file_name()))
+    })
+}
+
+/// What a build has made, before anybody else can see it.
+struct Made {
+    artifact: PathBuf,
+    diagnostics: Vec<Diagnostic>,
+    /// Those of them that make the PDF differ from the document.
+    wrong_output: Vec<Diagnostic>,
+    environment: PackageEnvironment,
+    project_lock: Vec<u8>,
+    /// If it is another one than before.
+    auxiliary_cache: Option<auxiliary::AuxiliaryCache>,
+    engine_passes: usize,
+    convergence_rounds: usize,
+    bibliography_runs: usize,
+    index_runs: usize,
 }
 
 fn warning_count(diagnostics: &[Diagnostic]) -> usize {
@@ -517,7 +539,11 @@ mod processor_errors;
 mod saved;
 mod warnings;
 
-use artifact::{BuildTimestamp, PublishedBuild, publish_artifact, resolve_build_timestamp};
+pub(crate) use artifact::extras_of;
+use artifact::{
+    BuildTimestamp, PRESENTATION, PublishedBuild, SOURCE_MAP, publish_artifact,
+    resolve_build_timestamp,
+};
 use filesystem::{
     auxiliary_settled, auxiliary_snapshot, find_artifact, job_stem, mirror_project_directories,
 };
@@ -556,7 +582,10 @@ impl<'a> BuildContext<'a> {
                 path: directory.clone(),
                 source,
             })?;
-            mirror_project_directories(project_root, directory)?;
+            // Shipout keeps all of these files in its memory.
+            if toolchain.engine != "shipout" {
+                mirror_project_directories(project_root, directory)?;
+            }
         }
         Ok(Self {
             project_root,
@@ -575,21 +604,136 @@ impl<'a> BuildContext<'a> {
             output_dir,
             timestamp: resolve_build_timestamp(project_root),
             presentation: false,
+            source_map: false,
+            seen: std::cell::OnceCell::new(),
+            has_read_elsewhere: std::cell::Cell::new(false),
             only_fetches: false,
             progress,
         })
     }
 
+    /// What to publish beside the PDF. The programs of TeX Live make none of it, so
+    /// a file with such a name is only something that the paper has written.
+    fn extras_asked_for(&self) -> Vec<&'static str> {
+        let asked = [
+            (SOURCE_MAP, self.source_map),
+            (PRESENTATION, self.presentation),
+        ];
+        let asked = asked.into_iter().filter(|(_, wanted)| *wanted);
+        let asked = asked.filter(|_| self.toolchain.engine == "shipout");
+        asked.map(|(end, _)| end).collect()
+    }
+
+    /// Establish the packages and build with them.
+    fn build_whole(&self, frozen: bool, frozen_packages: bool) -> Result<Made, TexeError> {
+        self.progress.announce_rebuild();
+        let mut state = self.prepare(frozen, frozen_packages)?;
+        let (artifact, remarks) = if self.toolchain.engine == "shipout" {
+            let built = self.build_with_shipout(&mut state, frozen_packages)?;
+            (built.artifact, built.diagnostics)
+        } else {
+            if !frozen_packages && self.discovery_required(&state) {
+                self.discover_packages(&mut state)?;
+            }
+            let built = self.frozen_build(&mut state, frozen_packages)?;
+            self.place_synctex(&built.0)?;
+            built
+        };
+        let stem = job_stem(&self.manifest.project.entry)?;
+        let log_path = self.output_dir.join(format!("{stem}.log"));
+        // What makes the PDF differ from the document leads the list.
+        let wrong_output = self.wrong_output_warnings(&state, &log_path);
+        let mut diagnostics = wrong_output.clone();
+        // Babel says in its own way that patterns are missing.
+        let told = |one: &Diagnostic| {
+            let mut list = wrong_output.iter();
+            list.any(|wrong| wrong.code == fidelity::MISSING_HYPHENATION)
+                && one.message.contains("hyphenation patterns were")
+        };
+        diagnostics.extend(remarks.into_iter().filter(|one| !told(one)));
+        let project_lock = project_lock_bytes(
+            self.project_root,
+            &self.lock,
+            &self.toolchain.identity,
+            self.timestamp.locked,
+        )?;
+        let auxiliary_cache = auxiliary::AuxiliaryCache::from_entries(
+            &state.auxiliary_cache_key,
+            state.bibliography.cache_entries(),
+            state.index.cache_entries(),
+        );
+        Ok(Made {
+            artifact,
+            diagnostics,
+            wrong_output,
+            project_lock,
+            auxiliary_cache: Some(auxiliary_cache),
+            engine_passes: state.engine_passes,
+            convergence_rounds: state.convergence_rounds,
+            bibliography_runs: state.bibliography.runs(),
+            index_runs: state.index.runs(),
+            environment: state.environment,
+        })
+    }
+
+    /// Give the `SyncTeX` file of TeX Live names that are right beside the PDF.
+    fn place_synctex(&self, artifact: &Path) -> Result<(), TexeError> {
+        let path = artifact.with_extension("synctex.gz");
+        let limit = generated::MAX_ARTIFACT;
+        let Some(bytes) = generated::optional(self.project_root, &self.output_dir, &path, limit)?
+        else {
+            return Ok(());
+        };
+        let placed = synctex::for_publication(&bytes, self.project_root);
+        match placed {
+            Ok(placed) if placed == bytes => Ok(()),
+            Ok(placed) => generated::write(self.project_root, &path, &placed),
+            Err(source) => Err(TexeError::Io { path, source }),
+        }
+    }
+
+    /// Publish what was made of `rendered`, if the sources are still those.
+    fn publish_if_unchanged<T>(
+        &self,
+        rendered: &str,
+        publish: impl FnOnce() -> Result<T, TexeError>,
+    ) -> Result<T, TexeError> {
+        if self.toolchain.engine != "shipout" {
+            return publish_if_sources_unchanged(
+                self.project_root,
+                self.manifest,
+                rendered,
+                publish,
+            );
+        }
+        if self.look_at_sources()?.stamp != rendered {
+            return Err(TexeError::SourcesChanged);
+        }
+        publish()
+    }
+
+    fn diagnostics_path(&self) -> Result<PathBuf, TexeError> {
+        let stem = job_stem(&self.manifest.project.entry)?;
+        Ok(self.output_dir.join(format!("{stem}.diagnostics.json")))
+    }
+
     /// Leave what a build said beside the engine's log, for editors and others
     /// that did not start it.
     fn save_diagnostics(&self, built: &Result<BuildReport, TexeError>) {
-        let Ok(stem) = job_stem(&self.manifest.project.entry) else {
+        // One that somebody has stopped says nothing about the paper.
+        if built.is_err() && process::is_stopped() {
+            return;
+        }
+        let Ok(path) = self.diagnostics_path() else {
             return;
         };
-        let path = self.output_dir.join(format!("{stem}.diagnostics.json"));
         let (status, list) = match built {
             // A cached build does not say again what the PDF's own one said.
-            Ok(report) if report.cached && saved::is_of_success(self.project_root, &path) => return,
+            Ok(report)
+                if report.cached && saved::of_success(self.project_root, &path).is_some() =>
+            {
+                return;
+            }
             Ok(report) => ("success", report.diagnostics.as_slice()),
             Err(error) => {
                 let failure = error.failure();
@@ -610,14 +754,17 @@ impl<'a> BuildContext<'a> {
     /// materialization, and two engine passes to arrive at the same bytes.
     fn current_build(&self) -> Option<BuildReport> {
         let recorded = state::read(&self.state_path)?;
-        let sources = self.stamp_of_sources().ok()?;
+        let sources = match self.toolchain.engine.as_str() {
+            "shipout" => Some(self.seen().ok()?.stamp.as_str()),
+            _ => None,
+        };
         let fingerprint = state::build_fingerprint(
             self.project_root,
             self.manifest,
             &self.toolchain.identity,
             self.tools.fingerprint(),
             self.timestamp.effective,
-            sources.as_deref(),
+            sources,
         )
         .ok()
         .flatten()?;
@@ -628,22 +775,38 @@ impl<'a> BuildContext<'a> {
         if artifact.file_stem() != self.manifest.project.entry.file_stem() {
             return None;
         }
+        let [source_map, presentation] = extras_of(artifact.file_name()?.as_ref()).map(|extra| {
+            let mut outputs = recorded.outputs.iter();
+            outputs
+                .any(|output| output.path == extra)
+                .then(|| self.project_root.join(extra))
+        });
         Some(BuildReport {
             schema: "texe.build-report/v1".to_string(),
             engine: self.toolchain.engine.clone(),
             artifact,
-            presentation: None,
+            presentation,
+            source_map,
             engine_passes: 0,
             bibliography_runs: 0,
             index_runs: 0,
             convergence_rounds: 0,
             environment_fingerprint: recorded.environment_fingerprint,
             cached: true,
+            sources_changed: false,
             duration_millis: 0,
             // An unchanged build is still a wrong PDF if the last one was.
             warning_count: recorded.wrong_output.len(),
             diagnostics: recorded.wrong_output,
         })
+    }
+
+    /// Whether the last build has made all that this one should.
+    fn has_what_is_asked(&self, report: &BuildReport) -> bool {
+        let is_shipout = self.toolchain.engine == "shipout";
+        // One of the two leads from the PDF to the source.
+        let has_jumps = report.source_map.is_some() == self.source_map;
+        (has_jumps || !is_shipout) && (!self.presentation || report.presentation.is_some())
     }
 
     /// What the finished build could not honour: selected languages without
@@ -680,31 +843,42 @@ impl<'a> BuildContext<'a> {
         rendered_sources: Option<&str>,
         wrong_output: &[Diagnostic],
     ) -> Result<(), TexeError> {
+        if self.toolchain.engine == "shipout" {
+            // The stamp names the sources of this PDF, whatever becomes of them.
+            return if self.has_read_elsewhere.get() {
+                generated::remove(self.project_root, &self.state_path)
+            } else {
+                self.record_with(
+                    published,
+                    environment_fingerprint,
+                    rendered_sources,
+                    wrong_output,
+                )
+            };
+        }
         record_if_sources_unchanged(
             self.project_root,
             self.manifest,
             &self.state_path,
             rendered_sources,
-            || self.record_unchanged_build(published, environment_fingerprint, wrong_output),
+            || self.record_with(published, environment_fingerprint, None, wrong_output),
         )
     }
 
-    fn record_unchanged_build(
+    fn record_with(
         &self,
         published: &PublishedBuild,
         environment_fingerprint: &str,
+        stamp: Option<&str>,
         wrong_output: &[Diagnostic],
     ) -> Result<(), TexeError> {
-        if self.has_read_elsewhere() {
-            return Ok(());
-        }
         let Some(fingerprint) = state::build_fingerprint(
             self.project_root,
             self.manifest,
             &self.toolchain.identity,
             self.tools.fingerprint(),
             self.timestamp.effective,
-            self.stamp_of_sources()?.as_deref(),
+            stamp,
         )?
         else {
             return Ok(());
@@ -1146,16 +1320,23 @@ impl<'a> BuildContext<'a> {
             *self.texmf.borrow_mut() = tree;
             return Ok(environment);
         }
-        self.tools.install(
-            self.project_root,
-            self.manifest,
-            self.toolchain,
-            &self.lock,
-            &self.texmf(),
-            &self.progress,
-        )?;
-        self.tools
-            .environment(self.project_root, &self.lock, &self.environment_path)
+        let environment =
+            self.tools
+                .environment(self.project_root, &self.lock, &self.environment_path)?;
+        let texmf = self.texmf();
+        // Most papers need no more than the packages in Shipout.
+        let has_all = self.toolchain.engine == "shipout" && environment.is_empty();
+        if !has_all || has_packages(&texmf) {
+            self.tools.install(
+                self.project_root,
+                self.manifest,
+                self.toolchain,
+                &self.lock,
+                &texmf,
+                &self.progress,
+            )?;
+        }
+        Ok(environment)
     }
 
     fn refresh_environment(&self, state: &mut BuildState) -> Result<(), TexeError> {

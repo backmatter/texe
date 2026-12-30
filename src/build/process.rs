@@ -2,13 +2,60 @@ use std::ffi::{OsStr, OsString};
 use std::io::{BufRead as _, Read as _};
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::{Output, Stdio};
+use std::process::{Child, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use crate::TexeError;
 
 thread_local! {
     static PROTECTED_INVOCATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The programs that run now without a sandbox, such as pqty.
+static RUNNING: Mutex<Vec<Arc<Mutex<Child>>>> = Mutex::new(Vec::new());
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// End these programs and all later ones. Whoever starts them gets an error.
+pub(crate) fn stop_running() {
+    STOPPED.store(true, Ordering::SeqCst);
+    for child in &*RUNNING.lock().unwrap_or_else(PoisonError::into_inner) {
+        // One that is waited for has come to its end already.
+        if let Ok(mut child) = child.try_lock() {
+            let _ = child.kill();
+        }
+    }
+}
+
+pub(crate) fn is_stopped() -> bool {
+    STOPPED.load(Ordering::SeqCst)
+}
+
+/// A program for as long as it is among those that run.
+struct Listed(Arc<Mutex<Child>>);
+
+impl Listed {
+    fn new(child: Child) -> Self {
+        let child = Arc::new(Mutex::new(child));
+        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        running.push(child.clone());
+        if STOPPED.load(Ordering::SeqCst) {
+            let _ = child.lock().unwrap_or_else(PoisonError::into_inner).kill();
+        }
+        Self(child)
+    }
+
+    fn wait(&self) -> std::io::Result<std::process::ExitStatus> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).wait()
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        running.retain(|child| !Arc::ptr_eq(child, &self.0));
+    }
 }
 
 /// The build pipeline is synchronous on its calling thread. Scope an explicit
@@ -150,10 +197,7 @@ fn output_with_removed_environment(
     for (name, value) in environment {
         command.env(name, value);
     }
-    command.output().map_err(|source| TexeError::Spawn {
-        tool: tool.to_path_buf(),
-        source,
-    })
+    output_of(tool, command, |_| false)
 }
 
 pub(crate) fn raw_output_streaming(
@@ -161,17 +205,27 @@ pub(crate) fn raw_output_streaming(
     arguments: &[OsString],
     cwd: &Path,
     environment: &[(OsString, OsString)],
-    mut consume_stderr_line: impl FnMut(&str) -> bool,
+    consume_stderr_line: impl FnMut(&str) -> bool,
 ) -> Result<Output, TexeError> {
     let mut command = crate::process::command(tool);
-    command
-        .args(arguments)
-        .current_dir(cwd)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.args(arguments).current_dir(cwd);
     for (name, value) in environment {
         command.env(name, value);
     }
+    output_of(tool, command, consume_stderr_line)
+}
+
+/// Run a program that `stop_running` can end. Its output has the lines of
+/// stderr that nobody has consumed.
+fn output_of(
+    tool: &Path,
+    mut command: std::process::Command,
+    mut consume_stderr_line: impl FnMut(&str) -> bool,
+) -> Result<Output, TexeError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|source| TexeError::Spawn {
         tool: tool.to_path_buf(),
         source,
@@ -184,6 +238,7 @@ pub(crate) fn raw_output_streaming(
         .stderr
         .take()
         .expect("stderr was configured as a pipe");
+    let child = Listed::new(child);
     let stdout_reader = thread::spawn(move || {
         let mut bytes = Vec::new();
         let result = std::io::BufReader::new(stdout).read_to_end(&mut bytes);
@@ -383,9 +438,16 @@ pub(super) fn shell_escape_path(binary_dir: &Path) -> OsString {
 }
 
 /// TeX wraps its log at 79 columns (80 for `LuaTeX`), splitting the paths and
-/// messages that texe, editors and hosts read from it. Write each line whole.
-pub(super) fn unwrapped_log_environment() -> (OsString, OsString) {
-    (OsString::from("max_print_line"), OsString::from("10000"))
+/// messages that texe, editors and hosts read from it. Write each line whole, and
+/// as much of the text around an error as TeX can show, half of it for what it has
+/// not read yet.
+pub(super) fn unwrapped_log_environment() -> [(OsString, OsString); 3] {
+    [
+        ("max_print_line", "10000"),
+        ("error_line", "254"),
+        ("half_error_line", "127"),
+    ]
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
 }
 
 /// Pins every clock the engine can observe: `SOURCE_DATE_EPOCH` fixes the PDF

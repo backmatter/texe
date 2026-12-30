@@ -1928,8 +1928,9 @@ dependencies = [
 
 [[package]]
 name = "texe"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
+ "brotli-decompressor",
  "clap",
  "cliclack",
  "crc32fast",

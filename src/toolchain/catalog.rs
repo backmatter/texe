@@ -40,7 +40,13 @@ pub(super) struct SnapshotRecipe {
     pub(super) snapshot: String,
     pub(super) tlnet_base: String,
     pub(super) sources: Vec<String>,
+    /// The TeX Live release that the registry says it is of.
+    pub(super) registry_release: String,
     pub(super) registry_sha256: String,
+    /// The first bytes of the SHA-256 of each file name in the registry, in
+    /// lower case and in order, from the file beside the recipe.
+    #[serde(skip)]
+    pub(super) registry_names: &'static [[u8; 4]],
     pub(super) biber: BiberRecipe,
     pub(super) engines: BTreeMap<String, EngineRecipe>,
     pub(super) platforms: BTreeMap<String, PlatformRecipe>,
@@ -184,10 +190,11 @@ fn parse_catalog() -> Result<ToolchainCatalog, String> {
     }
 
     let mut snapshots = BTreeMap::new();
-    for (filename, text) in RECIPE_DOCUMENTS {
-        let recipe: SnapshotRecipe = toml::from_str(text)
+    for (filename, text, names) in RECIPE_DOCUMENTS {
+        let mut recipe: SnapshotRecipe = toml::from_str(text)
             .map_err(|error| format!("toolchains/recipes/{filename}: {error}"))?;
         validate_snapshot(filename, &recipe)?;
+        recipe.registry_names = names.as_chunks().0;
         let snapshot = recipe.snapshot.clone();
         if snapshots.insert(snapshot.clone(), recipe).is_some() {
             return Err(format!("duplicate managed snapshot `{snapshot}`"));
@@ -216,6 +223,7 @@ fn validate_snapshot(filename: &str, recipe: &SnapshotRecipe) -> Result<(), Stri
     validate_snapshot_identity(filename, recipe)?;
     validate_snapshot_sources(recipe)?;
     validate_digest("registry_sha256", &recipe.registry_sha256, 64)?;
+    validate_identifier("registry_release", &recipe.registry_release)?;
     validate_identifier("Biber version", &recipe.biber.version)?;
     validate_identifier("Biber component recipe", &recipe.biber.component_recipe)?;
     validate_engines(recipe)?;

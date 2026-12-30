@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
@@ -63,7 +63,7 @@ impl BuildContext<'_> {
                 "-no-shell-escape"
             }),
             prefixed_engine_path("-output-directory=", output_dir, self.project_root),
-            engine_path_from(&self.entry, self.project_root),
+            entry_argument(&engine_path_from(&self.entry, self.project_root)),
         ]);
         let mut environment = engine_environment(
             self.toolchain,
@@ -197,6 +197,19 @@ pub(super) fn write_generated_inputs(
         )?;
     }
     Ok(())
+}
+
+/// Reads the entry after asking for the text of all macros and arguments around an
+/// error. LaTeX hides it, but only this tells which part of an argument is wrong.
+pub(super) fn entry_argument(entry: &OsStr) -> OsString {
+    // TeX must not read a letter such as `ü` or a `~` in the path as a command. A `#` would
+    // come out twice, and of two spaces only one.
+    let path = entry.to_string_lossy();
+    let quote = if path.contains(' ') { "\"" } else { "" };
+    let path = path.replace('#', "}\\string#\\detokenize{");
+    let path = path.replace("  ", " }\\space\\detokenize{");
+    let start = "\\errorcontextlines=50 \\csname @@input\\endcsname";
+    format!("{start}\\detokenize{{{quote}{path}{quote}}}").into()
 }
 
 pub(super) fn engine_interaction_arguments(halt_on_error: bool) -> Vec<OsString> {

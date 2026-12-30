@@ -650,6 +650,8 @@ fn allowed_environment(key: &OsStr) -> bool {
             | "openout_any"
             | "shell_escape"
             | "max_print_line"
+            | "error_line"
+            | "half_error_line"
     )
 }
 

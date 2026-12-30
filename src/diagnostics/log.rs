@@ -36,20 +36,29 @@ fn log_wrap_width(log: &str) -> Option<usize> {
 }
 
 /// The lines as they were before TeX wrapped them. A full line before a
-/// `(package)` line, with which LaTeX goes on, has ended there.
+/// `(package)` line, with which LaTeX goes on, has ended there. So has one before
+/// an error, and the text behind `Runaway argument?`, which TeX cuts itself.
 pub(crate) fn unwrap_log(log: &str) -> String {
     let Some(width) = log_wrap_width(log) else {
         return log.to_string();
     };
     let mut result = String::new();
     let mut wrapped = false;
+    let mut is_cut = false;
     for line in log.lines() {
-        let goes_on = wrapped && continuation(line).is_none();
+        // `l.6 ...`, up to which TeX has read, follows the text of a macro.
+        let is_source = line.strip_prefix("l.").is_some_and(|rest| {
+            let text = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            text.len() < rest.len() && text.starts_with(' ')
+        });
+        let is_new = is_source || line.starts_with("! ") || continuation(line).is_some();
+        let goes_on = wrapped && !is_new;
         if !result.is_empty() && !goes_on {
             result.push('\n');
         }
         result.push_str(line);
-        wrapped = line.len() == width;
+        wrapped = line.len() == width && !is_cut;
+        is_cut = line.starts_with("Runaway ");
     }
     result
 }
@@ -69,7 +78,11 @@ pub(crate) fn file_and_line(line: &str) -> Option<(&str, u32, &str)> {
         let rest = after[digits..].strip_prefix(':')?;
         let file = line[..index].trim();
         let number = after[..digits].parse().ok()?;
-        (!file.is_empty()).then_some((file, number, rest.trim()))
+        // `12:30:00` in a text is no place.
+        let (_, end) = file.rsplit(['/', '\\']).next()?.rsplit_once('.')?;
+        let is_file = !end.is_empty() && end.chars().all(|letter| letter.is_ascii_alphanumeric());
+        let is_end = rest.is_empty() || rest.starts_with(' ');
+        (is_file && is_end).then_some((file, number, rest.trim()))
     })
 }
 

@@ -23,15 +23,17 @@ struct Saved<'a> {
 }
 
 #[derive(Deserialize)]
-struct Head {
+struct Found {
     schema: String,
     status: String,
+    diagnostics: Vec<Diagnostic>,
 }
 
-pub(super) fn is_of_success(project_root: &Path, path: &Path) -> bool {
-    let bytes = generated::read(project_root, project_root, path, generated::MAX_METADATA).ok();
-    let head = bytes.and_then(|bytes| serde_json::from_slice::<Head>(&bytes).ok());
-    head.is_some_and(|head| head.schema == SCHEMA && head.status == SUCCESS)
+/// What the last build said, unless it failed.
+pub(super) fn of_success(project_root: &Path, path: &Path) -> Option<Vec<Diagnostic>> {
+    let bytes = generated::read(project_root, project_root, path, generated::MAX_METADATA).ok()?;
+    let found: Found = serde_json::from_slice(&bytes).ok()?;
+    (found.schema == SCHEMA && found.status == SUCCESS).then_some(found.diagnostics)
 }
 
 pub(super) fn write(

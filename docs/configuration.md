@@ -124,6 +124,11 @@ store = ".texe/package-store"
 
 That path holds generated, replaceable data; do not commit it.
 
+An app that comes with its own texe can also bring files of Shipout, so that first
+builds need no network. `TEXE_SHIPOUT_FILES` names a directory with one file for each,
+compressed with Brotli and called `<SHA-256 of its contents>.br`. texe unpacks those
+that a paper needs, and still downloads what is not there.
+
 ### Packages that TeX Live does not have
 
 Conference and thesis styles are often not in TeX Live. If a paper loads such a

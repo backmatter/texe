@@ -6,6 +6,31 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.19](https://github.com/backmatter/texe/compare/v0.1.18...v0.1.19) - 2026-12-30
+
+This release also brings everything of 0.1.18, which was never published.
+
+### Added
+- Build many papers with one `texe serve`, for editors and apps. Each build is a line of JSON, and what two builds have in common stays in memory: an edit of a long paper takes about 25 ms
+- Say which text each word of the PDF is from, if an editor asks for it. The map takes the place of SyncTeX, which only knows lines
+- Name a folder with files of Shipout in `TEXE_SHIPOUT_FILES`, so an app can bring them along and its first builds need no network
+
+### Changed
+- Ship Shipout 0.1.6, which explains a mistake by what the engine itself has read
+- Bring the compiled engine along and look in TeX Live's database only for what Shipout lacks. The first build on a new computer takes seconds instead of half a minute
+- Publish the slides of `--presentation` in `.texe/published`, together with the PDF that they belong to
+- Ship pqty 0.1.14
+
+### Fixed
+- Blame a sign or a command in the text of a footnote, a heading, a caption or a title only if it is surely wrong by itself, and never a key, a name in an option or a drawing, code, a definition or a formula beside it
+- Show the line, and offer no fix, when neither the log nor the source proves which place is wrong
+- Name the line of a mistake in text over several lines, in the title and in a macro of the paper
+- Find errors behind a full line of the log, and read accents, times and options in it
+- Build a paper offline after a file of its own was added
+- Do not wait for a slow disk to write what the next build can make again
+- Leave the files and diagnostics of the last build when a build is stopped
+- Repeat the warnings of a paper when an editor builds it again without a change
+
 ## [0.1.18](https://github.com/backmatter/texe/compare/v0.1.17...v0.1.18) - 2026-12-29
 
 ### Added

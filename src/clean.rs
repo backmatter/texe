@@ -181,21 +181,13 @@ fn preflight_project_cleanup(
     manifest: &ProjectManifest,
     targets: &[&PathBuf],
 ) -> Result<(), TexeError> {
-    let protected = [
-        ".texe/recovery",
-        ".texe/editor",
-        ".texe/project",
-        ".texe/runtime",
-        ".texe/descriptors",
-        ".texe/published.json",
-    ];
     let root = fs::canonicalize(project_root).map_err(|source| TexeError::Io {
         path: project_root.into(),
         source,
     })?;
     let mut resolved_targets = Vec::new();
     for target in targets {
-        if protected
+        if crate::build::RESERVED
             .iter()
             .any(|private| target.starts_with(private) || Path::new(private).starts_with(target))
         {
@@ -500,14 +492,7 @@ engine = "pdflatex"
     fn cleanup_preserves_recovery_and_editor_metadata() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let root = directory.path();
-        for protected in [
-            ".texe/recovery",
-            ".texe/editor",
-            ".texe/project",
-            ".texe/runtime",
-            ".texe/descriptors",
-            ".texe/published.json",
-        ] {
+        for protected in crate::build::RESERVED {
             let mut custom = manifest();
             custom.project.build_dir = protected.into();
             custom

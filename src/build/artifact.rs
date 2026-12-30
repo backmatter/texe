@@ -64,18 +64,41 @@ fn current_unix_time() -> u64 {
         .map_or(0, |since_epoch| since_epoch.as_secs())
 }
 
-/// The files a successful build leaves in the project root.
+/// What a build can be asked for beside the PDF. It is of no use without the
+/// program that asked, so it is in `.texe`, as long as the PDF that it is of.
+pub(crate) const SOURCE_MAP: &str = "source-map.json.gz";
+pub(crate) const PRESENTATION: &str = "presentation.json";
+const EXTRAS: [&str; 2] = [SOURCE_MAP, PRESENTATION];
+const EXTRAS_DIRECTORY: &str = ".texe/published";
+
+/// Where they are from the project's root, for a PDF of this name.
+pub(crate) fn extras_of(pdf: &Path) -> [PathBuf; 2] {
+    EXTRAS.map(|end| Path::new(EXTRAS_DIRECTORY).join(pdf.with_extension(end)))
+}
+
+/// The files that a successful build leaves for others.
 #[derive(Debug, Clone)]
 pub(super) struct PublishedBuild {
     pub(super) artifact: PathBuf,
     pub(super) synctex: Option<PathBuf>,
+    pub(super) extras: Vec<PathBuf>,
 }
 
 impl PublishedBuild {
     pub(super) fn paths(&self) -> Vec<PathBuf> {
         let mut paths = vec![self.artifact.clone()];
         paths.extend(self.synctex.clone());
+        paths.extend(self.extras.iter().cloned());
         paths
+    }
+
+    /// The path of what the build was asked for, if it has made it.
+    pub(super) fn extra(&self, end: &str) -> Option<PathBuf> {
+        let name = self.artifact.with_extension(end);
+        let mut extras = self.extras.iter();
+        extras
+            .find(|path| path.file_name() == name.file_name())
+            .cloned()
     }
 }
 
@@ -84,6 +107,7 @@ pub(super) fn publish_artifact(
     project_root: &Path,
     internal: &Path,
     project_lock: &[u8],
+    asked: &[&str],
 ) -> Result<PublishedBuild, TexeError> {
     let lock_path = &project_root.join(crate::lockfile::LOCK_NAME);
     if !internal.starts_with(project_root.join(".texe"))
@@ -122,22 +146,21 @@ pub(super) fn publish_artifact(
     }
     let synctex = internal.with_extension("synctex.gz");
     let published_synctex = published.with_extension("synctex.gz");
-    let sync_bytes = match super::generated::optional(
-        project_root,
-        output_root,
-        &synctex,
-        super::generated::MAX_ARTIFACT,
-    )? {
-        Some(bytes) => Some(
-            super::synctex::for_publication(&bytes, project_root).map_err(|source| {
-                TexeError::Io {
-                    path: synctex.clone(),
-                    source,
-                }
-            })?,
-        ),
-        None => None,
+    let made = |path: &Path| {
+        let limit = super::generated::MAX_ARTIFACT;
+        super::generated::optional(project_root, output_root, path, limit)
     };
+    let sync_bytes = made(&synctex)?;
+    let extras = EXTRAS.map(|end| internal.with_extension(end));
+    let extra = |position: usize| {
+        if asked.contains(&EXTRAS[position]) {
+            made(&extras[position])
+        } else {
+            Ok(None)
+        }
+    };
+    let extra_bytes = [extra(0)?, extra(1)?];
+    let published_extras = extras_of(Path::new(name)).map(|path| project_root.join(path));
     // Validate rollback inputs before writing any backup or publication state.
     super::generated::optional(
         project_root,
@@ -211,7 +234,9 @@ pub(super) fn publish_artifact(
             project_root,
             Path::new(".texe/recovery/last-build"),
         )?;
-        // Both files are snapshotted and fsynced before the publication commit.
+        // Both files are there before the publication commit. Nothing here waits
+        // for the disk, because the same sources give the same PDF again; only
+        // what texe has not made, above, must outlast a power failure.
         // Missing SyncTeX removes the older generation's unrelated mapping.
         super::generated::replace_files(
             project_root,
@@ -254,21 +279,30 @@ pub(super) fn publish_artifact(
         lock_path,
         super::generated::MAX_METADATA,
     )?;
-    for path in [&ownership_path, lock_path, &published_synctex, &published] {
-        super::generated::validate_parent(project_root, path)?;
+    let mut replaced = vec![
+        (&ownership_path, Some(&*ownership_bytes)),
+        (lock_path, Some(project_lock)),
+        (&published_synctex, sync_bytes.as_deref()),
+    ];
+    if extra_bytes.iter().any(Option::is_some) {
+        super::generated::private_directory(project_root, Path::new(EXTRAS_DIRECTORY))?;
+    }
+    if project_root.join(EXTRAS_DIRECTORY).exists() {
+        let bytes = extra_bytes.iter().map(Option::as_deref);
+        replaced.extend(published_extras.iter().zip(bytes));
     }
     // The PDF is the final commit point. Earlier writes roll back on failure.
-    super::generated::replace_files(
-        project_root,
-        &[
-            (&ownership_path, Some(&ownership_bytes)),
-            (lock_path, Some(project_lock)),
-            (&published_synctex, sync_bytes.as_deref()),
-            (&published, Some(&bytes)),
-        ],
-    )?;
+    replaced.push((&published, Some(&bytes)));
+    for (path, _) in &replaced {
+        super::generated::validate_parent(project_root, path)?;
+    }
+    let replaced: Vec<_> = replaced
+        .iter()
+        .map(|(path, bytes)| (&***path, *bytes))
+        .collect();
+    super::generated::replace_files(project_root, &replaced)?;
     // A cleanup failure cannot turn an already published build into a failure.
-    for path in [internal, synctex.as_path()] {
+    for path in [internal, synctex.as_path(), &extras[0], &extras[1]] {
         if let Err(error) = super::generated::remove(project_root, path) {
             eprintln!(
                 "texe: warning: could not remove internal artifact {}: {error}",
@@ -279,6 +313,9 @@ pub(super) fn publish_artifact(
     Ok(PublishedBuild {
         artifact: published,
         synctex: sync_bytes.map(|_| published_synctex),
+        extras: (published_extras.into_iter().zip(extra_bytes))
+            .filter_map(|(path, bytes)| bytes.map(|_| path))
+            .collect(),
     })
 }
 
@@ -364,6 +401,31 @@ mod tests {
     use std::io::Write as _;
 
     #[test]
+    fn a_paper_cannot_say_itself_which_text_its_words_are_from() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let internal = root.join(".texe/build/output/main.pdf");
+        fs::create_dir_all(internal.parent().unwrap()).unwrap();
+        fs::write(root.join("main.tex"), b"research source").unwrap();
+        for (asked, count) in [
+            (&[][..], 0),
+            (&[SOURCE_MAP][..], 1),
+            (&EXTRAS[..], 2),
+            (&[], 0),
+        ] {
+            fs::write(&internal, pdf_fixture("generated")).unwrap();
+            for end in EXTRAS {
+                fs::write(internal.with_extension(end), b"written by the paper").unwrap();
+            }
+            let published = publish_artifact(root, &internal, b"build lock", asked).unwrap();
+            assert_eq!(published.extras.len(), count);
+            let there = extras_of(Path::new("main.pdf")).map(|path| root.join(path).exists());
+            assert_eq!(there.iter().filter(|there| **there).count(), count);
+            assert!(!internal.with_extension(SOURCE_MAP).exists());
+        }
+    }
+
+    #[test]
     fn restoring_the_same_manual_pdf_reuses_its_recovery_copy() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path();
@@ -373,7 +435,7 @@ mod tests {
         for _ in 0..2 {
             fs::write(root.join("main.pdf"), b"%PDF-manual version").unwrap();
             fs::write(&internal, pdf_fixture("generated version")).unwrap();
-            publish_artifact(root, &internal, b"build lock").unwrap();
+            publish_artifact(root, &internal, b"build lock", &[]).unwrap();
         }
         let backups = fs::read_dir(root.join(".texe/recovery"))
             .unwrap()
@@ -413,7 +475,7 @@ mod tests {
             // A build may not overwrite a source of the lock or the target of
             // an alias.
             let lock = serde_json::to_vec(&serde_json::json!({"packages":packages})).unwrap();
-            let error = publish_artifact(root, &internal, &lock).unwrap_err();
+            let error = publish_artifact(root, &internal, &lock, &[]).unwrap_err();
             assert!(
                 error.to_string().contains("also used as a research input"),
                 "{error}"
@@ -449,7 +511,7 @@ mod tests {
             if let Some(sync) = &sync {
                 fs::write(internal.with_extension("synctex.gz"), sync).unwrap();
             }
-            publish_artifact(root, &internal, b"build lock").unwrap();
+            publish_artifact(root, &internal, b"build lock", &[]).unwrap();
             if generation > 0 {
                 let recovery = root.join(".texe/recovery/last-build");
                 assert_eq!(fs::read(recovery.join("main.pdf")).unwrap(), previous_pdf);
@@ -487,7 +549,7 @@ mod tests {
             encoder.write_all(b"SyncTeX Version:1\n").unwrap();
             let sync = encoder.finish().unwrap();
             fs::write(internal.with_extension("synctex.gz"), &sync).unwrap();
-            publish_artifact(&root, &internal, b"old lock").unwrap();
+            publish_artifact(&root, &internal, b"old lock", &[]).unwrap();
             let outside = fixture.path().join("researcher-copy.pdf");
             fs::write(&outside, b"outside recovery source").unwrap();
             let recovery = root.join(".texe/recovery/last-build");
@@ -503,7 +565,7 @@ mod tests {
             }
             fs::write(&internal, pdf_fixture("next generation")).unwrap();
             assert!(
-                publish_artifact(&root, &internal, b"new lock").is_err(),
+                publish_artifact(&root, &internal, b"new lock", &[]).is_err(),
                 "{fault}"
             );
             assert_eq!(fs::read(root.join("main.pdf")).unwrap(), old, "{fault}");
@@ -541,7 +603,7 @@ mod tests {
             fs::write(root.join("main.pdf"), &good).unwrap();
             fs::write(root.join("texe.lock"), b"old lock").unwrap();
             fs::write(&internal, &invalid).unwrap();
-            assert!(publish_artifact(root, &internal, b"new lock").is_err());
+            assert!(publish_artifact(root, &internal, b"new lock", &[]).is_err());
             assert_eq!(fs::read(root.join("main.pdf")).unwrap(), good);
             assert_eq!(fs::read(root.join("texe.lock")).unwrap(), b"old lock");
         }
@@ -666,7 +728,7 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let failure = publish_artifact(&root, &internal, b"new lock").unwrap_err();
+            let failure = publish_artifact(&root, &internal, b"new lock", &[]).unwrap_err();
             assert!(
                 !failure.to_string().contains("outside private sentinel"),
                 "{fault}"

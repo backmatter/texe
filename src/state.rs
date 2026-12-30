@@ -77,8 +77,7 @@ pub fn write(
         .collect::<Vec<_>>();
     if !valid_output_layout(&recorded_outputs) {
         return Err(TexeError::Build(
-            "Build state can only record one published PDF or DVI and its matching SyncTeX file"
-                .into(),
+            "Build state can only record one published PDF or DVI and what belongs to it".into(),
         ));
     }
     for (recorded, output) in recorded_outputs.iter_mut().zip(outputs) {
@@ -107,7 +106,7 @@ pub fn write(
 
 /// Digest every input a rebuild would read. Returns `None` when the project has
 /// no composite lock yet, which is exactly when there is nothing to reuse.
-/// `sources` stands for the files of the paper if the lock does not name them all.
+/// `sources` stands for the files of the paper, where one look has seen them all.
 pub fn build_fingerprint(
     project_root: &Path,
     manifest: &ProjectManifest,
@@ -138,7 +137,11 @@ pub fn build_fingerprint(
     hasher.update(canonical_json(toolchain, "toolchain identity")?);
     hasher.update(command_suite_fingerprint.as_bytes());
     hasher.update(&lock_bytes);
-    hasher.update(sources.unwrap_or_default().as_bytes());
+    if let Some(sources) = sources {
+        // It changes with every file, so none of them has to be read.
+        hasher.update(sources.as_bytes());
+        return Ok(Some(digest_of(hasher)));
+    }
     let Some(mut paths) = locked_project_files(&lock) else {
         return Ok(None);
     };
@@ -530,8 +533,7 @@ fn valid_output_layout(outputs: &[OutputDigest]) -> bool {
     let Some(primary) = outputs.first() else {
         return false;
     };
-    if outputs.len() > 2
-        || primary.path.components().count() != 1
+    if primary.path.components().count() != 1
         || !matches!(primary.path.components().next(), Some(Component::Normal(_)))
         || !matches!(
             primary.path.extension().and_then(|value| value.to_str()),
@@ -540,9 +542,12 @@ fn valid_output_layout(outputs: &[OutputDigest]) -> bool {
     {
         return false;
     }
-    outputs
-        .get(1)
-        .is_none_or(|sync| sync.path == primary.path.with_extension("synctex.gz"))
+    let extras = crate::build::extras_of(&primary.path);
+    let mut beside = std::iter::once(primary.path.with_extension("synctex.gz")).chain(extras);
+    // Each at most once, and in this order.
+    outputs[1..]
+        .iter()
+        .all(|output| beside.any(|path| path == output.path))
 }
 
 type SourceFiles = (BTreeSet<String>, BTreeMap<String, PathBuf>);

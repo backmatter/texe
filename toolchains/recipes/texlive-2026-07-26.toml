@@ -3,6 +3,7 @@ schema = "texe.toolchain-recipe/v1"
 snapshot = "texlive-2026-07-26"
 tlnet_base = "https://texlive.info/tlnet-archive/2026/07/26/tlnet"
 sources = ["https://texlive.info/tlnet-archive/2026/07/26/tlnet"]
+registry_release = "2026"
 registry_sha256 = "f62de536a6da5ff49d6e56d9fc0f526da21addcdd59d420b4a4b19b8983e18cf"
 
 [biber]

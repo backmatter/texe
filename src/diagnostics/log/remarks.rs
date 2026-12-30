@@ -80,7 +80,7 @@ fn option(paper: &Paper<'_>, package: Option<&str>, text: &str) -> Option<Diagno
             .all(&paper.entry, "\\documentclass")
             .into_iter()
             .next();
-        let place = class.and_then(|class| paper.on_line(&class.file, class.line, names[0], None));
+        let place = class.and_then(|class| paper.on_line(&class.file, class.line, names[0]));
         let message = format!(
             "neither the class nor a package has the option{plural} {}",
             quoted.join(", ")

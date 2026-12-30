@@ -54,6 +54,7 @@ impl Stamp {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Source {
     /// Where the file is, unless texe has made it.
     pub(super) path: Option<PathBuf>,
@@ -193,11 +194,17 @@ impl Walk<'_> {
                 )));
             }
             let below = below.join(&name);
-            if path.is_dir() {
+            // Only a link has to be followed to know what is there.
+            let (is_directory, is_file) = if kind.is_symlink() {
+                (path.is_dir(), path.is_file())
+            } else {
+                (kind.is_dir(), kind.is_file())
+            };
+            if is_directory {
                 if !hidden && !SKIPPED.iter().any(|skipped| name == *skipped) {
                     self.enter(&path, &below)?;
                 }
-            } else if path.is_file() {
+            } else if is_file {
                 self.files.push((path, below));
             }
         }

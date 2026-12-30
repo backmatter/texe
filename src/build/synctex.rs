@@ -105,7 +105,8 @@ pub(super) fn with_paths(
     if !changed {
         return Ok(bytes.to_vec());
     }
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    // Every edit makes this file again, so its time counts more than its size.
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(&output)?;
     encoder.finish()
 }

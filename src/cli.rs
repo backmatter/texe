@@ -101,6 +101,11 @@ pub(crate) enum Command {
     },
     /// Rebuild whenever project inputs change.
     Watch(WatchArgs),
+    /// Build whenever a program asks for it, for editors and apps.
+    ///
+    /// Each line of the input is a request in JSON, and each line of the
+    /// output the answer to one. Builds are protected.
+    Serve,
     /// Set up or remove texe's project-local VS Code and LaTeX integration.
     Editor(EditorArgs),
     /// Show project and shared managed storage without removing anything.

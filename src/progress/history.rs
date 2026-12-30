@@ -422,5 +422,6 @@ pub(super) fn write_history(path: &Path, history: &TimingHistory) -> Result<(), 
         source,
     })?;
     bytes.push(b'\n');
-    atomic::write(path, &bytes)
+    // Without these numbers, texe only knows less about how long a build takes.
+    atomic::write_checked(path, &bytes)
 }

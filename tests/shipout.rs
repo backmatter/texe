@@ -5,9 +5,9 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::io::{BufRead as _, BufReader, Lines, Read as _};
+use std::io::{BufRead as _, BufReader, Lines, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ const REPORT: &str = include_str!("../schemas/texe.build-report.schema.json");
 const ERROR: &str = include_str!("../schemas/texe.error.schema.json");
 const SAVED: &str = include_str!("../schemas/texe.diagnostics.schema.json");
 const EVENT: &str = include_str!("../schemas/texe.watch-event.schema.json");
+const SERVED: &str = include_str!("../schemas/texe.serve-event.schema.json");
 
 /// What Biber makes of the bibliography of `BIBLATEX`.
 const BIBLIOGRAPHY: &str = include_str!("fixtures/biblatex.bbl");
@@ -71,8 +72,12 @@ impl Paper {
         self.directory.path().join("tools")
     }
 
+    /// Save a file in one step. Otherwise a watch can see it empty and then whole, and
+    /// builds twice.
     fn file(&self, name: &str, text: &str) {
-        fs::write(self.project().join(name), text).unwrap();
+        let saved = self.directory.path().join("saved");
+        fs::write(&saved, text).unwrap();
+        fs::rename(saved, self.project().join(name)).unwrap();
     }
 
     fn write(&self, body: &str) {
@@ -483,4 +488,364 @@ fn a_changed_lock_or_manifest_is_not_undone_by_the_next_edit() {
     paper.settings("engine_mode = \"pdftex\"");
     edit("Fourth");
     assert!(environments() > asked, "texe.toml was ignored");
+}
+
+/// An editor with a `texe serve`, which is stopped with the test.
+struct Serve {
+    child: Child,
+    requests: Option<ChildStdin>,
+    events: Lines<BufReader<ChildStdout>>,
+    id: u64,
+}
+
+impl Serve {
+    fn start(paper: &Paper) -> Self {
+        paper.build(&["--protected"], REPORT);
+        let mut command = paper.texe(&["serve"]);
+        let command = command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.stderr(Stdio::null()).spawn().unwrap();
+        Self {
+            requests: child.stdin.take(),
+            events: BufReader::new(child.stdout.take().unwrap()).lines(),
+            child,
+            id: 0,
+        }
+    }
+
+    fn ask(&mut self, paper: &Paper, offline: bool) {
+        self.id += 1;
+        let request = serde_json::json!({
+            "id": self.id, "project": paper.project(), "offline": offline
+        });
+        writeln!(self.requests.as_ref().unwrap(), "{request}").unwrap();
+    }
+
+    fn answer(&mut self) -> Value {
+        let line = self.events.next().expect("texe goes on").unwrap();
+        let event: Value = serde_json::from_str(&line).unwrap();
+        schemas::check(SERVED, &event).unwrap_or_else(|error| panic!("{error}: {event:#}"));
+        assert_eq!(event["id"], self.id);
+        event
+    }
+
+    fn build(&mut self, paper: &Paper) -> Value {
+        self.ask(paper, true);
+        self.answer()
+    }
+
+    /// The editor goes away, and texe has to go too.
+    fn end(mut self) {
+        self.requests = None;
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "texe outlives its editor");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn an_editor_can_ask_where_each_word_is_from() {
+    let paper = Paper::new("Text");
+    let mut serve = Serve::start(&paper);
+    paper.write("Other words");
+    serve.id += 1;
+    let request = serde_json::json!({
+        "id": serve.id, "project": paper.project(), "offline": true, "source_map": true
+    });
+    writeln!(serve.requests.as_ref().unwrap(), "{request}").unwrap();
+    let map = serve.answer()["report"]["source_map"].clone();
+    let map = PathBuf::from(map.as_str().expect("there is a map"));
+    assert_eq!(
+        map,
+        paper
+            .project()
+            .join(".texe/published/main.source-map.json.gz")
+    );
+    let synctex = paper.project().join("main.synctex.gz");
+    assert!(!synctex.exists(), "the map takes its place");
+    let mut json = String::new();
+    let file = fs::File::open(&map).unwrap();
+    flate2::read::GzDecoder::new(file)
+        .read_to_string(&mut json)
+        .unwrap();
+    assert!(json.contains("main.tex"), "{json}");
+    // Nothing has changed, so there is nothing to do.
+    writeln!(serve.requests.as_ref().unwrap(), "{request}").unwrap();
+    let report = serve.answer()["report"].clone();
+    assert_eq!(
+        (&report["cached"], report["source_map"].as_str()),
+        (&true.into(), map.to_str())
+    );
+    // It stays with its PDF when another version has a mistake.
+    paper.write("A \\mistake here");
+    writeln!(serve.requests.as_ref().unwrap(), "{request}").unwrap();
+    assert_eq!(serve.answer()["event"], "build-failed");
+    assert!(map.exists());
+    // Whoever does not ask for it gets SyncTeX, also for the same version.
+    paper.write("Other words");
+    let report = serve.build(&paper)["report"].clone();
+    assert_eq!(report["cached"], false);
+    assert!(report.get("source_map").is_none());
+    assert!(!map.exists());
+    assert!(synctex.exists());
+}
+
+#[test]
+fn a_map_names_a_file_below_an_input_root_as_the_project_does() {
+    let paper = Paper::new("\\input{one}");
+    fs::create_dir(paper.project().join("chapters")).unwrap();
+    paper.file("chapters/one.tex", "Some words");
+    let settings = fs::read_to_string(paper.project().join("texe.toml")).unwrap();
+    paper.file(
+        "texe.toml",
+        &format!("{settings}\n[inputs]\nroots = [\"chapters\"]\n"),
+    );
+    let mut serve = Serve::start(&paper);
+    let request = serde_json::json!({
+        "id": serve.id, "project": paper.project(), "offline": true, "source_map": true
+    });
+    writeln!(serve.requests.as_ref().unwrap(), "{request}").unwrap();
+    let event = serve.answer();
+    let map = event["report"]["source_map"].as_str();
+    let map = fs::File::open(map.unwrap_or_else(|| panic!("{event:#}"))).unwrap();
+    let mut json = String::new();
+    let mut map = flate2::read::GzDecoder::new(map);
+    map.read_to_string(&mut json).unwrap();
+    let head: Value = serde_json::from_str(json.lines().next().unwrap()).unwrap();
+    let files = head["files"].as_array().unwrap();
+    assert!(files.contains(&"chapters/one.tex".into()), "{head}");
+    assert!(!files.contains(&"one.tex".into()), "{head}");
+}
+
+#[test]
+fn one_texe_builds_what_an_editor_asks_for() {
+    let paper = Paper::new("Text");
+    let mut serve = Serve::start(&paper);
+    paper.write("First");
+    let event = serve.build(&paper);
+    assert_eq!(event["event"], "build-succeeded", "{event:#}");
+    assert_eq!(codes(&event["report"])[0], "undefined-reference");
+    let again = serve.build(&paper)["report"].clone();
+    assert_eq!(again["cached"], true);
+    assert_eq!(again["diagnostics"], event["report"]["diagnostics"]);
+    assert_eq!(again["warning_count"], event["report"]["warning_count"]);
+    let asked = paper.lines("environments");
+
+    let before = fs::read(paper.project().join("main.pdf")).unwrap();
+    paper.write("Second");
+    assert_eq!(serve.build(&paper)["event"], "build-succeeded");
+    assert_ne!(fs::read(paper.project().join("main.pdf")).unwrap(), before);
+    assert_eq!(
+        paper.lines("environments"),
+        asked,
+        "a warm edit looks at no packages"
+    );
+
+    paper.write("A \\mistake here");
+    let event = serve.build(&paper);
+    assert_eq!(event["event"], "build-failed");
+    assert_eq!(event["error"]["error"]["diagnostics"][0]["column"], 3);
+    paper.write("Better");
+    assert_eq!(serve.build(&paper)["event"], "build-succeeded");
+
+    // Another paper takes the place of the first, which can come back.
+    let other = Paper::new("Another");
+    let event = serve.build(&other);
+    assert_eq!(event["event"], "build-succeeded", "{event:#}");
+    assert!(other.project().join("main.pdf").is_file());
+    paper.write("Back again");
+    serve.ask(&paper, false);
+    assert_eq!(serve.answer()["event"], "build-succeeded");
+    serve.end();
+}
+
+#[test]
+fn a_save_during_a_warm_build_is_shown_and_not_taken_for_built() {
+    let paper = Paper::new("Text");
+    let mut serve = Serve::start(&paper);
+    paper.write("First");
+    assert_eq!(serve.build(&paper)["event"], "build-succeeded");
+    let before = fs::read(paper.project().join("main.pdf")).unwrap();
+    // The other file is empty for a moment whenever it is written.
+    paper.write(
+        "Text \\count255=0 \\loop\\advance\\count255 by 1 \\ifnum\\count255<3000000 \\repeat",
+    );
+    serve.ask(&paper, true);
+    let event = std::thread::scope(|scope| {
+        let (sender, over) = std::sync::mpsc::channel::<()>();
+        let paper = &paper;
+        scope.spawn(move || {
+            let mut number = 0;
+            while over.recv_timeout(Duration::from_millis(5)).is_err() {
+                number += 1;
+                paper.file("part/one.tex", &format!("Version {number}\n"));
+            }
+        });
+        let event = serve.answer();
+        sender.send(()).unwrap();
+        event
+    });
+    assert_eq!(event["event"], "build-succeeded", "{event:#}");
+    assert_eq!(event["report"]["sources_changed"], true);
+    assert_ne!(fs::read(paper.project().join("main.pdf")).unwrap(), before);
+    let report = &serve.build(&paper)["report"];
+    assert_eq!(report["cached"], false);
+    assert!(report.get("sources_changed").is_none());
+    assert_eq!(serve.build(&paper)["report"]["cached"], true);
+}
+
+#[test]
+fn an_edit_leaves_the_same_behind_as_any_other_build() {
+    let paper = Paper::new("Text");
+    let mut serve = Serve::start(&paper);
+    paper.write("First");
+    assert_eq!(serve.build(&paper)["report"]["cached"], false);
+    paper.file("part/two.tex", "More\n");
+    paper.write("Second \\input{part/two}");
+    assert_eq!(serve.build(&paper)["report"]["cached"], false);
+    // Nobody makes it again: not this texe, and not another one.
+    assert_eq!(serve.build(&paper)["report"]["cached"], true);
+    assert_eq!(paper.build(&["--protected"], REPORT)["cached"], true);
+    paper.file("part/two.tex", "Other\n");
+    assert_eq!(serve.build(&paper)["report"]["cached"], false);
+}
+
+#[test]
+fn a_lock_that_changes_during_a_warm_build_stays() {
+    let paper = Paper::new("Text");
+    let mut serve = Serve::start(&paper);
+    paper.write("First");
+    assert_eq!(serve.build(&paper)["event"], "build-succeeded");
+    let mut lock = paper.lock();
+    lock["source_date_epoch"] = 42.into();
+    paper.write("\\count255=0 \\loop\\advance\\count255 by 1 \\ifnum\\count255<10000000 \\repeat");
+    serve.ask(&paper, true);
+    std::thread::sleep(Duration::from_secs(1));
+    paper.file("texe.lock", &lock.to_string());
+    let event = serve.answer();
+    assert_eq!(event["event"], "build-failed", "{event:#}");
+    assert_eq!(event["error"]["error"]["retry"], "source-changed");
+    assert_eq!(paper.lock(), lock);
+}
+
+#[test]
+fn what_one_paper_has_checked_does_not_count_for_another() {
+    let (paper, other) = (Paper::new("Text"), Paper::new("Text"));
+    let mut serve = Serve::start(&paper);
+    paper.write("First");
+    assert_eq!(serve.build(&paper)["event"], "build-succeeded");
+    let lock = fs::read_to_string(paper.project().join("texe.lock")).unwrap();
+    other.file("texe.lock", &lock);
+    let asked = paper.lines("environments") + other.lines("environments");
+    assert_eq!(serve.build(&other)["event"], "build-succeeded");
+    let environments = || paper.lines("environments") + other.lines("environments");
+    let now = environments();
+    assert!(now > asked, "the packages of another folder are its own");
+    for (paper, text) in [(&paper, "Back"), (&other, "And forth")] {
+        paper.write(text);
+        assert_eq!(serve.build(paper)["event"], "build-succeeded");
+    }
+    assert_eq!(environments(), now, "nothing about the two is new");
+}
+
+#[test]
+fn packages_that_somebody_has_taken_away_come_back() {
+    let paper = Paper::new("Text");
+    let texmf = paper.project().join(".texe/texmf");
+    let mut serve = Serve::start(&paper);
+    fs::create_dir_all(texmf.join("tex")).unwrap();
+    paper.write("First");
+    assert_eq!(serve.build(&paper)["event"], "build-succeeded");
+    let asked = paper.lines("environments");
+    paper.write("Second");
+    assert_eq!(serve.build(&paper)["event"], "build-succeeded");
+    assert_eq!(paper.lines("environments"), asked);
+    fs::remove_dir_all(&texmf).unwrap();
+    paper.write("Third");
+    assert_eq!(serve.build(&paper)["event"], "build-succeeded");
+    assert!(paper.lines("environments") > asked);
+}
+
+#[test]
+fn a_paper_gets_a_network_or_none_with_every_build() {
+    let paper = Paper::new("Text");
+    let mut serve = Serve::start(&paper);
+    for (number, offline) in [true, false, true, false].into_iter().enumerate() {
+        paper.write(&format!("Version {number}"));
+        serve.ask(&paper, offline);
+        assert_eq!(serve.answer()["event"], "build-succeeded");
+    }
+}
+
+#[test]
+fn the_output_of_serve_only_has_events() {
+    let paper = Paper::new("Text");
+    let mut command = paper.texe(&["--json", "serve"]);
+    let command = command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"\n{\"what\":1}\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("no request for a build"), "{said}");
+}
+
+#[test]
+fn a_session_that_is_too_large_to_keep_still_tells_what_it_has_read() {
+    let paper = Paper::new("\\input{../beside}\\IfFileExists{../data.bin}{}{}");
+    let beside = paper.directory.path().join("beside.tex");
+    fs::write(&beside, "One").unwrap();
+    let data = fs::File::create(paper.directory.path().join("data.bin")).unwrap();
+    data.set_len(270 * 1024 * 1024).unwrap();
+    paper.build(&[], REPORT);
+    fs::write(&beside, "\\mistake").unwrap();
+    let error = &paper.build(&[], ERROR)["error"];
+    assert_eq!(
+        error["diagnostics"][0]["code"], "undefined-command",
+        "{error:#}"
+    );
+}
+
+#[test]
+fn texe_ends_with_its_editor_also_while_it_builds() {
+    let paper = Paper::new("Text");
+    Serve::start(&paper).end();
+    let mut serve = Serve::start(&paper);
+    assert_eq!(serve.build(&paper)["event"], "build-succeeded");
+    let output = paper.project().join(".texe/build/output");
+    let said = || fs::read(output.join("main.diagnostics.json")).unwrap();
+    let before = said();
+    paper.write("\\loop\\iftrue\\repeat");
+    serve.ask(&paper, true);
+    std::thread::sleep(Duration::from_secs(1));
+    serve.end();
+    assert_eq!(said(), before, "to be stopped is no mistake of the paper");
+
+    // It also waits for nobody, and leaves out what it was asked for before.
+    paper.write("Text");
+    let mut serve = Serve::start(&paper);
+    let lock = paper.project().join(".texe/project/.texe-build.lock");
+    let held = fs::File::open(lock).unwrap();
+    held.lock().unwrap();
+    for _ in 0..3 {
+        serve.ask(&paper, true);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let begun = Instant::now();
+    serve.end();
+    assert!(begun.elapsed() < Duration::from_secs(5));
 }

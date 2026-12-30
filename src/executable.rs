@@ -6,16 +6,13 @@
 //! somebody replaces the file.
 
 use std::collections::HashMap;
-use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-#[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
 use crate::TexeError;
 
 /// A clock need not tell two changes apart that are closer than this.
-#[cfg(unix)]
 const TICK: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2000 });
 
 type Answers = HashMap<(PathBuf, &'static str), (Vec<u64>, String)>;
@@ -25,8 +22,9 @@ static ANSWERS: Mutex<Option<Answers>> = Mutex::new(None);
 /// What changes with every change of a file, unless the last one is so recent
 /// that another one could look the same.
 #[cfg(unix)]
-fn version(data: &Metadata) -> Option<Vec<u64>> {
+fn version(path: &Path) -> Option<Vec<u64>> {
     use std::os::unix::fs::MetadataExt as _;
+    let data = path.metadata().ok()?;
     let times = [
         data.mtime(),
         data.mtime_nsec(),
@@ -44,14 +42,26 @@ fn version(data: &Metadata) -> Option<Vec<u64>> {
     })
 }
 
-/// Other systems do not tell when the contents were put in place, so a file
-/// with an old modification time could replace this one unnoticed.
-#[cfg(not(unix))]
-fn version(_: &Metadata) -> Option<Vec<u64>> {
-    None
+/// Windows does not tell when somebody last changed the times, but a file that
+/// takes the place of this one has another identity, however old it is.
+#[cfg(windows)]
+fn version(path: &Path) -> Option<Vec<u64>> {
+    use std::hash::{Hash as _, Hasher as _};
+    use std::os::windows::fs::MetadataExt as _;
+    let mut identity = std::hash::DefaultHasher::new();
+    same_file::Handle::from_path(path).ok()?.hash(&mut identity);
+    let data = path.metadata().ok()?;
+    let changed = data.modified().ok()?.max(data.created().ok()?);
+    settled(changed).then(|| {
+        vec![
+            identity.finish(),
+            data.file_size(),
+            data.creation_time(),
+            data.last_write_time(),
+        ]
+    })
 }
 
-#[cfg(unix)]
 fn settled(changed: SystemTime) -> bool {
     SystemTime::now()
         .duration_since(changed)
@@ -67,7 +77,7 @@ pub(crate) fn remember(
 ) -> Result<String, TexeError> {
     let look = || {
         let path = path.canonicalize().ok()?;
-        let version = version(&path.metadata().ok()?)?;
+        let version = version(&path)?;
         Some((path, version))
     };
     let Some((path, version)) = look() else {

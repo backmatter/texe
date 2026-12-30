@@ -81,7 +81,8 @@ offline once prepared. Adding a missing dependency while online refreshes the
 environment and retries the build. A paper cannot leave Shipout on any platform.
 Protected builds with other programs, which are pdfLaTeX, XeLaTeX, LuaLaTeX and
 Biber, currently require Linux x64 with Landlock V3; unsupported platforms stop
-before running the source.
+before running the source. Only without Biber there is still a PDF, with a warning
+that its bibliography is not up to date.
 
 Protected builds with these programs bound the process group's resident memory to 2 GiB and private
 compiler output to 4 GiB and 100,000 entries. The output budget also adapts to
