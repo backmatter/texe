@@ -1,3 +1,4 @@
+mod biblatex;
 mod bibliography;
 pub(crate) mod fidelity;
 mod format;
@@ -114,8 +115,6 @@ struct BuildContext<'a> {
     /// Whether Shipout has looked for files beside the project, which nobody
     /// looks at before the next build.
     has_read_elsewhere: std::cell::Cell<bool>,
-    /// Whether this only gets what a later build needs.
-    only_fetches: bool,
     progress: Progress,
 }
 
@@ -323,7 +322,7 @@ pub fn build_project(
 }
 
 /// Get everything that a build with Shipout needs, so that the next one can work
-/// offline. Only a build says which packages, fonts and programs those are, so
+/// offline. Only a build says which packages and fonts those are, so
 /// this is one that publishes nothing.
 pub(crate) fn fetch_for_shipout(
     project_root: &Path,
@@ -333,8 +332,7 @@ pub(crate) fn fetch_for_shipout(
     frozen: bool,
     progress: Progress,
 ) -> Result<(), TexeError> {
-    let mut context = BuildContext::new(project_root, manifest, toolchain, tools, progress)?;
-    context.only_fetches = true;
+    let context = BuildContext::new(project_root, manifest, toolchain, tools, progress)?;
     let _guard = BuildGuard::acquire(&context.build_root)?;
     let mut state = context.prepare(frozen, true)?;
     match context.build_with_shipout(&mut state, true) {
@@ -607,7 +605,6 @@ impl<'a> BuildContext<'a> {
             source_map: false,
             seen: std::cell::OnceCell::new(),
             has_read_elsewhere: std::cell::Cell::new(false),
-            only_fetches: false,
             progress,
         })
     }
@@ -1208,7 +1205,9 @@ impl<'a> BuildContext<'a> {
                 .is_some_and(|previous| auxiliary_settled(previous, &auxiliary))
             {
                 let artifact = artifact.ok_or_else(|| self.missing_artifact(&run))?;
-                return Ok((artifact, self.run_warnings(&run)));
+                let mut warnings = self.run_warnings(&run);
+                warnings.extend(state.bibliography.said().cloned());
+                return Ok((artifact, warnings));
             }
             previous_auxiliary = Some(auxiliary);
         }
@@ -1284,7 +1283,6 @@ impl<'a> BuildContext<'a> {
                 output_dir: &self.output_dir,
                 recorder_path: &run.fls_path,
                 progress: &self.progress,
-                only_biber: false,
             },
             &mut state.bibliography,
         )?;

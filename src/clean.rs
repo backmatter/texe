@@ -101,7 +101,7 @@ fn append_shared_storage(home: &Path, report: &mut StorageReport) {
         ("toolchains", "checksummed LaTeX runtimes"),
         ("shipout", "Shipout with its packages and fonts"),
         ("formats", "generated LaTeX formats"),
-        ("components", "checksummed bibliography tools"),
+        ("components", "bibliography tools of earlier versions"),
         ("downloads", "verified reusable downloads"),
         ("pqty", "package registry, downloads, and shared store"),
         (
@@ -333,7 +333,8 @@ fn retained(directory: &str, name: &str, live: &LiveToolchainArtifacts) -> bool 
         }
         "toolchains" => live.runtimes.contains(name),
         "formats" => live.fingerprints.contains(name),
-        "components" => live.components.contains(name),
+        // Biber, which texe has downloaded before Shipout could do its work.
+        "components" => false,
         "downloads" => live.downloads.contains(name),
         // Package objects may still back an explicitly linked project tree, and
         // the editor bridge is tiny. Keep those and any future roots during an
@@ -648,13 +649,11 @@ engine = "pdflatex"
         let live = live_toolchain_artifacts().expect("live artifacts");
         let runtime = live.runtimes.iter().next().expect("a current runtime");
         let fingerprint = live.fingerprints.iter().next().expect("a current recipe");
-        let component = live.components.iter().next().expect("a current component");
         let download = live.downloads.iter().next().expect("a current artifact");
 
         assert!(retained("toolchains", runtime, &live));
         assert!(retained("formats", fingerprint, &live));
         assert!(retained("downloads", download, &live));
-        assert!(retained("components", component, &live));
         assert!(retained("pqty", "store", &live));
         let module = live.shipout.first().expect("Shipout");
         assert!(retained("shipout/files", module, &live));

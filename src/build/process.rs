@@ -294,20 +294,6 @@ pub(crate) fn raw_engine_output(
     output_with_removed_environment(tool, arguments, cwd, environment, is_engine_search_variable)
 }
 
-/// The official Biber binaries are self-contained PAR executables. Keep their
-/// internal loader state and Perl module search independent of the caller,
-/// just as managed TeX runs ignore inherited Kpathsea searches.
-pub(crate) fn raw_bundled_biber_output(
-    tool: &Path,
-    arguments: &[OsString],
-    cwd: &Path,
-    environment: &[(OsString, OsString)],
-) -> Result<Output, TexeError> {
-    output_with_removed_environment(tool, arguments, cwd, environment, |name| {
-        is_engine_search_variable(name) || is_standalone_perl_variable(name)
-    })
-}
-
 pub(super) fn search_path_from(roots: &[&Path], working_directory: &Path) -> OsString {
     let separator = if cfg!(windows) { ';' } else { ':' };
     let value = roots
@@ -426,8 +412,7 @@ pub(super) fn managed_path(binary_dir: &Path) -> OsString {
 }
 
 /// Shell escape is an explicit reproducibility opt-out, so in that mode the
-/// project may reach host commands after the pinned managed binaries. So may
-/// Biber where there is no managed runtime.
+/// project may reach host commands after the pinned managed binaries.
 pub(super) fn shell_escape_path(binary_dir: &Path) -> OsString {
     let paths = std::iter::once(binary_dir.to_path_buf()).chain(
         std::env::var_os("PATH")
@@ -472,11 +457,6 @@ fn is_engine_search_variable(name: &OsStr) -> bool {
     })
 }
 
-fn is_standalone_perl_variable(name: &OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|name| name.starts_with("PAR_") || name.starts_with("PERL"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::{OsStr, OsString};
@@ -486,7 +466,7 @@ mod tests {
     use crate::build::process::search_path_from;
     use crate::build::process::{
         engine_input_environment, engine_path, engine_path_from, is_engine_search_variable,
-        is_standalone_perl_variable, managed_path, shell_escape_path,
+        managed_path, shell_escape_path,
     };
 
     #[test]
@@ -577,23 +557,6 @@ mod tests {
         }
         assert!(!is_engine_search_variable(OsStr::new("PATH")));
         assert!(!is_engine_search_variable(OsStr::new("SOURCE_DATE_EPOCH")));
-    }
-
-    #[test]
-    fn bundled_biber_clears_inherited_par_and_perl_loader_state() {
-        for name in [
-            "PAR_INITIALIZED",
-            "PAR_TEMP",
-            "PAR_GLOBAL_TMPDIR",
-            "PERL5LIB",
-            "PERLLIB",
-            "PERL5OPT",
-            "PERLIO",
-        ] {
-            assert!(is_standalone_perl_variable(OsStr::new(name)), "{name}");
-        }
-        assert!(!is_standalone_perl_variable(OsStr::new("PATH")));
-        assert!(!is_standalone_perl_variable(OsStr::new("BIBINPUTS")));
     }
 
     #[test]

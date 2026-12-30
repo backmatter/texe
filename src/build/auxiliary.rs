@@ -9,6 +9,7 @@ use sha2::{Digest as _, Sha256};
 use super::generated;
 use crate::TexeError;
 use crate::config::ProjectManifest;
+use crate::diagnostics::Diagnostic;
 use crate::toolchain::ResolvedToolchain;
 
 const CACHE_SCHEMA: &str = "texe.auxiliary-cache/v1";
@@ -95,6 +96,8 @@ pub(super) struct ProcessorState {
     pub(super) processed: BTreeMap<PathBuf, String>,
     cache: OutputCache,
     runs: usize,
+    /// What Shipout said about the bibliography of each control file.
+    said: BTreeMap<PathBuf, Vec<Diagnostic>>,
 }
 
 impl ProcessorState {
@@ -145,6 +148,23 @@ impl ProcessorState {
         self.cache.record(key, &digest, output_root, output);
         self.processed.insert(control, digest);
         self.runs += 1;
+    }
+
+    /// Note what Shipout has made of a control file, and whether that is new.
+    pub(super) fn made(
+        &mut self,
+        control: PathBuf,
+        digest: String,
+        said: Vec<Diagnostic>,
+        is_new: bool,
+    ) {
+        self.said.insert(control.clone(), said);
+        self.processed.insert(control, digest);
+        self.runs += usize::from(is_new);
+    }
+
+    pub(super) fn said(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.said.values().flatten()
     }
 }
 

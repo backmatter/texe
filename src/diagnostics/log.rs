@@ -86,14 +86,8 @@ pub(crate) fn file_and_line(line: &str) -> Option<(&str, u32, &str)> {
     })
 }
 
-/// A line that a program has named, if it is in the paper. Without a name, it
-/// is in the only bibliography.
+/// A line that a program has named, if it is in the paper.
 pub(crate) fn line_of(paper: &Paper<'_>, file: &str, line: u32) -> Option<Span> {
-    if file.is_empty() {
-        let files = paper.files(&["bib"]);
-        let [file] = &files[..] else { return None };
-        return paper.whole(file, line);
-    }
     paper.whole(&paper.own(file)?, line)
 }
 

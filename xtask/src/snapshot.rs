@@ -97,17 +97,9 @@ bootstrap_providers = [
 ]
 "#;
 
-pub(crate) fn generate(
-    snapshot: &str,
-    base: &str,
-    biber_version: &str,
-    component_recipe: &str,
-    names: &Path,
-) -> Result<()> {
+pub(crate) fn generate(snapshot: &str, base: &str, names: &Path) -> Result<()> {
     let base = base.trim_end_matches('/');
     validate(snapshot, base)?;
-    validate_identifier("--biber-version", biber_version)?;
-    validate_identifier("--biber-component-recipe", component_recipe)?;
 
     let scratch = ScratchDir::new("snapshot")?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -134,9 +126,7 @@ pub(crate) fn generate(
          sources = [\"{base}\"]\n\
          registry_release = \"{registry_release}\"\n\
          registry_sha256 = \"{registry_sha256}\"\n\n\
-         [biber]\n\
-         version = \"{biber_version}\"\n\
-         component_recipe = \"{component_recipe}\"\n\n{ENGINES}"
+         {ENGINES}"
     );
     let mut cache = BTreeMap::new();
     for target in TARGETS {
@@ -154,18 +144,9 @@ fn emit_platform(
     output: &mut String,
 ) -> Result<()> {
     let executable_suffix = if target == "windows" { ".exe" } else { "" };
-    let biber = provider("+biber", target);
-    let biber_artifact = artifact(agent, base, &biber, cache)?;
     output.push_str(&format!(
         "\n[platforms.{target}]\nexecutable_suffix = \"{executable_suffix}\"\n"
     ));
-    if target == "x86_64-linux" {
-        output.push_str(
-            "biber_compatibility_library_entry = \
-             \"shlib/x86_64-linux-thread-multi/libcrypt.so.1\"\n",
-        );
-    }
-    output.push_str(&format!("biber = {biber_artifact}\n"));
     output.push_str(&format!("\n[platforms.{target}.artifacts]\n"));
     for engine in ["pdflatex", "lualatex", "xelatex"] {
         output.push_str(&format!("{engine} = [\n"));
@@ -368,18 +349,6 @@ fn validate(snapshot: &str, base: &str) -> Result<()> {
     Ok(())
 }
 
-/// Accepts what `validate_identifier` in `src/toolchain/catalog.rs` accepts.
-fn validate_identifier(option: &str, value: &str) -> Result<()> {
-    if value.is_empty()
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-    {
-        return Err(message(format!("{option} has an invalid value")));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -388,7 +357,7 @@ mod tests {
     use sha2::{Digest as _, Sha256};
     use xz2::write::XzEncoder;
 
-    use super::{names_of, providers, release_of, unpack_registry, validate_identifier};
+    use super::{names_of, providers, release_of, unpack_registry};
 
     #[test]
     fn windows_lualatex_includes_luatex_runtime_dlls() {
@@ -401,12 +370,6 @@ mod tests {
                 .iter()
                 .all(|provider| provider != "luatex.x86_64-linux")
         );
-    }
-
-    #[test]
-    fn identifiers_that_the_recipe_reader_rejects_are_refused() {
-        assert!(validate_identifier("--biber-version", "2.21").is_ok());
-        assert!(validate_identifier("--biber-version", "2.21+1").is_err());
     }
 
     #[test]

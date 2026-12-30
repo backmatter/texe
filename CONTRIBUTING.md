@@ -74,7 +74,7 @@ Several cases in one command run at the same time, as in CI:
   `texlive.tlpdb`. It covers PDF production, package discovery, frozen
   rebuilds, repeatable output, and recovery from publication failures.
 - `verify hosted` runs `TEXE_HOSTED=1` protected fetches and builds (shared
-  package trees, the shared format store and Biber runtime) under the same
+  package trees and the shared format store) under the same
   Landlock policy as Citet's latex-worker, which grants nothing on `/`. It
   downloads the pinned tools and packages, needs Linux with Landlock V3, and
   is skipped where the kernel cannot enforce it, except in CI, where that fails.

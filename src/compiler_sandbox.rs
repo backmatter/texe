@@ -2,7 +2,9 @@
 //! trusted components first; a fresh, single-threaded child then confines every
 //! compiler and the helpers it starts before executing any project input.
 
-use std::ffi::{OsStr, OsString};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
@@ -1195,9 +1197,8 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
     ];
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> =
         denied.into_iter().map(|call| (call, vec![])).collect();
-    // Biber's packaged Perl sets its own process title. Allow only that
-    // harmless thread metadata; parent-death, dumpability and privilege
-    // controls remain denied.
+    // A program may set its own process title. Allow only that harmless thread
+    // metadata; parent-death, dumpability and privilege controls remain denied.
     rules.insert(
         libc::SYS_prctl,
         vec![
@@ -1326,98 +1327,6 @@ fn apply(policy: &Policy) -> Result<(), TexeError> {
     }
     seccompiler::apply_filter(&program)
         .map_err(|source| failed("install the compiler seccomp filter", source))?;
-    Ok(())
-}
-
-fn validate_biber_cache(project: &Path, cache: &Path) -> Result<(), TexeError> {
-    // The shared runtime of the pinned executable, outside every project.
-    let home = canonical(&crate::toolchain::texe_data_home()?)?;
-    if cache.starts_with(&home) && !cache.starts_with(project) {
-        return Ok(());
-    }
-    Policy::new(project, &[cache.to_owned()], &[], &[]).map(|_| ())
-}
-
-/// Prepare PAR's lazy native module copies from a freshly unpacked, trusted
-/// Biber runtime. No project bibliography or compiler-produced bytes may be
-/// passed to this parent-side preparation step.
-pub(crate) fn prepare_biber_native_libraries(
-    project: &Path,
-    cache: &Path,
-) -> Result<(), TexeError> {
-    let cache = canonical(cache)?;
-    validate_biber_cache(project, &cache)?;
-    let mut pending = vec![cache.clone()];
-    let mut files = 0usize;
-    while let Some(path) = pending.pop() {
-        files += 1;
-        if files > 100_000 {
-            return Err(error("the bibliography runtime has too many files"));
-        }
-        let metadata = fs::symlink_metadata(&path).map_err(|source| TexeError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        if metadata.is_dir() {
-            for item in fs::read_dir(&path).map_err(|source| TexeError::Io {
-                path: path.clone(),
-                source,
-            })? {
-                pending.push(
-                    item.map_err(|source| TexeError::Io {
-                        path: path.clone(),
-                        source,
-                    })?
-                    .path(),
-                );
-            }
-        } else if metadata.is_file() && path.extension() == Some(OsStr::new("so")) {
-            let Some(inc) = path
-                .ancestors()
-                .skip(1)
-                .find(|path| path.file_name() == Some(OsStr::new("inc")))
-            else {
-                continue;
-            };
-            let destination = inc
-                .parent()
-                .ok_or_else(|| error("invalid bibliography native module path"))?;
-            if !destination.starts_with(&cache) || metadata.len() > 64 * 1024 * 1024 {
-                return Err(error("invalid bibliography native module"));
-            }
-            let bytes = fs::read(&path).map_err(|source| TexeError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            let target = destination.join(format!("{:08x}.so", crc32fast::hash(&bytes)));
-            if let Ok(existing) = fs::symlink_metadata(&target) {
-                if !existing.is_file()
-                    || existing.file_type().is_symlink()
-                    || existing.len() != bytes.len() as u64
-                    || fs::read(&target).map_err(|source| TexeError::Io {
-                        path: target.clone(),
-                        source,
-                    })? != bytes
-                {
-                    return Err(error(
-                        "the bibliography native module cache contains a CRC collision",
-                    ));
-                }
-            } else {
-                crate::atomic::write(&target, &bytes)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).map_err(
-                        |source| TexeError::Io {
-                            path: target,
-                            source,
-                        },
-                    )?;
-                }
-            }
-        }
-    }
     Ok(())
 }
 

@@ -1364,13 +1364,9 @@ mod tests {
                 root: root.join("runtime"),
                 binary_dir: root.join("runtime/bin"),
                 format_cache: root.join("formats"),
-                component_cache: root.join("components"),
-                downloads: root.join("downloads"),
                 registry_url: String::new(),
                 registry_metadata_sha256: String::new(),
                 bootstrap_providers: Vec::new(),
-                verification: VerificationPolicy::Deep,
-                offline: true,
             }),
         );
         let packages = locked_packages();

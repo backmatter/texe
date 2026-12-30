@@ -187,12 +187,6 @@ struct SnapshotArgs {
     /// Dated TeX Live archive base URL.
     #[arg(long)]
     base: String,
-    /// Biber version recorded in the recipe.
-    #[arg(long, default_value = "2.21")]
-    biber_version: String,
-    /// Managed-component recipe recorded for Biber.
-    #[arg(long, default_value = "par-bootstrap-v1")]
-    biber_component_recipe: String,
     /// Where the names of the registry's files go: beside the recipe, with the
     /// extension `names`.
     #[arg(long)]
@@ -251,13 +245,9 @@ fn run(cli: Cli) -> Result<()> {
             &options.binaries,
             &options.command,
         ),
-        XtaskCommand::Snapshot(options) => snapshot::generate(
-            &options.snapshot,
-            &options.base,
-            &options.biber_version,
-            &options.biber_component_recipe,
-            &options.names,
-        ),
+        XtaskCommand::Snapshot(options) => {
+            snapshot::generate(&options.snapshot, &options.base, &options.names)
+        }
     }
 }
 

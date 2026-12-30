@@ -65,12 +65,20 @@ impl ProjectManifest {
                 self.packages.trace_adapter.as_str(),
             ),
             ("bibliography.bibtex", self.bibliography.bibtex.as_str()),
-            ("bibliography.biber", self.bibliography.biber.as_str()),
             ("index.makeindex", self.index.makeindex.as_str()),
         ] {
             if value.trim().is_empty() {
                 return Err(TexeError::Manifest(format!("{name} cannot be empty")));
             }
+        }
+        if let Some(biber) = &self.bibliography.biber
+            && biber != "biber"
+        {
+            return Err(TexeError::Manifest(
+                "texe makes the bibliographies of biblatex itself and runs no other Biber; \
+                 remove `bibliography.biber`"
+                    .to_string(),
+            ));
         }
         if !(2..=20).contains(&self.toolchain.max_passes) {
             return Err(TexeError::Manifest(

@@ -345,14 +345,13 @@ pub(super) fn run_fetch(
             path: lock.clone(),
             source,
         })?;
-    if let Some(runtime) = &toolchain.managed
-        && packages["closure"].as_array().is_some_and(|closure| {
-            closure
-                .iter()
-                .any(|package| package["provider"] == "biblatex")
-        })
-    {
-        crate::toolchain::ensure_managed_biber(runtime)?;
+    // Shipout makes the bibliographies of biblatex for every engine.
+    if packages["closure"].as_array().is_some_and(|closure| {
+        closure
+            .iter()
+            .any(|package| package["provider"] == "biblatex")
+    }) {
+        crate::shipout::load(toolchain.offline)?;
     }
     let bytes = crate::lockfile::project_lock_bytes(
         root,

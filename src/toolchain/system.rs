@@ -7,8 +7,6 @@ use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
 use crate::config::ToolchainConfig;
-use crate::toolchain::catalog;
-use crate::toolchain::component::biber_artifact_identities;
 use crate::toolchain::{ResolvedToolchain, ToolchainIdentity, VerificationPolicy};
 
 pub(crate) fn resolve_system(
@@ -47,11 +45,6 @@ pub(crate) fn resolve_system(
     hasher.update(request.engine.as_bytes());
     hasher.update(engine_executable.as_os_str().as_encoded_bytes());
     hasher.update(version.as_bytes());
-    let biber_selection = catalog::select_platform("stable")?;
-    let biber = &biber_selection.platform.biber;
-    hasher.update(biber.provider.as_bytes());
-    hasher.update(biber.sha512.as_bytes());
-    hasher.update(biber_selection.snapshot.biber.component_recipe.as_bytes());
     let target = format!("{}-{}", env::consts::ARCH, env::consts::OS);
     Ok(ResolvedToolchain {
         provider: request.provider.clone(),
@@ -68,7 +61,7 @@ pub(crate) fn resolve_system(
             fingerprint: hex::encode(hasher.finalize()),
             registry_url: None,
             registry_metadata_digest: None,
-            artifacts: biber_artifact_identities(biber_selection),
+            artifacts: Vec::new(),
         },
         managed: None,
         verification,

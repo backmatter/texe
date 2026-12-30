@@ -119,7 +119,7 @@ fn platform(suite: &SuiteBinaries) -> Result<()> {
             "adoption",
             "empty template",
             "basic template",
-            "Biber",
+            "biblatex",
             "languages",
             "missing font",
             "LuaLaTeX math",
@@ -132,7 +132,7 @@ fn platform(suite: &SuiteBinaries) -> Result<()> {
                 "adoption" => adoption(&journey),
                 "empty template" => empty_template(&journey),
                 "basic template" => basic_template(&journey),
-                "Biber" => biber(&journey),
+                "biblatex" => biblatex(&journey),
                 "languages" => languages(&journey),
                 "missing font" => missing_font(&journey),
                 "LuaLaTeX math" => lualatex_math(&journey),
@@ -142,7 +142,7 @@ fn platform(suite: &SuiteBinaries) -> Result<()> {
         },
     )?;
     println!(
-        "platform journey passed: Shipout, both templates and engines, Biber, Unicode paths, offline \
+        "platform journey passed: Shipout, both templates and engines, biblatex, Unicode paths, offline \
          behavior, suite compatibility, byte-identical empty-cache frozen reproduction, \
          locked hyphenation patterns and font definitions, LuaLaTeX math fonts, and a \
          package from the pqty registry"
@@ -150,8 +150,8 @@ fn platform(suite: &SuiteBinaries) -> Result<()> {
     Ok(())
 }
 
-/// Papers with everything that Shipout leaves to others: a program for the
-/// bibliography, a package from outside TeX Live, and Unicode fonts.
+/// Papers with a biblatex bibliography, a package from outside TeX Live, and
+/// Unicode fonts.
 fn shipout(journey: &Journey) -> Result<()> {
     let unicode = journey.root.join("shipout unicode");
     fs::create_dir_all(&unicode)?;
@@ -185,9 +185,10 @@ fn shipout(journey: &Journey) -> Result<()> {
     require_contains(&papers[1].join("texe.lock"), "\"provider\": \"tmlr\"")?;
     let papers = papers.each_ref().map(PathBuf::as_path);
     let reports = journey.reproduce(&papers, &["main.pdf"])?;
+    // Without its bibliography, a citation is undefined.
     require(
-        reports[0]["bibliography_runs"] == 1,
-        "Biber did not run exactly once",
+        reports[0]["warning_count"] == 0,
+        format!("Shipout made no bibliography: {}", reports[0]),
     )
 }
 
@@ -316,15 +317,15 @@ fn basic_template(journey: &Journey) -> Result<()> {
     require_schema(&doctor, "texe.doctor-report/v1")
 }
 
-fn biber(journey: &Journey) -> Result<()> {
-    let biber = journey.root.join("Biber References");
-    copy_tree(&journey.repo.join("examples/biber"), &biber)?;
-    let report = journey.build(&biber, &["--yes"])?;
+fn biblatex(journey: &Journey) -> Result<()> {
+    let paper = journey.root.join("biblatex References");
+    copy_tree(&journey.repo.join("examples/biber"), &paper)?;
+    let report = journey.build(&paper, &["--yes"])?;
     require(
         report["bibliography_runs"] == 1,
-        "Biber journey did not run bibliography exactly once",
+        "the biblatex journey did not make its bibliography exactly once",
     )?;
-    nonempty(&biber.join("main.pdf"))
+    nonempty(&paper.join("main.pdf"))
 }
 
 /// A language and a font family no `\usepackage` names are locked by a
@@ -749,33 +750,18 @@ fn bibliography(suite: &SuiteBinaries) -> Result<()> {
         "\\bibitem{knuth1984texbook}",
     )?;
     nonempty(&bibtex.join("main.pdf"))?;
-    let components = journey.root.join("data/texe/components");
-    require(
-        !components.exists(),
-        "BibTeX eagerly installed the optional Biber component",
-    )?;
     let biber_report = journey.build(&biber, &["--yes"])?;
     require(
         biber_report["bibliography_runs"]
             .as_u64()
             .is_some_and(|runs| runs > 0),
-        "Biber did not run",
+        "the biblatex paper got no bibliography",
     )?;
     require_contains(
         &biber.join(".texe/build/output/main.bbl"),
         "knuth1984texbook",
     )?;
     nonempty(&biber.join("main.pdf"))?;
-    require(
-        !files_named(&components, executable_name("biber"))?.is_empty(),
-        "Biber component executable was not installed",
-    )?;
-    if cfg!(target_os = "linux") {
-        require(
-            !files_named(&components, "libcrypt.so.1")?.is_empty(),
-            "Biber compatibility library was not installed",
-        )?;
-    }
     for project in [&bibtex, &biber] {
         keep_first(project, &["main.pdf"])?;
     }
@@ -787,7 +773,7 @@ fn bibliography(suite: &SuiteBinaries) -> Result<()> {
             format!("frozen rebuild did not run its bibliography processor: {frozen}"),
         )?;
     }
-    println!("managed BibTeX and Biber journeys passed");
+    println!("managed BibTeX and biblatex journeys passed");
     Ok(())
 }
 

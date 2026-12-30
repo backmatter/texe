@@ -66,8 +66,8 @@ conflicts are reported before binding or overwriting. Alternatively, **Open
 Paper** materializes a remote project into a folder. The binding lives
 in `.citet/config.json` alongside the existing collaboration cache.
 
-Connected projects use protected local builds on Linux x64 and remote builds
-elsewhere. **Citet: Choose Where to Compile** sets `citet.compileOn` to `computer`
+Connected projects use protected local builds where there is a texe to download,
+and remote builds on other computers. **Citet: Choose Where to Compile** sets `citet.compileOn` to `computer`
 or `server` for the folder. There is no silent fallback. Remote builds wait for attached document commits before queueing a
 server build and only accept the requested job's successful artifact. If another
 server build supersedes the request, Citet reports that instead of showing it as
@@ -79,10 +79,9 @@ Connected papers automatically prepare a verified package, font and runtime
 environment while online. Local builds retain the chosen engine and work
 offline once prepared. Adding a missing dependency while online refreshes the
 environment and retries the build. A paper cannot leave Shipout on any platform.
-Protected builds with other programs, which are pdfLaTeX, XeLaTeX, LuaLaTeX and
-Biber, currently require Linux x64 with Landlock V3; unsupported platforms stop
-before running the source. Only without Biber there is still a PDF, with a warning
-that its bibliography is not up to date.
+Protected builds with other programs, which are pdfLaTeX, XeLaTeX and LuaLaTeX,
+currently require Linux x64 with Landlock V3; unsupported platforms stop before
+running the source.
 
 Protected builds with these programs bound the process group's resident memory to 2 GiB and private
 compiler output to 4 GiB and 100,000 entries. The output budget also adapts to

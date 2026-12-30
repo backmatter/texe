@@ -9,32 +9,24 @@ use sha2::{Digest as _, Sha256};
 use crate::TexeError;
 use crate::build::auxiliary::{self, ProcessorState, files_below};
 use crate::build::process::{
-    is_protected_build, managed_path, protected_output, raw_bundled_biber_output,
-    raw_engine_output, raw_output, search_path_from,
+    is_protected_build, managed_path, protected_output, raw_engine_output, raw_output,
+    search_path_from,
 };
 use crate::config::ProjectManifest;
 use crate::progress::{PhaseKind, Progress};
-use crate::toolchain::{
-    ResolvedToolchain, ensure_bundled_biber, ensure_managed_biber, resolve_executable,
-};
+use crate::toolchain::{ResolvedToolchain, resolve_executable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BibliographyProcessor {
     Bibtex,
-    Biber,
+    /// Shipout makes those of biblatex.
+    Shipout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BibliographyControl {
     path: PathBuf,
     processor: BibliographyProcessor,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct BibliographyExecutable {
-    path: PathBuf,
-    library_dir: Option<PathBuf>,
-    par_cache: Option<PathBuf>,
 }
 
 pub(super) struct BibliographyContext<'a> {
@@ -45,8 +37,6 @@ pub(super) struct BibliographyContext<'a> {
     pub(super) output_dir: &'a Path,
     pub(super) recorder_path: &'a Path,
     pub(super) progress: &'a Progress,
-    /// Shipout makes the bibliographies of BibTeX itself.
-    pub(super) only_biber: bool,
 }
 
 pub(super) fn process_pending(
@@ -60,12 +50,13 @@ pub(super) fn process_pending(
     )?;
     let mut ran = false;
     for control in controls {
-        if context.only_biber && control.processor != BibliographyProcessor::Biber {
+        if control.processor == BibliographyProcessor::Shipout {
+            ran |= super::biblatex::make(context, &control.path, state)?;
             continue;
         }
         let digest = persistent_control_digest(&control, context)?;
         let output = control.path.with_extension("bbl");
-        let persistent_cache = persistent_cache_supported(&control, context.manifest);
+        let persistent_cache = context.manifest.bibliography.bibtex == "bibtex";
         let cache_key = persistent_cache
             .then(|| auxiliary::relative_path(context.output_dir, &control.path))
             .flatten();
@@ -73,10 +64,6 @@ pub(super) fn process_pending(
         if state.up_to_date(&control.path, &digest, key, context.output_dir, &output) {
             continue;
         }
-        let name = match control.processor {
-            BibliographyProcessor::Bibtex => "BibTeX",
-            BibliographyProcessor::Biber => "Biber",
-        };
         let stem = control
             .path
             .file_stem()
@@ -84,9 +71,9 @@ pub(super) fn process_pending(
             .unwrap_or("document");
         context.progress.phase(
             PhaseKind::Bibliography,
-            format!("running {name} for {stem}"),
+            format!("running BibTeX for {stem}"),
             || {
-                run_bibliography_processor(
+                run_bibtex(
                     context.project_root,
                     context.manifest,
                     context.toolchain,
@@ -144,7 +131,7 @@ fn bibliography_controls(
         })?);
     }
 
-    let biber_stems = candidates
+    let biblatex_stems = candidates
         .iter()
         .filter(|path| path.extension() == Some(OsStr::new("bcf")))
         .filter_map(|path| path.with_extension("").file_name().map(OsStr::to_os_string))
@@ -154,12 +141,12 @@ fn bibliography_controls(
         match path.extension().and_then(OsStr::to_str) {
             Some("bcf") => controls.push(BibliographyControl {
                 path,
-                processor: BibliographyProcessor::Biber,
+                processor: BibliographyProcessor::Shipout,
             }),
             Some("aux")
                 if path
                     .file_stem()
-                    .is_none_or(|stem| !biber_stems.contains(stem))
+                    .is_none_or(|stem| !biblatex_stems.contains(stem))
                     && bibtex_control_file(&path)? =>
             {
                 controls.push(BibliographyControl {
@@ -187,90 +174,14 @@ fn bibliography_control_digest(
     control: &BibliographyControl,
     output_dir: &Path,
 ) -> Result<String, TexeError> {
-    let mut hasher = Sha256::new();
-    match control.processor {
-        BibliographyProcessor::Biber => {
-            let bytes =
-                super::generated::read_local(&control.path, super::generated::MAX_METADATA)?;
-            hasher.update(biber_control_identity(&bytes));
-        }
-        BibliographyProcessor::Bibtex => {
-            let mut contents = Vec::new();
-            flatten_bibtex_auxiliary(
-                &control.path,
-                output_dir,
-                &mut BTreeSet::new(),
-                &mut contents,
-            )?;
-            hasher.update(contents);
-        }
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
-
-/// What of a Biber control file (`.bcf`) Biber's output depends on.
-///
-/// Biber sorts entries by the sorting templates the file declares, so the
-/// order and repetition of citations matter only to a template that sorts by
-/// citation order (`citeorder`, as biblatex's `none` does). Otherwise each
-/// section's set of cited keys is what counts: a later pass that cites the
-/// same keys in another order (floats and captions move once the bibliography
-/// exists) must not rerun Biber on unchanged input. Anything unexpected keeps
-/// the whole file.
-pub(super) fn biber_control_identity(bytes: &[u8]) -> Vec<u8> {
-    if bytes
-        .windows(b"citeorder".len())
-        .any(|window| window == b"citeorder")
-    {
-        return bytes.to_vec();
-    }
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return bytes.to_vec();
-    };
-    let mut identity = String::with_capacity(text.len());
-    let mut section: Option<BTreeSet<String>> = None;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if let Some(citation) = trimmed
-            .strip_prefix("<bcf:citekey")
-            .and_then(|rest| rest.strip_suffix("</bcf:citekey>"))
-        {
-            let (Some(keys), Some((attributes, key))) =
-                (section.as_mut(), citation.split_once('>'))
-            else {
-                return bytes.to_vec();
-            };
-            let attributes = attributes
-                .split_whitespace()
-                .filter(|attribute| {
-                    !attribute.starts_with("order=") && !attribute.starts_with("intorder=")
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            keys.insert(format!("{attributes}>{key}"));
-            continue;
-        }
-        if trimmed.starts_with("<bcf:section ") {
-            if section.is_some() {
-                return bytes.to_vec();
-            }
-            section = Some(BTreeSet::new());
-        } else if trimmed == "</bcf:section>" {
-            let Some(keys) = section.take() else {
-                return bytes.to_vec();
-            };
-            for key in keys {
-                identity.push_str("<bcf:citekey ");
-                identity.push_str(&key);
-                identity.push('\n');
-            }
-        }
-        identity.push_str(line);
-    }
-    if section.is_some() {
-        return bytes.to_vec();
-    }
-    identity.into_bytes()
+    let mut contents = Vec::new();
+    flatten_bibtex_auxiliary(
+        &control.path,
+        output_dir,
+        &mut BTreeSet::new(),
+        &mut contents,
+    )?;
+    Ok(hex::encode(Sha256::digest(contents)))
 }
 
 fn persistent_control_digest(
@@ -279,10 +190,7 @@ fn persistent_control_digest(
 ) -> Result<String, TexeError> {
     let mut hasher = Sha256::new();
     hasher.update(bibliography_control_digest(control, context.output_dir)?.as_bytes());
-    if context.toolchain.managed.is_none()
-        && control.processor == BibliographyProcessor::Bibtex
-        && context.manifest.bibliography.bibtex == "bibtex"
-    {
+    if context.toolchain.managed.is_none() && context.manifest.bibliography.bibtex == "bibtex" {
         let executable = resolve_executable(context.project_root, "bibtex")?;
         hasher.update(auxiliary::required_file_digest(&executable)?.as_bytes());
     }
@@ -296,14 +204,7 @@ fn persistent_control_digest(
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn persistent_cache_supported(control: &BibliographyControl, manifest: &ProjectManifest) -> bool {
-    match control.processor {
-        BibliographyProcessor::Bibtex => manifest.bibliography.bibtex == "bibtex",
-        BibliographyProcessor::Biber => manifest.bibliography.biber == "biber",
-    }
-}
-
-fn project_bibliography_files(
+pub(super) fn project_bibliography_files(
     project_root: &Path,
     manifest: &ProjectManifest,
 ) -> Result<BTreeSet<PathBuf>, TexeError> {
@@ -372,7 +273,7 @@ fn bibtex_auxiliary_include(line: &[u8]) -> Option<&str> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn run_bibliography_processor(
+fn run_bibtex(
     project_root: &Path,
     manifest: &ProjectManifest,
     toolchain: &ResolvedToolchain,
@@ -380,299 +281,61 @@ fn run_bibliography_processor(
     output_dir: &Path,
     control: &BibliographyControl,
 ) -> Result<(), TexeError> {
-    let (name, configured) = match control.processor {
-        BibliographyProcessor::Bibtex => ("BibTeX", manifest.bibliography.bibtex.as_str()),
-        BibliographyProcessor::Biber => ("Biber", manifest.bibliography.biber.as_str()),
-    };
-    let executable =
-        resolve_bibliography_executable(project_root, toolchain, control.processor, configured)?;
+    let executable = resolve_bibtex(project_root, toolchain, &manifest.bibliography.bibtex)?;
     let directory = control.path.parent().ok_or_else(|| {
         TexeError::Build(format!(
             "bibliography control file has no parent: {}",
             control.path.display()
         ))
     })?;
-    let stem = control
-        .path
-        .file_stem()
-        .and_then(OsStr::to_str)
-        .ok_or_else(|| {
-            TexeError::Build(format!(
-                "bibliography control file must have a UTF-8 stem: {}",
-                control.path.display()
-            ))
-        })?;
-    let bibtex_proxy = if control.processor == BibliographyProcessor::Bibtex {
-        Some(BibtexControlProxy::create(&control.path, output_dir)?)
-    } else {
-        None
-    };
-    let processor_stem = bibtex_proxy
-        .as_ref()
-        .map_or(stem, |proxy| proxy.stem.as_str());
+    let proxy = BibtexControlProxy::create(&control.path, output_dir)?;
     let protected = is_protected_build(
         project_root,
         &project_root.join(&manifest.project.build_dir),
     );
-    let mut arguments = vec![OsString::from(processor_stem)];
-    if protected && control.processor == BibliographyProcessor::Biber {
-        arguments.insert(0, OsString::from("--noconf"));
-    }
+    let arguments = vec![OsString::from(&proxy.stem)];
     let mut environment = bibliography_environment(project_root, manifest, texmf, directory);
     if let Some(managed) = &toolchain.managed {
         environment.push((
             OsString::from("PATH"),
-            managed_bibliography_path(&executable.path, &managed.binary_dir)?,
-        ));
-    } else if executable.par_cache.is_some() && !protected {
-        environment.push((
-            OsString::from("PATH"),
-            bundled_biber_path(&executable.path)?,
+            managed_bibliography_path(&executable, &managed.binary_dir)?,
         ));
     }
-    if let Some(library_dir) = &executable.library_dir
-        && library_dir.is_dir()
-    {
-        environment.push((
-            OsString::from("LD_LIBRARY_PATH"),
-            library_dir.as_os_str().to_os_string(),
-        ));
-    }
-    // Protected runs use the shared PAR runtime of the pinned executable
-    // (outside every project, so also usable where hosted job filesystems are
-    // non-executable). Only the trusted parent populates it, under the shared
-    // cache guard; source interpreters receive read/exec and a per-run view in
-    // the project's build directory.
-    let shared = protected && cfg!(unix);
-    let _shared_cache_guard =
-        if shared {
-            executable
-                .par_cache
-                .as_ref()
-                .map(|cache| {
-                    crate::guard::BuildGuard::acquire(cache.parent().ok_or_else(|| {
-                        TexeError::Build("Invalid bibliography runtime cache".into())
-                    })?)
-                })
-                .transpose()?
-        } else {
-            None
-        };
-    let private_cache = protected.then(|| {
-        project_root
-            .join(&manifest.project.build_dir)
-            .join("biber-cache")
-    });
-    let par_cache = executable.par_cache.as_ref().map(|cache| {
-        if shared {
-            cache
-        } else {
-            private_cache.as_ref().unwrap_or(cache)
-        }
-    });
-    if let Some(cache) = par_cache {
-        create_par_cache(project_root, cache, protected && !shared)?;
-        environment.push((
-            OsString::from("PAR_GLOBAL_TEMP"),
-            cache.as_os_str().to_os_string(),
-        ));
-        environment.push((
-            OsString::from("PAR_GLOBAL_TMPDIR"),
-            cache.as_os_str().to_os_string(),
-        ));
-    }
-    let _places = (control.processor == BibliographyProcessor::Biber)
-        .then(|| BiberPlaces::write(&control.path, &bibliography_roots(project_root, manifest)))
-        .transpose()?;
     let output = if protected {
-        if let Some(cache) = par_cache {
-            // The shared runtime is written only by this trusted parent and is
-            // read/execute-only to every compiler, so one that finished
-            // unpacking stays valid for the same executable. Reuse it rather
-            // than unpacking the PAR bundle again (about 12 s per Biber run).
-            // A project-private runtime (where the shared one is unavailable)
-            // is writable by that project's compilers and is always unpacked
-            // afresh.
-            if !(shared && par_cache_ready(cache, &executable.path)) {
-                // Only the pinned processor's version mode runs before isolation,
-                // so its executable PAR files can be extracted without exposing
-                // compiler-driven chmod to the researcher's source tree.
-                // An earlier compiler could have changed its writable PAR cache.
-                // Never execute those bytes in the unsandboxed parent preparation.
-                fs::remove_dir_all(cache).map_err(|source| TexeError::Io {
-                    path: cache.clone(),
-                    source,
-                })?;
-                create_par_cache(project_root, cache, !shared)?;
-                let mut warm = crate::process::command(&executable.path);
-                warm.env_clear()
-                    .args(["--noconf", "--version"])
-                    .current_dir(cache);
-                for (name, value) in &environment {
-                    warm.env(name, value);
-                }
-                warm.env("HOME", cache)
-                    .env("TMPDIR", cache)
-                    .env("TEMP", cache)
-                    .env("TMP", cache);
-                let warmed = warm.output().map_err(|source| TexeError::Spawn {
-                    tool: executable.path.clone(),
-                    source,
-                })?;
-                if !warmed.status.success() {
-                    return Err(TexeError::Build(format!(
-                        "Could not prepare the pinned bibliography processor: {}",
-                        String::from_utf8_lossy(&warmed.stderr).trim()
-                    )));
-                }
-                crate::compiler_sandbox::prepare_biber_native_libraries(project_root, cache)?;
-                if shared {
-                    mark_par_cache_ready(cache, &executable.path)?;
-                }
-            }
-            #[cfg(unix)]
-            if shared {
-                let view = private_cache
-                    .as_ref()
-                    .ok_or_else(|| TexeError::Build("Missing bibliography cache view".into()))?;
-                prepare_biber_runtime_view(project_root, cache, view)?;
-                for (name, value) in &mut environment {
-                    if matches!(name.to_str(), Some("PAR_GLOBAL_TEMP" | "PAR_GLOBAL_TMPDIR")) {
-                        view.as_os_str().clone_into(value);
-                    }
-                }
-            }
-        }
-        let reads = executable
-            .library_dir
-            .iter()
-            .cloned()
-            .chain(super::process::source_read_roots(project_root, manifest)?)
-            .chain(par_cache.filter(|_| shared).cloned())
-            .collect::<Vec<_>>();
-        let executes = par_cache.into_iter().cloned().collect::<Vec<_>>();
         protected_output(
             project_root,
             toolchain,
-            &executable.path,
+            &executable,
             &arguments,
             directory,
             &environment,
             &[project_root.join(&manifest.project.build_dir)],
-            &reads,
-            &executes,
+            &super::process::source_read_roots(project_root, manifest)?,
+            &[],
         )?
-    } else if executable.par_cache.is_some() {
-        raw_bundled_biber_output(&executable.path, &arguments, directory, &environment)?
     } else if toolchain.managed.is_some() {
-        raw_engine_output(&executable.path, &arguments, directory, &environment)?
+        raw_engine_output(&executable, &arguments, directory, &environment)?
     } else {
-        raw_output(&executable.path, &arguments, directory, &environment)?
+        raw_output(&executable, &arguments, directory, &environment)?
     };
     if output.status.success() {
-        if let Some(proxy) = &bibtex_proxy {
-            proxy.publish(control)?;
-        }
-        return Ok(());
+        return proxy.publish(control);
     }
     let published_log = control.path.with_extension("blg");
-    let mut processor_log = published_log.clone();
-    if let Some(proxy) = &bibtex_proxy {
-        processor_log = proxy.blg();
-        // Best effort: the error below is what matters.
-        let _ = proxy.publish_log(control);
-    }
+    // Best effort: the error below is what matters.
+    let _ = proxy.publish_log(control);
     Err(super::processor_errors::failure(
         project_root,
         manifest,
-        name,
-        &super::generated::log_local(&processor_log).unwrap_or_default(),
+        "BibTeX",
+        &super::generated::log_local(&proxy.blg()).unwrap_or_default(),
         &output,
         &published_log,
     ))
 }
 
-/// Biber asks `kpsewhich` for a file that is not beside its control file, which
-/// is there only with a TeX installation. As long as this lives, the control
-/// file names the files of the paper by where they are. What nobody can find
-/// here keeps its name, for `kpsewhich` or for the error of Biber.
-struct BiberPlaces<'a> {
-    control: &'a Path,
-    before: Vec<u8>,
-}
-
-impl<'a> BiberPlaces<'a> {
-    fn write(control: &'a Path, roots: &[PathBuf]) -> Result<Option<Self>, TexeError> {
-        let before = super::generated::read_local(control, super::generated::MAX_METADATA)?;
-        let Some(text) = std::str::from_utf8(&before).ok().and_then(|text| {
-            let beside = control.parent()?;
-            biber_control_with_places(text, |name| {
-                // A file beside the control file is found, and may be of this run.
-                if beside.join(name).is_file() {
-                    return None;
-                }
-                let found = roots.iter().map(|root| root.join(name));
-                std::path::absolute(found.into_iter().find(|path| path.is_file())?).ok()
-            })
-        }) else {
-            return Ok(None);
-        };
-        write_absolute(control, text.as_bytes())?;
-        Ok(Some(Self { control, before }))
-    }
-}
-
-impl Drop for BiberPlaces<'_> {
-    fn drop(&mut self) {
-        // One that stays is only another control file: the next build writes it anew.
-        let _ = write_absolute(self.control, &self.before);
-    }
-}
-
-/// A Biber control file with the place of every file that `place` finds, or
-/// None if it finds none.
-fn biber_control_with_places(
-    text: &str,
-    place: impl Fn(&str) -> Option<PathBuf>,
-) -> Option<String> {
-    const END: &str = "</bcf:datasource>";
-    let mut changed = false;
-    let mut result = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let place = line
-            .trim_start()
-            .strip_prefix("<bcf:datasource ")
-            .and_then(|source| {
-                let (attributes, rest) = source.split_once('>')?;
-                let name = rest.trim_end().strip_suffix(END)?;
-                let name = name
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">")
-                    .replace("&amp;", "&");
-                let path = attributes
-                    .contains("type=\"file\"")
-                    .then(|| place(&name))??;
-                let path = path.to_str()?.to_owned();
-                Some((line.split_once('>')?.0, path))
-            });
-        let Some((start, path)) = place else {
-            result.push_str(line);
-            continue;
-        };
-        let path = path
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        for part in [start, ">", &path, END, "\n"] {
-            result.push_str(part);
-        }
-        changed = true;
-    }
-    changed.then_some(result)
-}
-
 /// Write a generated file whose folder may be reached by no link.
-fn write_absolute(path: &Path, bytes: &[u8]) -> Result<(), TexeError> {
+pub(super) fn write_absolute(path: &Path, bytes: &[u8]) -> Result<(), TexeError> {
     let absolute = std::path::absolute(path).map_err(|source| TexeError::Io {
         path: path.to_path_buf(),
         source,
@@ -867,39 +530,15 @@ fn normalize_bibtex_project_relative_paths(line: &[u8]) -> Vec<u8> {
     normalized
 }
 
-fn resolve_bibliography_executable(
+fn resolve_bibtex(
     project_root: &Path,
     toolchain: &ResolvedToolchain,
-    processor: BibliographyProcessor,
     configured: &str,
-) -> Result<BibliographyExecutable, TexeError> {
-    if processor == BibliographyProcessor::Biber && configured == "biber" {
-        let biber = if let Some(managed) = &toolchain.managed {
-            ensure_managed_biber(managed)?
-        } else {
-            ensure_bundled_biber(toolchain.verification, toolchain.offline)?
-        };
-        return Ok(BibliographyExecutable {
-            path: biber.executable,
-            library_dir: Some(biber.library_dir),
-            par_cache: Some(biber.cache_dir),
-        });
+) -> Result<PathBuf, TexeError> {
+    match &toolchain.managed {
+        Some(managed) if configured == "bibtex" => Ok(managed.binary_dir.join("bibtex")),
+        _ => resolve_executable(project_root, configured),
     }
-    if let Some(managed) = &toolchain.managed
-        && processor == BibliographyProcessor::Bibtex
-        && configured == "bibtex"
-    {
-        return Ok(BibliographyExecutable {
-            path: managed.binary_dir.join("bibtex"),
-            library_dir: None,
-            par_cache: None,
-        });
-    }
-    Ok(BibliographyExecutable {
-        path: resolve_executable(project_root, configured)?,
-        library_dir: None,
-        par_cache: None,
-    })
 }
 
 /// The folders of a paper with its bibliographies: its own, then those it names.
@@ -908,6 +547,21 @@ fn bibliography_roots(project_root: &Path, manifest: &ProjectManifest) -> Vec<Pa
     std::iter::once(project_root.to_path_buf())
         .chain(named.iter().map(|root| project_root.join(root)))
         .collect()
+}
+
+/// Where the databases of a paper can be: with what TeX has written, and then in its
+/// own folders.
+///
+/// Biblatex writes `<job>-blx.bib` beside its auxiliary control. That is in the private
+/// output directory, which is not in the paper.
+pub(super) fn search_roots(
+    project_root: &Path,
+    manifest: &ProjectManifest,
+    beside: &Path,
+) -> Vec<PathBuf> {
+    let mut roots = vec![beside.to_path_buf(), beside.join(".texe-generated")];
+    roots.extend(bibliography_roots(project_root, manifest));
+    roots
 }
 
 fn bibliography_environment(
@@ -921,12 +575,8 @@ fn bibliography_environment(
     let package_bibtex = texmf.join("bibtex/bib");
     let package_biblatex = texmf.join("biblatex/bib");
     let package_styles = texmf.join("bibtex/bst");
-    let generated = working_directory.join(".texe-generated");
-    // Biblatex writes <job>-blx.bib beside its auxiliary control. Include
-    // this private output directory explicitly: setting BIBINPUTS replaces
-    // kpathsea's default current-directory search.
-    let mut bibliography_roots = vec![working_directory, generated.as_path(), project_root];
-    bibliography_roots.extend(configured_roots.iter().map(PathBuf::as_path));
+    let own = search_roots(project_root, manifest, working_directory);
+    let mut bibliography_roots: Vec<_> = own.iter().map(PathBuf::as_path).collect();
     bibliography_roots.extend([package_bibtex.as_path(), package_biblatex.as_path()]);
     let mut style_roots = vec![project_root];
     style_roots.extend(configured_roots.iter().map(PathBuf::as_path));
@@ -939,18 +589,7 @@ fn bibliography_environment(
     ]
 }
 
-/// Biber's own folder and then those of the computer, for a Biber without a
-/// managed TeX runtime. It has to find itself, see `managed_bibliography_path`.
-fn bundled_biber_path(executable: &Path) -> Result<OsString, TexeError> {
-    let folder = executable.parent().ok_or_else(|| {
-        TexeError::Toolchain(format!("Biber is in no folder: {}", executable.display()))
-    })?;
-    Ok(super::process::shell_escape_path(folder))
-}
-
-/// Keep the selected processor discoverable alongside the managed TeX
-/// runtime. PAR's macOS universal launcher re-executes an architecture-specific
-/// image by command name, then uses that name to reopen its packed archive.
+/// Keep the selected processor discoverable alongside the managed TeX runtime.
 fn managed_bibliography_path(
     executable: &Path,
     runtime_binary_dir: &Path,
@@ -971,77 +610,6 @@ fn managed_bibliography_path(
     })
 }
 
-fn create_par_cache(project_root: &Path, cache: &Path, private: bool) -> Result<(), TexeError> {
-    if private {
-        let relative = cache.strip_prefix(project_root).map_err(|_| {
-            TexeError::Build("Private bibliography cache is outside the project".into())
-        })?;
-        return crate::build::generated::private_directory(project_root, relative);
-    }
-    fs::create_dir_all(cache).map_err(|source| TexeError::Io {
-        path: cache.to_path_buf(),
-        source,
-    })
-}
-
-/// Marks a shared Biber PAR runtime whose unpacking and native-module
-/// preparation completed, naming the executable it was unpacked from.
-const PAR_READY_MARKER: &str = ".texe-par-ready";
-
-/// Whether `cache` holds a completed runtime unpacked from exactly `executable`.
-fn par_cache_ready(cache: &Path, executable: &Path) -> bool {
-    let marker = cache.join(PAR_READY_MARKER);
-    fs::symlink_metadata(&marker).is_ok_and(|metadata| metadata.is_file())
-        && fs::read_to_string(&marker)
-            .ok()
-            .zip(auxiliary::required_file_digest(executable).ok())
-            .is_some_and(|(recorded, digest)| recorded.trim() == digest)
-}
-
-fn mark_par_cache_ready(cache: &Path, executable: &Path) -> Result<(), TexeError> {
-    let digest = auxiliary::required_file_digest(executable)?;
-    crate::atomic::write(
-        &cache.join(PAR_READY_MARKER),
-        format!("{digest}\n").as_bytes(),
-    )
-}
-
-/// PAR opens inc.lock for writing even when its entire runtime is present.
-/// The job owns that lock; executable links still resolve to trusted cache bytes.
-#[cfg(unix)]
-fn prepare_biber_runtime_view(project: &Path, cache: &Path, view: &Path) -> Result<(), TexeError> {
-    super::generated::validate_parent(project, view)?;
-    if view.exists() {
-        fs::remove_dir_all(view).map_err(|source| TexeError::Io {
-            path: view.into(),
-            source,
-        })?;
-    }
-    crate::build::generated::private_directory(
-        project,
-        view.strip_prefix(project)
-            .map_err(|_| TexeError::Build("Invalid bibliography cache view".into()))?,
-    )?;
-    for entry in fs::read_dir(cache).map_err(|source| TexeError::Io {
-        path: cache.into(),
-        source,
-    })? {
-        let entry = entry.map_err(|source| TexeError::Io {
-            path: cache.into(),
-            source,
-        })?;
-        if entry.file_name() == "inc.lock" || entry.file_name() == PAR_READY_MARKER {
-            continue;
-        }
-        let target = view.join(entry.file_name());
-        std::os::unix::fs::symlink(entry.path(), &target).map_err(|source| TexeError::Io {
-            path: target,
-            source,
-        })?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1054,41 +622,13 @@ mod tests {
         BibliographyContext, BibliographyControl, BibliographyProcessor, BibtexControlProxy,
         bibliography_control_digest, bibliography_controls, bibliography_environment,
         managed_bibliography_path, normalize_bibtex_project_relative_paths,
-        persistent_cache_supported, persistent_control_digest,
+        persistent_control_digest,
     };
     use crate::progress::{Progress, ProgressLayout};
     use crate::toolchain::ResolvedToolchain;
 
     #[test]
-    fn tells_biber_where_the_files_of_a_paper_are() {
-        let source = |attributes: &str, name: &str| {
-            format!("    <bcf:datasource {attributes}>{name}</bcf:datasource>\n")
-        };
-        let file = "type=\"file\" datatype=\"bibtex\" glob=\"false\"";
-        let remote = "type=\"remote\" datatype=\"bibtex\" glob=\"false\"";
-        let control = |name: &str| {
-            [
-                "<bcf:bibdata section=\"0\">\n",
-                &source(file, name),
-                &source(file, "gone.bib"),
-                &source(remote, "https://example.org/refs.bib"),
-                "</bcf:bibdata>\n",
-            ]
-            .concat()
-        };
-        let place = |name: &str| (name == "R&D.bib").then(|| PathBuf::from("/a <b>/R&D.bib"));
-        assert_eq!(
-            super::biber_control_with_places(&control("R&amp;D.bib"), place),
-            Some(control("/a &lt;b&gt;/R&amp;D.bib"))
-        );
-        assert_eq!(
-            super::biber_control_with_places(&control("other.bib"), place),
-            None
-        );
-    }
-
-    #[test]
-    fn detects_bibtex_controls_and_prefers_biber_for_the_same_job() {
+    fn detects_bibtex_controls_and_prefers_those_of_biblatex() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let output_dir = directory.path().join(".texe/build/output");
         fs::create_dir_all(&output_dir).expect("output directory");
@@ -1133,7 +673,7 @@ mod tests {
                 },
                 BibliographyControl {
                     path: main_bcf,
-                    processor: BibliographyProcessor::Biber,
+                    processor: BibliographyProcessor::Shipout,
                 },
             ]
         );
@@ -1230,33 +770,18 @@ roots = ["vendor/natbib"]
     }
 
     #[test]
-    fn managed_biber_stays_discoverable_without_host_tools() {
+    fn a_processor_stays_discoverable_without_host_tools() {
         let value = managed_bibliography_path(
-            Path::new("/data/texe/components/biber/bin/biber"),
+            Path::new("/data/texe/tools/bin/bibtex8"),
             Path::new("/data/texe/runtime/bin"),
         )
         .expect("managed path");
         assert_eq!(
             std::env::split_paths(&value).collect::<Vec<_>>(),
             [
-                PathBuf::from("/data/texe/components/biber/bin"),
+                PathBuf::from("/data/texe/tools/bin"),
                 PathBuf::from("/data/texe/runtime/bin"),
             ]
-        );
-    }
-
-    #[test]
-    fn biber_finds_itself_without_a_managed_runtime() {
-        let folder = Path::new("/data/texe/components/biber/bin");
-        let value = super::bundled_biber_path(&folder.join("biber")).expect("path");
-        let folders = std::env::split_paths(&value).collect::<Vec<_>>();
-        let host = std::env::var_os("PATH").unwrap_or_default();
-        assert_eq!(folders[0], folder);
-        assert!(
-            folders[1..]
-                .iter()
-                .cloned()
-                .eq(std::env::split_paths(&host))
         );
     }
 
@@ -1344,15 +869,15 @@ roots = ["vendor/natbib"]
         assert_ne!(initial, changed);
     }
 
-    /// The digest of a Biber run of a paper with these bibliography roots.
+    /// The digest of a BibTeX run of a paper with these bibliography roots.
     fn digest(root: &Path, roots: &[&str]) -> String {
         let output = root.join(".texe/build/output");
         fs::create_dir_all(&output).expect("output");
         let control = BibliographyControl {
-            path: output.join("main.bcf"),
-            processor: BibliographyProcessor::Biber,
+            path: output.join("main.aux"),
+            processor: BibliographyProcessor::Bibtex,
         };
-        fs::write(&control.path, b"<bcf:controlfile />").expect("control");
+        fs::write(&control.path, b"\\relax").expect("control");
         let mut manifest: ProjectManifest = toml::from_str(
             r#"
 schema = "texe.project/v1"
@@ -1365,6 +890,8 @@ engine = "pdflatex"
         )
         .expect("manifest");
         manifest.bibliography.roots = roots.iter().map(PathBuf::from).collect();
+        // The one of the system is part of the digest, and not every system has one.
+        manifest.bibliography.bibtex = "tools/bibtex".to_string();
         let progress = Progress::new(
             output.join("timings.json"),
             "pdflatex",
@@ -1382,7 +909,6 @@ engine = "pdflatex"
             output_dir: &output,
             recorder_path: &output.join("main.fls"),
             progress: &progress,
-            only_biber: false,
         };
         persistent_control_digest(&control, &context).expect("digest")
     }
@@ -1423,60 +949,5 @@ engine = "pdflatex"
         let hard_link = paper();
         fs::hard_link(&database, hard_link.path().join("references.bib")).expect("hard link");
         assert!(tracked(hard_link.path(), &[]));
-    }
-
-    #[test]
-    fn persistent_cache_requires_the_default_bibliography_processor() {
-        let mut manifest: ProjectManifest = toml::from_str(
-            r#"
-schema = "texe.project/v1"
-[project]
-entry = "main.tex"
-[toolchain]
-engine = "pdflatex"
-"#,
-        )
-        .expect("manifest");
-        let bibtex = BibliographyControl {
-            path: PathBuf::from("main.aux"),
-            processor: BibliographyProcessor::Bibtex,
-        };
-        let biber = BibliographyControl {
-            path: PathBuf::from("main.bcf"),
-            processor: BibliographyProcessor::Biber,
-        };
-
-        assert!(persistent_cache_supported(&bibtex, &manifest));
-        assert!(persistent_cache_supported(&biber, &manifest));
-
-        manifest.bibliography.bibtex = "./tools/bibtex".to_string();
-        manifest.bibliography.biber = "./tools/biber".to_string();
-        assert!(!persistent_cache_supported(&bibtex, &manifest));
-        assert!(!persistent_cache_supported(&biber, &manifest));
-    }
-
-    #[test]
-    fn biber_reruns_follow_the_cited_keys_not_their_order() {
-        use super::biber_control_identity;
-        let control = |citations: &str, template: &str| {
-            format!(
-                "<?xml version=\"1.0\"?>\n<bcf:controlfile>\n  <bcf:sortingtemplate name=\"{template}\">\n  <bcf:section number=\"0\">\n{citations}  </bcf:section>\n</bcf:controlfile>\n"
-            )
-        };
-        let first = "    <bcf:citekey order=\"1\" intorder=\"1\">gu2020hippo</bcf:citekey>\n    <bcf:citekey order=\"2\" intorder=\"1\">dao2023hungry</bcf:citekey>\n";
-        // A later pass cites the same keys in another order, one of them twice.
-        let reordered = "    <bcf:citekey order=\"1\" intorder=\"1\">dao2023hungry</bcf:citekey>\n    <bcf:citekey order=\"2\" intorder=\"1\">gu2020hippo</bcf:citekey>\n    <bcf:citekey order=\"3\" intorder=\"1\">dao2023hungry</bcf:citekey>\n";
-        let added = "    <bcf:citekey order=\"1\" intorder=\"1\">gu2020hippo</bcf:citekey>\n    <bcf:citekey order=\"2\" intorder=\"1\">pile</bcf:citekey>\n";
-        let id = |citations: &str, template: &str| {
-            biber_control_identity(control(citations, template).as_bytes())
-        };
-        assert_eq!(id(first, "nyt"), id(reordered, "nyt"));
-        assert_ne!(id(first, "nyt"), id(added, "nyt"));
-        // Sorting by citation order (biblatex's `none`) depends on the order.
-        let by_citation = "nyt\"><bcf:sortitem order=\"1\">citeorder</bcf:sortitem><x name=\"";
-        assert_ne!(id(first, by_citation), id(reordered, by_citation));
-        // A citation outside any section keeps the whole file.
-        let stray = "<bcf:citekey order=\"1\" intorder=\"1\">x</bcf:citekey>\n";
-        assert_eq!(biber_control_identity(stray.as_bytes()), stray.as_bytes());
     }
 }
