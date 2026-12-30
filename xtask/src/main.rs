@@ -135,6 +135,15 @@ enum PackageCommand {
         /// Archive destination.
         output: Option<PathBuf>,
     },
+    /// Compile the engine for texe to bring along, for a build of texe with
+    /// `TEXE_ENGINE_CODE`.
+    Engine {
+        /// Directory containing texe, pqty, and pqty-fls.
+        #[arg(long, value_name = "DIR")]
+        suite_bin: PathBuf,
+        /// New directory for the code.
+        output: PathBuf,
+    },
     /// Build the Linux x86-64 Debian package.
     Deb {
         /// Directory containing texe, pqty, and pqty-fls.
@@ -184,6 +193,10 @@ struct SnapshotArgs {
     /// Managed-component recipe recorded for Biber.
     #[arg(long, default_value = "par-bootstrap-v1")]
     biber_component_recipe: String,
+    /// Where the names of the registry's files go: beside the recipe, with the
+    /// extension `names`.
+    #[arg(long)]
+    names: PathBuf,
 }
 
 fn main() {
@@ -215,6 +228,7 @@ fn run(cli: Cli) -> Result<()> {
             PackageCommand::Suite { suite_bin, output } => {
                 package::suite(suite_bin.as_deref(), output.as_deref())
             }
+            PackageCommand::Engine { suite_bin, output } => package::engine(&suite_bin, &output),
             PackageCommand::Deb {
                 suite_bin,
                 output,
@@ -242,6 +256,7 @@ fn run(cli: Cli) -> Result<()> {
             &options.base,
             &options.biber_version,
             &options.biber_component_recipe,
+            &options.names,
         ),
     }
 }

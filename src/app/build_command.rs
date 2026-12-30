@@ -83,7 +83,7 @@ fn wrong_output_error(report: &build::BuildReport) -> Option<TexeError> {
 
 pub(super) fn execute_build(
     project: Option<&Path>,
-    options: BuildOptions,
+    mut options: BuildOptions,
     verify_toolchain: bool,
     presentation: ux::Presentation,
     accept_downloads: bool,
@@ -103,10 +103,15 @@ pub(super) fn execute_build(
         context.manifest = build::protected_manifest(&context.root, &context.manifest)?;
     }
     if options.presentation && context.manifest.toolchain.engine != "shipout" {
-        return Err(TexeError::Usage(format!(
-            "`--presentation` does not work with the engine `{}`",
-            context.manifest.toolchain.engine
-        )));
+        // An editor asks for slides without knowing the engine, and shows the PDF
+        // of a paper without them.
+        options.presentation = false;
+        if !options.while_writing {
+            return Err(TexeError::Usage(format!(
+                "`--presentation` does not work with the engine `{}`",
+                context.manifest.toolchain.engine
+            )));
+        }
     }
     let build_root = context.root.join(&context.manifest.project.build_dir);
     confirm_first_download(

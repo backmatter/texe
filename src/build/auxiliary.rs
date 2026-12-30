@@ -236,7 +236,7 @@ pub(super) fn write(path: &Path, cache: &AuxiliaryCache) -> Result<(), TexeError
         .ancestors()
         .last()
         .expect("absolute filesystem root");
-    generated::write(root, &absolute, &bytes)
+    generated::write_replaceable(root, &absolute, &bytes)
 }
 
 impl AuxiliaryCache {

@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -143,6 +144,8 @@ enum ProgressOutput {
 #[derive(Clone)]
 pub(crate) struct Progress {
     inner: Arc<Mutex<ProgressInner>>,
+    /// Ends the thread that shows the time, which is asleep most of it.
+    _running: Sender<()>,
     history_path: PathBuf,
     interactive: bool,
     enabled: bool,
@@ -187,13 +190,15 @@ impl Progress {
                 .then(|| LiveProgress::new(matches!(layout, ProgressLayout::Embedded))),
             plain: plain.then(PlainProgress::default),
         }));
+        let (running, over) = channel();
         if interactive {
-            spawn_live_ticker(&inner);
+            spawn_live_ticker(&inner, over);
         } else if plain {
-            spawn_plain_ticker(&inner);
+            spawn_plain_ticker(&inner, over);
         }
         Self {
             inner,
+            _running: running,
             history_path,
             interactive,
             enabled,
@@ -525,13 +530,12 @@ impl Progress {
 }
 
 /// Redirected output has no spinner: say so when a stage stays silent.
-fn spawn_plain_ticker(inner: &Arc<Mutex<ProgressInner>>) {
+fn spawn_plain_ticker(inner: &Arc<Mutex<ProgressInner>>, over: Receiver<()>) {
     let weak = Arc::downgrade(inner);
     let _ = std::thread::Builder::new()
         .name("texe-progress-heartbeat".to_string())
         .spawn(move || {
-            loop {
-                std::thread::sleep(Duration::from_secs(1));
+            while over.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };
@@ -552,13 +556,12 @@ fn spawn_plain_ticker(inner: &Arc<Mutex<ProgressInner>>) {
         });
 }
 
-fn spawn_live_ticker(inner: &Arc<Mutex<ProgressInner>>) {
+fn spawn_live_ticker(inner: &Arc<Mutex<ProgressInner>>, over: Receiver<()>) {
     let weak = Arc::downgrade(inner);
     let _ = std::thread::Builder::new()
         .name("texe-progress-countdown".to_string())
         .spawn(move || {
-            loop {
-                std::thread::sleep(Duration::from_secs(1));
+            while over.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };

@@ -2,7 +2,8 @@
 
 Pass `--json` to any one-shot command. texe writes one closed JSON object to
 standard output and progress to standard error. `texe watch --json` instead
-writes one `texe.watch-event/v1` object per line.
+writes one `texe.watch-event/v1` object per line, and `texe serve` one
+`texe.serve-event/v1` object for each request.
 
 Select behavior from the `schema` field, reject versions you do not support, and
 ignore anything on standard error. A schema version changes only when consumers
@@ -29,6 +30,7 @@ validated against these schemas in CI.
 | Diagnostics of the last build, in a file | `texe.diagnostics/v1` | [`texe.diagnostics.schema.json`](../schemas/texe.diagnostics.schema.json) |
 | Error | `texe.error/v1` | [`texe.error.schema.json`](../schemas/texe.error.schema.json) |
 | Watch event | `texe.watch-event/v1` | [`texe.watch-event.schema.json`](../schemas/texe.watch-event.schema.json) |
+| Answer of `texe serve` | `texe.serve-event/v1` | [`texe.serve-event.schema.json`](../schemas/texe.serve-event.schema.json) |
 | Local viewer status | `texe.viewer-status/v1` | [`texe.viewer-status.schema.json`](../schemas/texe.viewer-status.schema.json) |
 
 ## Build progress
@@ -43,8 +45,44 @@ The build report's `duration_millis` covers the whole operation, including
 project loading, toolchain and package preparation, and publication. A cached
 build reports the time spent validating reuse rather than zero.
 
-With `--presentation`, `presentation` is the path of the slides. They stay in the
-build directory, and the next build replaces them.
+With `--presentation`, `presentation` is the path of the slides,
+`.texe/published/NAME.presentation.json`. They are there as long as the PDF that they
+belong to: a build that fails leaves both.
+
+## Many builds in one process
+
+An editor or app that builds a paper again and again keeps one `texe serve` open.
+What two builds have in common stays in memory, so an edit takes a fraction of the
+time and work of a new process. Each line of standard input asks for a build:
+
+```json
+{"id": 1, "project": "/path/to/paper", "offline": false, "presentation": false}
+```
+
+All but `id` and `project` can be left out. Standard output gets one line for each
+request, in the same order and with its `id`: `build-succeeded` with the `report`, or
+`build-failed` with the `error`, which are those of `texe build --json`. Standard error
+carries the progress.
+
+With `"source_map": true`, the report's `source_map` is the path of a file that says
+which text each word of the PDF is from,
+[as Shipout writes it](https://github.com/backmatter/shipout/blob/main/docs/source-map.md).
+Its paths begin at the project's root. It takes the place of the SyncTeX file, which only
+knows lines and which every edit of a long paper would have to write anew. TeX Live has
+no such map and writes SyncTeX as before. Like the slides, the map is in
+`.texe/published`. A program that did not start the build can read both there if
+`.texe/published.json` has the SHA-256 of the PDF that it shows under the name of that
+PDF.
+
+Builds are those of `texe build --protected --yes`, except that a save during a build
+does not stop its PDF from being shown: the report then has `"sources_changed": true`,
+and the PDF needs another build. A change of `texe.lock` still ends in an error with
+`"retry": "source-changed"`. With an engine that cannot make slides, `"presentation": true`
+only gives the PDF. The process keeps one paper in
+memory, gives that memory back after five minutes without a request, and ends when
+its input does, also in the middle of a build. To cancel a build, close the input: that
+build gives no answer and leaves the files and diagnostics of the one before, with which
+the next process begins.
 
 ## Diagnostics
 

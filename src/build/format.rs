@@ -1211,6 +1211,7 @@ mod tests {
         PackageEnvironment {
             schema: "pqty.environment/v1".into(),
             fingerprint: "sha256:test-packages".into(),
+            packages: None,
             font_maps: Vec::new(),
             languages: Vec::new(),
         }

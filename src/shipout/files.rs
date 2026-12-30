@@ -8,13 +8,17 @@ use sha2::{Digest as _, Sha256};
 use crate::TexeError;
 use crate::toolchain::{CONNECT_TIMEOUT, DOWNLOAD_ATTEMPTS, READ_TIMEOUT, RETRY_BACKOFF};
 
+/// Names a directory of an app that brings files of Shipout along, so that its
+/// first builds need no network. Each is compressed, as `<SHA-256>.br`.
+const BUNDLE: &str = "TEXE_SHIPOUT_FILES";
+
 /// Nothing that a release has is larger than this.
 const LARGEST: u64 = 64 * 1024 * 1024;
 
 pub(crate) struct Files {
     directory: PathBuf,
+    bundle: Option<PathBuf>,
     source: String,
-    offline: bool,
     agent: ureq::Agent,
 }
 
@@ -35,7 +39,7 @@ fn is_transient(error: &ureq::Error) -> bool {
 }
 
 impl Files {
-    pub(super) fn new(directory: &Path, source: &str, offline: bool) -> Self {
+    pub(super) fn new(directory: &Path, source: &str) -> Self {
         let agent = ureq::Agent::config_builder()
             .user_agent(concat!("texe/", env!("CARGO_PKG_VERSION")))
             .timeout_connect(Some(CONNECT_TIMEOUT))
@@ -43,14 +47,10 @@ impl Files {
             .build();
         Self {
             directory: directory.join("files"),
+            bundle: std::env::var_os(BUNDLE).map(PathBuf::from),
             source: source.to_owned(),
-            offline,
             agent: agent.into(),
         }
-    }
-
-    pub(super) const fn is_offline(&self) -> bool {
-        self.offline
     }
 
     fn path(&self, sha256: &str) -> PathBuf {
@@ -58,12 +58,29 @@ impl Files {
     }
 
     pub(super) fn has(&self, sha256: &str) -> bool {
-        self.path(sha256).is_file()
+        self.path(sha256).is_file() || self.bundled(sha256).is_some_and(|path| path.is_file())
+    }
+
+    fn bundled(&self, sha256: &str) -> Option<PathBuf> {
+        let bundle = self.bundle.as_ref()?;
+        Some(bundle.join(format!("{sha256}.br")))
+    }
+
+    /// What the app that runs texe has brought along. If that is damaged, there
+    /// still is the network.
+    fn unpack(&self, sha256: &str) -> Option<Vec<u8>> {
+        let compressed = std::fs::File::open(self.bundled(sha256)?).ok()?;
+        let mut bytes = Vec::new();
+        brotli_decompressor::Decompressor::new(compressed, 64 * 1024)
+            .take(LARGEST)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        is_sound(&bytes, sha256).then_some(bytes)
     }
 
     /// The contents of a file, from this computer if it is there. They are what
     /// the name says, or there is an error.
-    pub(crate) fn get(&self, sha256: &str) -> Result<Vec<u8>, TexeError> {
+    pub(crate) fn get(&self, sha256: &str, offline: bool) -> Result<Vec<u8>, TexeError> {
         let path = self.path(sha256);
         let state = match std::fs::read(&path) {
             Ok(bytes) if is_sound(&bytes, sha256) => return Ok(bytes),
@@ -74,7 +91,11 @@ impl Files {
             }
             Err(source) => return Err(TexeError::Io { path, source }),
         };
-        if self.offline {
+        if let Some(bytes) = self.unpack(sha256) {
+            crate::atomic::write_checked(&path, &bytes)?;
+            return Ok(bytes);
+        }
+        if offline {
             return Err(TexeError::Packages {
                 message: format!(
                     "this build is offline (`--offline`), and it needs a file of Shipout that \
@@ -144,19 +165,41 @@ mod tests {
     #[test]
     fn only_sound_files_are_used() {
         let directory = tempfile::tempdir().unwrap();
-        let files = Files::new(directory.path(), "http://127.0.0.1:9", true);
+        let files = Files::new(directory.path(), "http://127.0.0.1:9");
         let name = hex::encode(Sha256::digest(b"contents"));
         assert!(matches!(
-            files.get(&name),
+            files.get(&name, true),
             Err(TexeError::Packages {
                 forbidden: true,
                 ..
             })
         ));
         crate::atomic::write(&files.path(&name), b"contents").unwrap();
-        assert_eq!(files.get(&name).unwrap(), b"contents");
+        assert_eq!(files.get(&name, true).unwrap(), b"contents");
         crate::atomic::write(&files.path(&name), b"damaged!").unwrap();
-        let error = files.get(&name).unwrap_err().to_string();
+        let error = files.get(&name, true).unwrap_err().to_string();
         assert!(error.contains("is damaged"), "{error}");
+    }
+
+    #[test]
+    fn an_app_can_bring_files_along() {
+        let directory = tempfile::tempdir().unwrap();
+        let bundle = directory.path().join("bundle");
+        std::fs::create_dir(&bundle).unwrap();
+        let mut files = Files::new(directory.path(), "http://127.0.0.1:9");
+        files.bundle = Some(bundle.clone());
+        // "contents" as a Brotli stream that only stores it.
+        let stored = b"\x8b\x03\x80contents\x03";
+        let name = hex::encode(Sha256::digest(b"contents"));
+        let place = bundle.join(format!("{name}.br"));
+        assert!(!files.has(&name));
+        std::fs::write(&place, b"damaged").unwrap();
+        assert!(files.get(&name, true).is_err());
+        std::fs::write(&place, stored).unwrap();
+        assert!(files.has(&name));
+        assert_eq!(files.get(&name, true).unwrap(), b"contents");
+        // It is as good as a download from then on.
+        std::fs::remove_file(&place).unwrap();
+        assert_eq!(files.get(&name, true).unwrap(), b"contents");
     }
 }

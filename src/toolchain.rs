@@ -270,6 +270,34 @@ pub(crate) fn resolve_managed(
     })
 }
 
+/// The TeX Live release of the package registry that `identity` pins.
+pub(crate) fn registry_release(identity: &ToolchainIdentity) -> Result<&'static str, TexeError> {
+    Ok(&catalog::select_snapshot(&identity.channel)?.registry_release)
+}
+
+/// Whether the package registry with this digest can have a file of this name.
+/// A snapshot never changes, so a no is certain and needs no download.
+pub(crate) fn registry_may_have(digest: &str, name: &str) -> bool {
+    let digest = digest.trim_start_matches("sha256:");
+    let Some(snapshot) = catalog::catalog().ok().and_then(|catalog| {
+        let mut snapshots = catalog.snapshots.values();
+        snapshots.find(|snapshot| snapshot.registry_sha256 == digest)
+    }) else {
+        return true;
+    };
+    let name = name.rsplit('/').next().unwrap_or(name);
+    // Fonts can also be asked for by their family or without an end.
+    if Path::new(name).extension().is_none() || name.contains(' ') {
+        return true;
+    }
+    let digest = Sha256::digest(name.to_lowercase());
+    let key = &digest[..4];
+    snapshot
+        .registry_names
+        .binary_search_by(|known| known[..].cmp(key))
+        .is_ok()
+}
+
 /// Shipout is a part of texe and the same on every platform. It has no
 /// executables, so only the snapshot of its packages and Biber are left.
 fn resolve_shipout(
@@ -525,6 +553,25 @@ pub(crate) use system::{protected_manifest_executable, resolve_system, validate_
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pinned_registry_is_known_not_to_have_a_file() {
+        let snapshot = super::catalog::select_snapshot("stable").unwrap();
+        let has = |name| super::registry_may_have(&snapshot.registry_sha256, name);
+        assert!(snapshot.registry_names.is_sorted());
+        for there in [
+            "amsmath.sty",
+            "AMSMATH.STY",
+            "tex/latex/base/article.cls",
+            "x a.otf",
+            "a",
+        ] {
+            assert!(has(there), "{there}");
+        }
+        assert!(!has("hyperref.cfg"));
+        // Nobody knows about another registry.
+        assert!(super::registry_may_have(&"0".repeat(64), "hyperref.cfg"));
+    }
+
     use std::fs;
     use std::path::Path;
 

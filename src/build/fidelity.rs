@@ -41,7 +41,7 @@ pub(super) const MISSES_NAME: &str = "registry-misses.json";
 pub(super) struct RegistryMisses {
     schema: String,
     /// The registry metadata digest these answers belong to.
-    registry: String,
+    pub(super) registry: String,
     /// Hyphenation language names without an `AddHyphen` declaration.
     pub(super) languages: BTreeSet<String>,
     /// File names no provider ships.

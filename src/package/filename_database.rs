@@ -46,7 +46,7 @@ pub(super) fn refresh(root: &Path) -> Result<(), TexeError> {
         .as_deref()
         != Some(output.as_bytes())
     {
-        generated::write(tree, &absolute, output.as_bytes())?;
+        generated::write_replaceable(tree, &absolute, output.as_bytes())?;
     }
     Ok(())
 }

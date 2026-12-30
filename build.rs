@@ -8,6 +8,7 @@ fn main() {
     emit_version();
     emit_suite_metadata();
     embed_toolchain_recipes();
+    embed_engine_code();
 }
 
 /// `TEXE_VERSION`: the package version for a release, and the version plus
@@ -108,6 +109,35 @@ fn emit_suite_metadata() {
     }
 }
 
+/// What `cargo xtask package engine` has put into `TEXE_ENGINE_CODE`. Without
+/// it, texe compiles the engine when it first runs on a computer.
+fn embed_engine_code() {
+    println!("cargo:rerun-if-env-changed=TEXE_ENGINE_CODE");
+    let mut generated = String::from("static CODE: &[(&str, &[u8])] = &[\n");
+    if let Some(directory) = env::var_os("TEXE_ENGINE_CODE").filter(|value| !value.is_empty()) {
+        let directory = std::path::absolute(directory).expect("TEXE_ENGINE_CODE is a path");
+        println!("cargo:rerun-if-changed={}", directory.display());
+        let mut files = fs::read_dir(&directory)
+            .unwrap_or_else(|error| panic!("could not read {}: {error}", directory.display()))
+            .map(|entry| entry.expect("read TEXE_ENGINE_CODE").path())
+            .collect::<Vec<_>>();
+        files.sort();
+        assert!(!files.is_empty(), "TEXE_ENGINE_CODE has no code");
+        for file in files {
+            let name = file.file_stem().and_then(|name| name.to_str());
+            let name = name.expect("the code has a UTF-8 name");
+            let path = file.to_str().expect("TEXE_ENGINE_CODE must be UTF-8");
+            writeln!(&mut generated, "    ({name:?}, include_bytes!({path:?})),")
+                .expect("writing to a String cannot fail");
+        }
+    }
+    generated.push_str("];\n");
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"))
+        .join("engine_code.rs");
+    fs::write(&output, generated)
+        .unwrap_or_else(|error| panic!("could not write {}: {error}", output.display()));
+}
+
 fn embed_toolchain_recipes() {
     println!("cargo:rerun-if-changed=toolchains/recipes");
 
@@ -133,17 +163,20 @@ fn embed_toolchain_recipes() {
         "toolchains/recipes must contain at least one TOML recipe"
     );
 
-    let mut generated = String::from("const RECIPE_DOCUMENTS: &[(&str, &str)] = &[\n");
+    let mut generated = String::from("const RECIPE_DOCUMENTS: &[(&str, &str, &[u8])] = &[\n");
     for path in recipes {
         println!("cargo:rerun-if-changed={}", path.display());
         let filename = path
             .file_name()
             .and_then(|name| name.to_str())
             .expect("toolchain recipe filename must be UTF-8");
+        let names = path.with_extension("names");
+        println!("cargo:rerun-if-changed={}", names.display());
+        let names = names.to_str().expect("toolchain recipe path must be UTF-8");
         let path = path.to_str().expect("toolchain recipe path must be UTF-8");
         writeln!(
             &mut generated,
-            "    ({filename:?}, include_str!({path:?})),"
+            "    ({filename:?}, include_str!({path:?}), include_bytes!({names:?})),"
         )
         .expect("writing to a String cannot fail");
     }

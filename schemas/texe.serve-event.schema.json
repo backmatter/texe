@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/backmatter/texe/main/schemas/texe.serve-event.schema.json",
+  "title": "texe serve event v1",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "event", "id", "report"],
+      "properties": {
+        "schema": { "const": "texe.serve-event/v1" },
+        "event": { "const": "build-succeeded" },
+        "id": { "type": "integer", "minimum": 0 },
+        "report": { "$ref": "texe.build-report.schema.json" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "event", "id", "error"],
+      "properties": {
+        "schema": { "const": "texe.serve-event/v1" },
+        "event": { "const": "build-failed" },
+        "id": { "type": "integer", "minimum": 0 },
+        "error": { "$ref": "texe.error.schema.json" }
+      }
+    }
+  ]
+}

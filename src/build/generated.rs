@@ -298,7 +298,8 @@ pub(crate) fn optional(
 fn parent_directory(
     project: &Path,
     path: &Path,
-    create: bool,
+    // Whether to make what is missing, and if that has to last.
+    create: Option<bool>,
 ) -> Result<(rustix::fd::OwnedFd, std::ffi::OsString), TexeError> {
     use rustix::fs::{Mode, OFlags, ResolveFlags, fsync, mkdirat, open, openat2};
     let relative = path.strip_prefix(project).map_err(|_| invalid(path))?;
@@ -316,8 +317,9 @@ fn parent_directory(
     )
     .map_err(|source| io(project, source.into()))?;
     for part in relative.parent().unwrap_or(Path::new("")).components() {
-        if create {
+        if let Some(lasts) = create {
             match mkdirat(&directory, part.as_os_str(), Mode::from_raw_mode(0o755)) {
+                Ok(()) if !lasts => {}
                 Ok(()) => fsync(&directory).map_err(|source| io(path, source.into()))?,
                 Err(rustix::io::Errno::EXIST) => {}
                 Err(source) => return Err(io(path, source.into())),
@@ -342,21 +344,47 @@ fn parent_directory(
 }
 
 /// Whether a build makes this file again if it is gone. Then a write does not
-/// wait for the disk, which can take longer than the build of an edit.
-#[cfg(target_os = "linux")]
+/// wait for the disk, which can take longer than the build of an edit. Among
+/// them are the published outputs: nobody takes them for built before their
+/// digests are checked, and what a person has put in their place is in
+/// `.texe/recovery` before.
 fn is_replaceable(project: &Path, path: &Path) -> bool {
-    path.strip_prefix(project.join(".texe")).is_ok_and(|below| {
-        !below.starts_with("recovery") || below.starts_with("recovery/last-build")
-    })
+    let Ok(below) = path.strip_prefix(project) else {
+        return false;
+    };
+    if let Ok(private) = below.strip_prefix(".texe") {
+        return !private.starts_with("recovery") || private.starts_with("recovery/last-build");
+    }
+    let name = below.to_string_lossy();
+    let ends = [".pdf", ".dvi", ".synctex.gz"];
+    below.components().count() == 1 && ends.iter().any(|end| name.ends_with(end))
 }
 
 /// Create and rename through held directory descriptors. A compiler-created
 /// ancestor link cannot redirect either staging or publication outside root.
 pub(crate) fn write(project: &Path, path: &Path, bytes: &[u8]) -> Result<(), TexeError> {
+    let lasts = !is_replaceable(project, path);
+    // What is there already does not have to wait for the disk again.
+    if lasts && read(project, project, path, MAX_METADATA).is_ok_and(|same| same == bytes) {
+        return Ok(());
+    }
+    replace(project, path, bytes, lasts)
+}
+
+/// The same for a file that a build makes again, below any directory.
+pub(crate) fn write_replaceable(
+    project: &Path,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), TexeError> {
+    replace(project, path, bytes, false)
+}
+
+fn replace(project: &Path, path: &Path, bytes: &[u8], lasts: bool) -> Result<(), TexeError> {
     if project.parent().is_none() {
         let absolute = std::path::absolute(path).map_err(|source| io(path, source))?;
         if let Some((anchor, physical)) = temporary_path(&absolute)? {
-            return write(&anchor, &physical, bytes);
+            return replace(&anchor, &physical, bytes, lasts);
         }
     }
     #[cfg(target_os = "linux")]
@@ -365,8 +393,7 @@ pub(crate) fn write(project: &Path, path: &Path, bytes: &[u8]) -> Result<(), Tex
         use std::io::Write as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let lasts = !is_replaceable(project, path);
-        let (directory, name) = parent_directory(project, path, true)?;
+        let (directory, name) = parent_directory(project, path, Some(lasts))?;
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -406,7 +433,11 @@ pub(crate) fn write(project: &Path, path: &Path, bytes: &[u8]) -> Result<(), Tex
     #[cfg(not(target_os = "linux"))]
     {
         validate_parent(project, path)?;
-        crate::atomic::write(path, bytes)
+        if lasts {
+            crate::atomic::write(path, bytes)
+        } else {
+            crate::atomic::write_checked(path, bytes)
+        }
     }
 }
 
@@ -419,7 +450,7 @@ pub(crate) fn remove(project: &Path, path: &Path) -> Result<(), TexeError> {
     }
     #[cfg(target_os = "linux")]
     let result = (|| {
-        let (directory, name) = parent_directory(project, path, false)?;
+        let (directory, name) = parent_directory(project, path, None)?;
         let sync = || {
             if is_replaceable(project, path) {
                 Ok(())
@@ -445,6 +476,32 @@ pub(crate) fn remove(project: &Path, path: &Path) -> Result<(), TexeError> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_a_build_makes_again_does_not_wait_for_the_disk() {
+        let root = Path::new("/paper");
+        let again = |path: &str| super::is_replaceable(root, &root.join(path));
+        for path in [
+            "main.pdf",
+            "main.synctex.gz",
+            ".texe/build/build-state.json",
+            ".texe/recovery/last-build/main.pdf",
+        ] {
+            assert!(again(path), "{path}");
+        }
+        for path in [
+            "texe.lock",
+            "main.tex",
+            "figures/plot.pdf",
+            ".texe/recovery/0a1b-main.pdf",
+        ] {
+            assert!(!again(path), "{path}");
+        }
+        assert!(!super::is_replaceable(
+            root,
+            Path::new("/elsewhere/main.pdf")
+        ));
+    }
 
     #[test]
     fn parent_reads_reject_symlinks_hardlinks_oversize_and_parent_aliases() {

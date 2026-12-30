@@ -58,6 +58,41 @@ pub(crate) fn suite(suite_bin: Option<&Path>, selected_output: Option<&Path>) ->
     Ok(())
 }
 
+/// The code comes from the texe that is going to run it, so both have the same
+/// Wasmtime with the same settings.
+pub(crate) fn engine(suite_bin: &Path, output: &Path) -> Result<()> {
+    let scratch = crate::command::ScratchDir::new("engine")?;
+    let (home, paper) = (scratch.path().join("home"), scratch.path().join("paper"));
+    fs::create_dir_all(&paper)?;
+    fs::write(
+        paper.join("texe.toml"),
+        "schema = \"texe.project/v1\"\n[project]\nentry = \"main.tex\"\n[toolchain]\n\
+         engine = \"shipout\"\n",
+    )?;
+    fs::write(
+        paper.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nText\n\\end{document}\n",
+    )?;
+    let texe = fs::canonicalize(suite_bin.join(executable_name("texe")))?;
+    run(Command::new(texe)
+        .args(["build", "--yes"])
+        .current_dir(&paper)
+        .env("TEXE_HOME", &home))?;
+    fs::create_dir_all(output)?;
+    for entry in fs::read_dir(home.join("shipout/compiled"))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let mut encoder =
+            xz2::write::XzEncoder::new(File::create(output.join(format!("{name}.xz")))?, 6);
+        std::io::copy(&mut File::open(entry.path())?, &mut encoder)?;
+        println!(
+            "wrote {name}.xz, {} bytes",
+            encoder.finish()?.metadata()?.len()
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn deb(suite_bin: &Path, output: &Path, version: &str) -> Result<()> {
     require(suite_bin.is_dir(), "--suite-bin must be a directory")?;
     for binary in BINARIES {

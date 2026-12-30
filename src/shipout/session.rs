@@ -11,15 +11,11 @@ use serde::Deserialize;
 use wasmtime::{AsContextMut as _, Caller, Instance, Linker, Memory, Store, Table};
 
 use super::module::{Module, WASM_STACK};
+use super::parts::Part;
 use super::records::{self, Record};
-use super::{Files, Index, LOADED, Shipout};
+use super::{LOADED, Shipout};
 use crate::TexeError;
 use crate::diagnostics::Diagnostic;
-
-/// How many parts of the packages come at the same time.
-const DOWNLOADS: usize = 8;
-/// How many bytes of the packages stay in memory for files that are read again.
-const KEPT: usize = 64 * 1024 * 1024;
 
 /// What a piece of a result is, as in Shipout's `next/browser/src/host.rs`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,6 +27,7 @@ enum Kind {
     Presentation = 4,
     State = 5,
     Panic = 6,
+    SourceMap = 7,
 }
 
 /// Finds a file that is neither in the paper nor in Shipout.
@@ -45,10 +42,13 @@ pub(crate) struct Request<'a> {
     /// Seconds since 1970, for `\today` and the PDF.
     pub(crate) time: u64,
     pub(crate) presentation: bool,
+    pub(crate) source_map: bool,
     /// The files that the last version did not have in this way.
     pub(crate) changed: Vec<(String, Vec<u8>)>,
     pub(crate) removed: Vec<String>,
     pub(crate) find: Find,
+    /// Do not access the network.
+    pub(crate) offline: bool,
     /// How long the build may take.
     pub(crate) limit: Option<Duration>,
 }
@@ -61,10 +61,14 @@ pub(crate) struct Output {
     /// As a `.synctex.gz` file.
     pub(crate) synctex: Vec<u8>,
     pub(crate) presentation: Vec<u8>,
+    /// Which characters of the sources each word is of, as compressed JSON.
+    pub(crate) source_map: Vec<u8>,
     /// What the next session should get, if it is not the same as before.
     pub(crate) state: Vec<u8>,
     pub(crate) passes: usize,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// How much memory the session has now.
+    pub(crate) memory: usize,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +116,7 @@ impl Waiting {
 struct Version {
     request: Vec<u8>,
     find: Find,
+    offline: bool,
 }
 
 fn request(list: &[Record<'_>]) -> Vec<u8> {
@@ -175,12 +180,17 @@ impl Session {
         let (versions, next) = channel();
         let (sender, results) = channel();
         let waiting = Arc::new(Mutex::default());
-        let parts = Parts::new(shipout.index.clone(), shipout.files.clone(), &waiting);
+        let wanted = Wanted {
+            shipout: shipout.clone(),
+            offline: true,
+            coming: HashMap::new(),
+            waiting: waiting.clone(),
+        };
         std::thread::Builder::new()
             .name("shipout".into())
             .stack_size(2 * WASM_STACK)
             .spawn(move || {
-                let error = run(&shipout, first, next, sender.clone(), parts);
+                let error = run(&shipout, first, next, sender.clone(), wanted);
                 let _ = sender.send(Err(error));
             })
             .map_err(|source| TexeError::Io {
@@ -198,12 +208,16 @@ impl Session {
     pub(crate) fn build(&mut self, version: Request<'_>) -> Result<Output, TexeError> {
         let calendar = calendar(version.time);
         let presentation = version.presentation.to_string();
+        let source_map = version.source_map.to_string();
+        // For programs that do not know the map, which says more.
+        let synctex = (!version.source_map).to_string();
         let mut list = vec![
             (b'o', &b"main"[..], version.main.as_bytes()),
             (b'o', b"engine", version.engine.as_bytes()),
             (b'o', b"date", calendar.as_bytes()),
-            (b'o', b"synctex", b"true"),
+            (b'o', b"synctex", synctex.as_bytes()),
             (b'o', b"presentation", presentation.as_bytes()),
+            (b'o', b"sourceMap", source_map.as_bytes()),
         ];
         let removed = version.removed.iter();
         list.extend(removed.map(|name| (b'd', name.as_bytes(), &b""[..])));
@@ -211,9 +225,13 @@ impl Session {
         list.extend(changed.map(|(name, contents)| (b'w', name.as_bytes(), &contents[..])));
         let ended = || TexeError::Build("the session of Shipout has ended".into());
         let request = request(&list);
-        let find = version.find;
+        let (find, offline) = (version.find, version.offline);
         self.versions
-            .send(Version { request, find })
+            .send(Version {
+                request,
+                find,
+                offline,
+            })
             .map_err(|_| ended())?;
         let Some(limit) = version.limit else {
             return self.results.recv().map_err(|_| ended())?;
@@ -238,84 +256,47 @@ impl Session {
     }
 }
 
-/// The parts of the packages and fonts that a session needs.
-struct Parts {
-    index: Arc<Index>,
-    files: Arc<Files>,
-    here: HashMap<usize, Arc<Vec<u8>>>,
-    size: usize,
-    coming: HashMap<usize, Receiver<Result<Vec<u8>, TexeError>>>,
-    queue: Option<Sender<Job>>,
+/// The parts of the packages and fonts that a session has asked for.
+struct Wanted {
+    shipout: Arc<Shipout>,
+    /// Do not access the network for this version.
+    offline: bool,
+    coming: HashMap<usize, Receiver<Part>>,
     waiting: Arc<Mutex<Waiting>>,
 }
 
-struct Job {
-    sha256: String,
-    done: Sender<Result<Vec<u8>, TexeError>>,
-}
-
-impl Parts {
-    fn new(index: Arc<Index>, files: Arc<Files>, waiting: &Arc<Mutex<Waiting>>) -> Self {
-        Self {
-            waiting: waiting.clone(),
-            index,
-            files,
-            here: HashMap::new(),
-            size: 0,
-            coming: HashMap::new(),
-            queue: None,
-        }
-    }
-
-    /// Threads that work until this is gone.
-    fn queue(&mut self) -> &Sender<Job> {
-        self.queue.get_or_insert_with(|| {
-            let (sender, jobs) = channel::<Job>();
-            let jobs = Arc::new(Mutex::new(jobs));
-            for _ in 0..DOWNLOADS {
-                let (jobs, files) = (jobs.clone(), self.files.clone());
-                std::thread::spawn(move || {
-                    let next = || jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
-                    while let Ok(Job { sha256, done }) = next() {
-                        let _ = done.send(files.get(&sha256));
-                    }
-                });
-            }
-            sender
-        })
+impl Wanted {
+    /// The answers for one version do not count for the next, which may have a
+    /// network.
+    fn begin(&mut self, offline: bool) {
+        self.coming.clear();
+        self.offline = offline;
     }
 
     /// Begin to get a part that the module is going to read.
     fn expect(&mut self, part: usize) {
-        if self.here.contains_key(&part) || self.coming.contains_key(&part) {
-            return;
-        }
-        if let Some((sha256, _)) = self.index.part(part) {
-            let (done, result) = channel();
-            if self.queue().send(Job { sha256, done }).is_ok() {
-                self.coming.insert(part, result);
-            }
+        if !self.coming.contains_key(&part)
+            && let Some((sha256, _)) = self.shipout.index.part(part)
+            && self.shipout.parts.kept(&sha256).is_none()
+        {
+            let result = self.shipout.parts.begin(&sha256, self.offline);
+            self.coming.insert(part, result);
         }
     }
 
-    fn get(&mut self, part: usize) -> Result<Arc<Vec<u8>>, TexeError> {
-        if let Some(bytes) = self.here.get(&part) {
-            return Ok(bytes.clone());
+    fn get(&mut self, part: usize) -> Part {
+        let absent =
+            || TexeError::Toolchain("Shipout asks for a part that it does not have".into());
+        let (sha256, _) = self.shipout.index.part(part).ok_or_else(absent)?;
+        if let Some(bytes) = self.shipout.parts.kept(&sha256) {
+            self.coming.remove(&part);
+            return Ok(bytes);
         }
         self.expect(part);
         Waiting::begin(&self.waiting);
         let result = self.coming.remove(&part).and_then(|part| part.recv().ok());
         Waiting::end(&self.waiting);
-        let absent =
-            || TexeError::Toolchain("Shipout asks for a part that it does not have".into());
-        let bytes = Arc::new(result.ok_or_else(absent)??);
-        if self.size + bytes.len() > KEPT {
-            self.here.clear();
-            self.size = 0;
-        }
-        self.size += bytes.len();
-        self.here.insert(part, bytes.clone());
-        Ok(bytes)
+        result.ok_or_else(absent)?
     }
 }
 
@@ -328,7 +309,7 @@ struct Host {
     /// What the module gets with its next `take`.
     answer: Vec<u8>,
     pieces: HashMap<u32, Vec<u8>>,
-    parts: Parts,
+    wanted: Wanted,
     /// Why the module cannot go on.
     failure: Option<TexeError>,
     instance: Option<Instance>,
@@ -352,10 +333,11 @@ impl Host {
         }
         let version = self.versions.recv().ok()?;
         self.find = Some(version.find);
+        self.wanted.begin(version.offline);
         Some(version.request)
     }
 
-    fn give(&mut self, kind: u32, piece: Vec<u8>) {
+    fn give(&mut self, kind: u32, piece: Vec<u8>, memory: usize) {
         if kind == Kind::Panic as u32 {
             let text = String::from_utf8_lossy(&piece);
             self.failure = Some(TexeError::Build(format!("Shipout has crashed: {text}")));
@@ -366,7 +348,9 @@ impl Host {
                 log: take(Kind::Log),
                 synctex: take(Kind::Synctex),
                 presentation: take(Kind::Presentation),
+                source_map: take(Kind::SourceMap),
                 state: take(Kind::State),
+                memory,
                 ..Output::default()
             };
             let end = serde_json::from_slice(&piece).map_err(|source| TexeError::Json {
@@ -391,7 +375,7 @@ fn run(
     first: Vec<u8>,
     versions: Receiver<Version>,
     results: Sender<Result<Output, TexeError>>,
-    parts: Parts,
+    wanted: Wanted,
 ) -> TexeError {
     let host = Host {
         first: Some(first),
@@ -400,7 +384,7 @@ fn run(
         find: None,
         answer: Vec::new(),
         pieces: HashMap::new(),
-        parts,
+        wanted,
         failure: None,
         instance: None,
         memory: None,
@@ -409,6 +393,10 @@ fn run(
     let mut store = Store::new(&shipout.module.engine, host);
     store.set_epoch_deadline(1);
     let ended = serve(&shipout.module, &mut store);
+    // The module says in its own way that somebody has interrupted it.
+    if STOPPED.load(Ordering::SeqCst) {
+        return stopped();
+    }
     let failure = store.data_mut().failure.take();
     failure.unwrap_or_else(|| {
         TexeError::Build(match ended {
@@ -450,7 +438,7 @@ fn write_memory(caller: &mut Caller<'_, Host>, place: i32, bytes: &[u8]) -> wasm
 /// The bytes of a part. An error of theirs is the reason why the session ends.
 fn part(caller: &mut Caller<'_, Host>, part: i32) -> wasmtime::Result<Arc<Vec<u8>>> {
     let host = caller.data_mut();
-    host.parts.get(at(part)).map_err(|error| {
+    host.wanted.get(at(part)).map_err(|error| {
         let text = error.to_string();
         host.failure = Some(error);
         wasmtime::Error::msg(text)
@@ -507,14 +495,16 @@ fn host_functions(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         |mut caller: Caller<'_, Host>, number: i32| part(&mut caller, number).map(drop),
     )?;
     linker.func_wrap(HOST, "expect", |mut caller: Caller<'_, Host>, part: i32| {
-        caller.data_mut().parts.expect(at(part));
+        caller.data_mut().wanted.expect(at(part));
     })?;
     linker.func_wrap(
         HOST,
         "give",
         |mut caller: Caller<'_, Host>, kind: i32, place: i32, size: i32| {
             let piece = read_memory(&caller, place, size)?;
-            caller.data_mut().give(kind.cast_unsigned(), piece);
+            let memory = caller.data().memory;
+            let memory = memory.map_or(0, |memory| memory.data_size(&caller));
+            caller.data_mut().give(kind.cast_unsigned(), piece, memory);
             wasmtime::Result::Ok(())
         },
     )?;

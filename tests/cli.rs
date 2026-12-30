@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 #[path = "support/schemas.rs"]
 mod schemas;
@@ -345,6 +346,32 @@ fn slides_are_refused_for_other_engines_before_anything_is_downloaded() {
             .as_str()
             .is_some_and(|message| message.contains("does not work with the engine"))
     );
+
+    // An editor does not know the engine, and gets the PDF without them.
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_texe"))
+        .arg("serve")
+        .env("TEXE_HOME", directory.path().join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("texe starts");
+    let project = directory.path().join("talk");
+    let request = serde_json::json!({
+        "id": 1, "project": project, "offline": true, "presentation": true
+    });
+    let mut requests = serve.stdin.take().expect("its input");
+    writeln!(requests, "{request}").expect("a request");
+    let mut answer = String::new();
+    BufReader::new(serve.stdout.take().expect("its output"))
+        .read_line(&mut answer)
+        .expect("an answer");
+    drop(requests);
+    assert!(serve.wait().expect("it ends").success());
+    let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
+    // TeX Live is not here.
+    assert_eq!(answer["event"], "build-failed");
+    assert_ne!(answer["error"]["error"]["category"], "usage", "{answer:#}");
 }
 
 #[test]

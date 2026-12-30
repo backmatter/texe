@@ -456,8 +456,8 @@ fn publishes_only_the_final_artifact_at_the_project_root() {
     let sync = encoder.finish().unwrap();
     fs::write(internal.with_extension("synctex.gz"), &sync).expect("internal SyncTeX");
 
-    let published =
-        publish_artifact(directory.path(), &internal, b"new lock").expect("artifact is published");
+    let published = publish_artifact(directory.path(), &internal, b"new lock", &[])
+        .expect("artifact is published");
 
     assert_eq!(published.artifact, directory.path().join("main.pdf"));
     assert_eq!(
@@ -487,7 +487,7 @@ fn publication_failure_preserves_the_previous_pdf_and_lock() {
     fs::write(root.join("main.pdf"), b"old PDF").expect("previous PDF");
     fs::write(root.join("texe.lock"), b"old lock").expect("previous lock");
     fs::create_dir(root.join("main.synctex.gz")).expect("blocked SyncTeX destination");
-    assert!(publish_artifact(root, &internal, b"new lock").is_err());
+    assert!(publish_artifact(root, &internal, b"new lock", &[]).is_err());
     assert_eq!(fs::read(root.join("main.pdf")).expect("PDF"), b"old PDF");
     assert_eq!(fs::read(root.join("texe.lock")).expect("lock"), b"old lock");
     assert!(internal.is_file());
@@ -505,7 +505,7 @@ fn publication_removes_stale_synctex_when_the_engine_did_not_produce_it() {
     )
     .expect("PDF");
     fs::write(root.join("main.synctex.gz"), b"stale sync").expect("old SyncTeX");
-    let published = publish_artifact(root, &internal, b"new lock").expect("publish");
+    let published = publish_artifact(root, &internal, b"new lock", &[]).expect("publish");
     assert!(published.synctex.is_none());
     assert!(!root.join("main.synctex.gz").exists());
     assert_eq!(fs::read(root.join("texe.lock")).expect("lock"), b"new lock");
@@ -831,7 +831,7 @@ fn changed_and_reverted_render_inputs_keep_the_previous_pdf_and_retry_publicatio
     let called = std::cell::Cell::new(false);
     let error = super::publish_if_sources_unchanged(root, &manifest, &rendered, || {
         called.set(true);
-        publish_artifact(root, &internal, b"new lock")
+        publish_artifact(root, &internal, b"new lock", &[])
     })
     .unwrap_err();
     assert!(matches!(error, crate::TexeError::SourcesChanged));
@@ -856,7 +856,7 @@ fn changed_and_reverted_render_inputs_keep_the_previous_pdf_and_retry_publicatio
     let retry_pdf = super::artifact::pdf_fixture("fresh original source render");
     fs::write(&internal, &retry_pdf).unwrap();
     super::publish_if_sources_unchanged(root, &manifest, &stable, || {
-        publish_artifact(root, &internal, b"new lock")
+        publish_artifact(root, &internal, b"new lock", &[])
     })
     .unwrap();
     assert_eq!(fs::read(root.join("main.pdf")).unwrap(), retry_pdf);

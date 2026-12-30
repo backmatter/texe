@@ -67,3 +67,15 @@ runs:
     - name: Build xtask
       shell: bash
       run: cargo build --package xtask --locked
+
+    # Compiling the engine takes a minute of processor time. Only the release does
+    # it, and not every computer that texe comes to.
+    - name: Build texe with its compiled engine
+      if: inputs.profile == 'release'
+      shell: bash
+      run: |
+        cargo xtask package engine --suite-bin suite target/engine
+        suffix=""
+        if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
+        TEXE_ENGINE_CODE=target/engine cargo build --release --package texe --locked
+        cp "target/release/texe$suffix" suite/

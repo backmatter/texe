@@ -88,10 +88,18 @@ impl Capabilities {
 pub(crate) struct PackageEnvironment {
     pub(crate) schema: String,
     pub(crate) fingerprint: String,
+    pub(crate) packages: Option<Vec<serde::de::IgnoredAny>>,
     #[serde(default)]
     pub(crate) font_maps: Vec<String>,
     #[serde(default)]
     pub(crate) languages: Vec<LockedLanguage>,
+}
+
+impl PackageEnvironment {
+    /// Whether the lock names no package at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.packages.as_ref().is_some_and(Vec::is_empty)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -830,6 +838,9 @@ fn lock_arguments(
             format!("{base}/tlpkg/texlive.tlpdb.xz").into(),
             "--tlpdb-sha256".into(),
             digest.trim_start_matches("sha256:").into(),
+            // A paper that Shipout has everything for needs no registry then.
+            "--tlpdb-release".into(),
+            crate::toolchain::registry_release(&toolchain.identity)?.into(),
         ]);
     } else if manifest.packages.remote {
         arguments.push(OsString::from("--remote"));
@@ -1273,7 +1284,8 @@ fn command_suite_fingerprint(
     Ok(format!("sha256:{}", hex::encode(hasher.finalize())))
 }
 
-fn sha256(path: &Path) -> Result<String, TexeError> {
+/// The SHA-256 of a file, which can be large.
+pub(crate) fn sha256(path: &Path) -> Result<String, TexeError> {
     let error = |source| TexeError::Io {
         path: path.to_path_buf(),
         source,

@@ -27,14 +27,16 @@ use crate::build::fidelity::RegistryMisses;
 use crate::build::filesystem::job_stem;
 use crate::build::generated;
 use crate::build::process::{self, is_protected_build};
-use crate::build::{BuildContext, BuildState, MAX_CONVERGENCE_ROUNDS, not_converged, synctex};
+use crate::build::{
+    BuildContext, BuildState, MAX_CONVERGENCE_ROUNDS, Made, not_converged, synctex,
+};
 use crate::compiler_sandbox;
 use crate::config::ProjectManifest;
 use crate::diagnostics::{self, Diagnostic, Failure, Severity};
 use crate::package::{Convergence, PackageEnvironment, ReconcileRequest};
 use crate::progress::PhaseKind;
 use crate::shipout::{Request, Session, auxiliary_file};
-use crate::toolchain::ensure_bundled_biber;
+use crate::toolchain::{ensure_bundled_biber, registry_may_have};
 use packages::{Answers, Packages};
 use sources::{Source, Sources, Stamp};
 
@@ -53,8 +55,25 @@ fn is_package_file(name: &str) -> bool {
 
 /// The session of the last build.
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
-/// What the last complete build has established about the packages.
-static PREPARED: Mutex<Option<PreparedBuild>> = Mutex::new(None);
+/// A session with more memory than this costs more than a new one.
+const MOST_MEMORY: usize = 512 * 1024 * 1024;
+
+/// Give back the memory of the last build. The next one begins with what it has
+/// left on the disk.
+pub(crate) fn forget_session() {
+    *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    PREPARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    crate::shipout::unload();
+}
+
+/// What the last complete build of each paper has established about its
+/// packages, with the paper of the last one at the end.
+static PREPARED: Mutex<Vec<PreparedBuild>> = Mutex::new(Vec::new());
+/// Nobody goes back and forth between more papers than this.
+const MOST_PREPARED: usize = 16;
 
 struct Running {
     key: String,
@@ -67,21 +86,23 @@ struct Running {
 /// An edit goes straight to the session while `texe.toml`, `texe.lock` and
 /// Shipout are the same: the session says itself if it lacks a file.
 #[derive(Clone)]
-pub(super) struct PreparedBuild {
+struct PreparedBuild {
+    /// Another project can have the same lock, and other files in its tree.
+    project_root: PathBuf,
     manifest: ProjectManifest,
     toolchain_fingerprint: String,
     environment: PackageEnvironment,
+    /// The tree with those packages, which papers on a server share.
+    texmf: PathBuf,
+    has_packages: bool,
     project_lock: Vec<u8>,
 }
 
-impl PreparedBuild {
-    pub(super) fn environment_fingerprint(&self) -> &str {
-        &self.environment.fingerprint
-    }
-
-    pub(super) fn project_lock(&self) -> &[u8] {
-        &self.project_lock
-    }
+/// The files of the paper at one moment.
+pub(super) struct Seen {
+    sources: Sources,
+    /// Another one after every change of a file.
+    pub(super) stamp: String,
 }
 
 /// What a finished build has made.
@@ -106,6 +127,19 @@ fn lacks_packages(mut failure: Box<Failure>, names: &BTreeSet<String>) -> TexeEr
         ),
         paper: Some(failure),
     }
+}
+
+/// The rest of the paper is right without Biber, so there is a PDF.
+fn without_biber(mut found: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    // The package only knows that somebody should run it.
+    found.retain(|one| !one.message.contains("run Biber"));
+    let message = "the bibliography is not up to date: it needs Biber, and a protected build \
+                   only runs programs on Linux x86-64";
+    let warning = Diagnostic::warning("bibliography-not-made", message);
+    let help = "load biblatex with `backend=bibtex`, or build without `--protected` if you \
+                trust this paper";
+    found.insert(0, warning.help(help));
+    found
 }
 
 enum Settled {
@@ -190,15 +224,22 @@ impl BuildContext<'_> {
     pub(super) fn build_edit(
         &self,
         project_lock: Option<&[u8]>,
-    ) -> Result<Option<(PreparedBuild, Built, [usize; 2])>, TexeError> {
+    ) -> Result<Option<Made>, TexeError> {
         let prepared = PREPARED.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(prepared) = prepared.clone().filter(|prepared| {
+        let mut papers = prepared.iter();
+        let own = papers.find(|prepared| prepared.project_root == self.project_root);
+        let own = own.cloned();
+        drop(prepared);
+        let Some(prepared) = own.filter(|prepared| {
             project_lock == Some(&*prepared.project_lock)
                 && prepared.manifest == *self.manifest
                 && prepared.toolchain_fingerprint == self.toolchain.identity.fingerprint
+                // `texe clean` takes the packages away.
+                && prepared.has_packages == super::has_packages(&prepared.texmf)
         }) else {
             return Ok(None);
         };
+        self.texmf.borrow_mut().clone_from(&prepared.texmf);
         let misses = RegistryMisses::read(
             &self.registry_misses_path,
             &super::locked_registry(&self.lock),
@@ -221,15 +262,23 @@ impl BuildContext<'_> {
         let Settled::Built(built) = settled else {
             return Ok(None);
         };
-        if bibliography.runs() > 0 {
-            let cache = auxiliary::AuxiliaryCache::from_entries(
-                &key,
-                bibliography.cache_entries(),
-                cache.index,
-            );
-            auxiliary::write(&self.auxiliary_cache_path, &cache)?;
-        }
-        Ok(Some((prepared, built, [passes, bibliography.runs()])))
+        let bibliography_runs = bibliography.runs();
+        let auxiliary_cache = (bibliography_runs > 0).then(|| {
+            let entries = bibliography.cache_entries();
+            auxiliary::AuxiliaryCache::from_entries(&key, entries, cache.index)
+        });
+        Ok(Some(Made {
+            artifact: built.artifact,
+            diagnostics: built.diagnostics,
+            wrong_output: Vec::new(),
+            environment: prepared.environment,
+            project_lock: prepared.project_lock,
+            auxiliary_cache,
+            engine_passes: passes,
+            convergence_rounds: 0,
+            bibliography_runs,
+            index_runs: 0,
+        }))
     }
 
     /// Remember what a complete build has established.
@@ -239,10 +288,17 @@ impl BuildContext<'_> {
         project_lock: &[u8],
     ) {
         let mut prepared = PREPARED.lock().unwrap_or_else(PoisonError::into_inner);
-        *prepared = Some(PreparedBuild {
+        prepared.retain(|prepared| prepared.project_root != self.project_root);
+        if prepared.len() == MOST_PREPARED {
+            prepared.remove(0);
+        }
+        prepared.push(PreparedBuild {
+            project_root: self.project_root.to_owned(),
             manifest: self.manifest.clone(),
             toolchain_fingerprint: self.toolchain.identity.fingerprint.clone(),
             environment: environment.clone(),
+            texmf: self.texmf(),
+            has_packages: super::has_packages(&self.texmf()),
             project_lock: project_lock.to_vec(),
         });
     }
@@ -258,8 +314,10 @@ impl BuildContext<'_> {
                     .phase(PhaseKind::EngineFinal, "compiling with Shipout", || {
                         self.compile(&stem, course)
                     })?;
-            let known = &course.misses.files;
-            let unknown: BTreeSet<_> = missing.difference(known).cloned().collect();
+            let misses = course.misses;
+            let mut unknown: BTreeSet<_> = missing.difference(&misses.files).cloned().collect();
+            unknown
+                .retain(|name| is_package_file(name) || registry_may_have(&misses.registry, name));
             if !course.frozen && !unknown.is_empty() {
                 return Ok(Settled::Lacks(unknown));
             }
@@ -282,6 +340,9 @@ impl BuildContext<'_> {
             if rounds <= MOST_BIBER_RUNS && self.run_biber(&stem, course.bibliography)? {
                 continue;
             }
+            if self.lacks_biber(&stem) {
+                found = without_biber(found);
+            }
             let artifact = self.output_dir.join(format!("{stem}.pdf"));
             if has_no_pages(&found) || !artifact.is_file() {
                 return Err(self.no_pages(&log, &found));
@@ -300,7 +361,7 @@ impl BuildContext<'_> {
         stem: &str,
         course: &mut Course<'_>,
     ) -> Result<(Vec<Diagnostic>, BTreeSet<String>), TexeError> {
-        let mut sources = self.sources()?;
+        let mut sources = self.seen()?.sources.clone();
         self.add_bibliography(&mut sources, stem);
         let main = self.main_name();
         let key = [
@@ -308,6 +369,8 @@ impl BuildContext<'_> {
             &main,
             &self.toolchain.identity.fingerprint,
             &course.environment.fingerprint,
+            // What a session may read.
+            if self.confined() { "confined" } else { "" },
         ]
         .join("\n");
         let mut slot = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -351,17 +414,21 @@ impl BuildContext<'_> {
             engine: mode.unwrap_or("auto"),
             time: self.timestamp.effective,
             presentation: self.presentation,
+            source_map: self.source_map,
             changed,
             removed,
             find: Arc::new(move |name| answers.find(name)),
+            offline: self.toolchain.offline,
             limit,
         });
         let output = match output {
             Ok(output) => output,
             Err(error) => {
                 // What the last session has kept may be the reason, and the next
-                // build works without it.
-                let _ = generated::remove(self.project_root, &self.state_file());
+                // build works without it. It is not if somebody has stopped this.
+                if !process::is_stopped() {
+                    let _ = generated::remove(self.project_root, &self.state_file());
+                }
                 return Err(error);
             }
         };
@@ -371,7 +438,8 @@ impl BuildContext<'_> {
         running.given = now;
         let missing = running.answers.missing();
         let paths = running.answers.clone();
-        *slot = Some(running);
+        self.has_read_elsewhere.set(paths.are_from_elsewhere());
+        *slot = (output.memory <= MOST_MEMORY).then_some(running);
         drop(slot);
 
         *course.passes += output.passes;
@@ -387,6 +455,7 @@ impl BuildContext<'_> {
             ("log", &output.log),
             ("synctex.gz", &synctex),
             ("presentation.json", &output.presentation),
+            ("source-map.json.gz", &output.source_map),
         ] {
             let path = self.output_dir.join(format!("{stem}.{end}"));
             if bytes.is_empty() {
@@ -488,6 +557,11 @@ impl BuildContext<'_> {
         log.contains(&format!("{stem}.bcf"))
     }
 
+    /// Whether the paper needs Biber, which this build may not run.
+    fn lacks_biber(&self, stem: &str) -> bool {
+        self.confined() && !compiler_sandbox::IS_SUPPORTED && self.asks_for_biber(stem)
+    }
+
     /// Run Biber if the paper asks for it. Shipout makes all other
     /// bibliographies itself. Returns whether there is another one now.
     fn run_biber(&self, stem: &str, state: &mut ProcessorState) -> Result<bool, TexeError> {
@@ -496,20 +570,12 @@ impl BuildContext<'_> {
         if !file("bcf").is_file() || !self.asks_for_biber(stem) {
             return Ok(false);
         }
-        if self.confined() && !compiler_sandbox::IS_SUPPORTED {
+        if self.lacks_biber(stem) {
             // The program is all that a later build could need of this one.
             if self.only_fetches {
                 ensure_bundled_biber(self.toolchain.verification, self.toolchain.offline)?;
-                return Ok(false);
             }
-            return Err(TexeError::Stage {
-                message: "this paper needs Biber, and a protected build only runs programs on \
-                          Linux x86-64"
-                    .into(),
-                action: "build without `--protected` if you trust this paper, or load biblatex \
-                         with `backend=bibtex`"
-                    .into(),
-            });
+            return Ok(false);
         }
         let read = || generated::read_local(&file("bbl"), generated::MAX_ARTIFACT).ok();
         let before = read();
@@ -534,9 +600,17 @@ impl BuildContext<'_> {
         state: &mut BuildState,
         names: &BTreeSet<String>,
     ) -> Result<Convergence, TexeError> {
-        let found = self
-            .progress
-            .phase(PhaseKind::Package, "looking for more packages", || {
+        let registry = &state.languages.registry_misses.registry;
+        let in_registry: BTreeSet<_> = names
+            .iter()
+            .filter(|name| registry_may_have(registry, name))
+            .cloned()
+            .collect();
+        let found = if in_registry.is_empty() {
+            Convergence::Stable
+        } else {
+            let label = "looking for more packages";
+            self.progress.phase(PhaseKind::Package, label, || {
                 let request = ReconcileRequest {
                     project_root: self.project_root,
                     manifest: self.manifest,
@@ -546,8 +620,9 @@ impl BuildContext<'_> {
                     frozen: false,
                     progress: &self.progress,
                 };
-                self.tools.require_known(&request, names)
-            })?;
+                self.tools.require_known(&request, &in_registry)
+            })?
+        };
         if found == Convergence::Changed {
             return Ok(found);
         }
@@ -562,37 +637,47 @@ impl BuildContext<'_> {
         Ok(Convergence::Stable)
     }
 
-    /// What changes with every file that Shipout could read. pqty only finds the
-    /// ones that a paper names in the usual ways, and TeX tells of no other.
-    pub(super) fn stamp_of_sources(&self) -> Result<Option<String>, TexeError> {
-        if self.toolchain.engine != "shipout" {
-            return Ok(None);
+    /// The files of the paper when this build began. It is of this version, so
+    /// it only looks once.
+    pub(super) fn seen(&self) -> Result<&Seen, TexeError> {
+        if let Some(seen) = self.seen.get() {
+            return Ok(seen);
         }
+        let seen = self.look_at_sources()?;
+        Ok(self.seen.get_or_init(|| seen))
+    }
+
+    /// The files of the paper now. The stamp covers every file that Shipout could
+    /// read: pqty only finds those that a paper names in the usual ways, and TeX
+    /// tells of no other.
+    pub(super) fn look_at_sources(&self) -> Result<Seen, TexeError> {
+        let sources = self.sources()?;
         let mut hasher = Sha256::new();
-        for (name, source) in self.sources()? {
-            hasher.update(format!("{name}\0{:?}\0", source.stamp));
+        for (name, source) in &sources {
+            // Texe writes this itself, and compares all of it.
+            if name != crate::lockfile::LOCK_NAME {
+                hasher.update(format!("{name}\0{:?}\0", source.stamp));
+            }
         }
-        Ok(Some(hex::encode(hasher.finalize())))
+        let stamp = hex::encode(hasher.finalize());
+        Ok(Seen { sources, stamp })
     }
+}
 
-    /// Whether the last build has read files from beside the project, which
-    /// nobody looks at before the next one.
-    pub(super) fn has_read_elsewhere(&self) -> bool {
-        let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        let answers = running.as_ref().map(|running| &running.answers);
-        self.toolchain.engine == "shipout" && answers.is_some_and(|one| one.are_from_elsewhere())
-    }
+#[cfg(test)]
+mod tests {
+    use super::{Diagnostic, without_biber};
 
-    /// The slides that this build has made beside its own PDF.
-    pub(super) fn written_presentation(&self) -> Result<Option<PathBuf>, TexeError> {
-        if !self.presentation {
-            return Ok(None);
-        }
-        let stem = job_stem(&self.manifest.project.entry)?;
-        let path = self.output_dir.join(format!("{stem}.presentation.json"));
-        if !path.is_file() {
-            return Err(TexeError::Build("Shipout produced no slides".into()));
-        }
-        Ok(Some(path))
+    #[test]
+    fn a_paper_without_biber_says_what_to_do() {
+        let found = vec![
+            Diagnostic::warning("latex-warning", "Please (re)run Biber on the file main"),
+            Diagnostic::warning("undefined-citation", "there is no entry `a`"),
+        ];
+        let codes: Vec<_> = without_biber(found)
+            .into_iter()
+            .map(|one| one.code)
+            .collect();
+        assert_eq!(codes, ["bibliography-not-made", "undefined-citation"]);
     }
 }

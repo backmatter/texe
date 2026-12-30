@@ -11,6 +11,7 @@ mod doctor;
 mod maintenance;
 mod output;
 mod project;
+mod serve_command;
 mod setup;
 mod watch_command;
 
@@ -20,6 +21,7 @@ use maintenance::{run_clean, run_storage};
 use output::print_json;
 pub(crate) use output::{human_bytes, human_count};
 use project::load_project;
+use serve_command::run_serve;
 use setup::{run_bare, run_init};
 use watch_command::run_watch;
 
@@ -112,6 +114,7 @@ fn run_command(command: Command, presentation: ux::Presentation) -> Result<(), T
         } => build_command::run_fetch(project.as_deref(), frozen, offline, presentation),
         Command::Build(args) => run_build_command(&args, presentation),
         Command::Watch(args) => run_watch_command(&args, presentation),
+        Command::Serve => run_serve(),
         Command::Editor(args) => run_editor_command(&args, presentation),
         Command::Storage { project } => run_storage(project.as_deref(), presentation),
     }
@@ -181,7 +184,9 @@ fn run_build_command(args: &BuildArgs, presentation: ux::Presentation) -> Result
             force: args.force,
             offline: args.offline,
             strict: args.strict,
+            while_writing: false,
             presentation: args.presentation,
+            source_map: false,
         },
         args.verify_toolchain,
         presentation,
@@ -294,12 +299,14 @@ mod tests {
             engine: "pdflatex".to_string(),
             artifact: PathBuf::from("/paper/main.pdf"),
             presentation: None,
+            source_map: None,
             engine_passes: 1,
             bibliography_runs: 0,
             index_runs: 0,
             convergence_rounds: 0,
             environment_fingerprint: "sha256:test".to_string(),
             cached: false,
+            sources_changed: false,
             duration_millis: 120,
             warning_count: 0,
             diagnostics: Vec::new(),
