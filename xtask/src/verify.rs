@@ -1278,12 +1278,23 @@ impl SuiteBinaries {
     }
 
     pub(crate) fn install(&self, destination: &Path) -> Result<()> {
-        copy_file(&self.texe, &destination.join(executable_name("texe")))?;
-        copy_file(&self.pqty, &destination.join(executable_name("pqty")))?;
-        copy_file(
-            &self.pqty_fls,
-            &destination.join(executable_name("pqty-fls")),
-        )?;
+        for (name, source) in [
+            ("texe", &self.texe),
+            ("pqty", &self.pqty),
+            ("pqty-fls", &self.pqty_fls),
+        ] {
+            let program = destination.join(executable_name(name));
+            copy_file(source, &program)?;
+            // A program that another thread starts during the copy has it open for
+            // writing, until it becomes that program.
+            while Command::new(&program)
+                .arg("--version")
+                .output()
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::ExecutableFileBusy)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         Ok(())
     }
 }

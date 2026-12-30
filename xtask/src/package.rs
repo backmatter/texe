@@ -82,6 +82,8 @@ pub(crate) fn engine(suite_bin: &Path, output: &Path) -> Result<()> {
     for entry in fs::read_dir(home.join("shipout/compiled"))? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
+        // What comes behind says that the file may not be on the disk yet.
+        let name = name.split('.').next().unwrap_or_default();
         let mut encoder =
             xz2::write::XzEncoder::new(File::create(output.join(format!("{name}.xz")))?, 6);
         std::io::copy(&mut File::open(entry.path())?, &mut encoder)?;
