@@ -6,6 +6,23 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.19](https://github.com/backmatter/texe/compare/v0.1.18...v0.1.19) - 2026-12-30
+
+### Added
+- Build many papers with one `texe serve`, for editors and apps. Each build is a line of JSON, and what two builds have in common stays in memory: an edit of a long paper takes about 25 ms
+- Say which text each word of the PDF is from, if an editor asks for it. The map takes the place of SyncTeX, which only knows lines
+- Name a folder with files of Shipout in `TEXE_SHIPOUT_FILES`, so an app can bring them along and its first builds need no network
+
+### Changed
+- Bring the compiled engine along and look in TeX Live's database only for what Shipout lacks. The first build on a new computer takes seconds instead of half a minute
+- Publish the slides of `--presentation` in `.texe/published`, together with the PDF that they belong to
+- Ship pqty 0.1.14
+
+### Fixed
+- Build a paper offline after a file of its own was added
+- Do not wait for a slow disk to write what the next build can make again
+- Leave the files and diagnostics of the last build when a build is stopped
+
 ## [0.1.18](https://github.com/backmatter/texe/compare/v0.1.17...v0.1.18) - 2026-12-29
 
 ### Added
