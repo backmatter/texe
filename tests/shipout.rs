@@ -72,8 +72,12 @@ impl Paper {
         self.directory.path().join("tools")
     }
 
+    /// Save a file in one step. Otherwise a watch can see it empty and then whole, and
+    /// builds twice.
     fn file(&self, name: &str, text: &str) {
-        fs::write(self.project().join(name), text).unwrap();
+        let saved = self.directory.path().join("saved");
+        fs::write(&saved, text).unwrap();
+        fs::rename(saved, self.project().join(name)).unwrap();
     }
 
     fn write(&self, body: &str) {
