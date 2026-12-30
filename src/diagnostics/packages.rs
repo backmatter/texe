@@ -37,25 +37,6 @@ pub(super) fn common() -> impl Iterator<Item = &'static str> {
     NAMES.split_whitespace()
 }
 
-/// Whether a command only works in a formula. TeX says `Missing $ inserted` also
-/// for a command that does not work in one, so not to know is important here.
-pub(super) fn is_math(name: &str) -> bool {
-    const NAMES: &str = "frac dfrac tfrac cfrac binom sqrt sum prod coprod int iint iiint oint \
-                         bigcup bigcap bigoplus bigotimes lim sup inf max min log ln exp sin cos \
-                         tan infty partial nabla forall exists in notin subset subseteq supset \
-                         supseteq cup cap setminus emptyset times cdot div pm mp leq geq le ge \
-                         neq ne ll gg approx equiv sim simeq cong propto oplus otimes wedge vee \
-                         neg to mapsto rightarrow leftarrow Rightarrow Leftarrow leftrightarrow \
-                         Leftrightarrow longrightarrow implies iff cdots vdots ddots alpha beta \
-                         gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda \
-                         mu nu xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi \
-                         psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega ell \
-                         hbar Re Im aleph hat widehat bar overline tilde widetilde vec dot ddot \
-                         mathbb mathbf mathrm mathcal mathfrak mathsf mathit mathscr left right \
-                         langle rangle lfloor rfloor lceil rceil prime perp parallel mid";
-    NAMES.split_whitespace().any(|known| known == name)
-}
-
 /// The environments of LaTeX and of the packages here.
 pub(super) fn environments() -> impl Iterator<Item = &'static str> {
     let own = LATEX.split(' ');

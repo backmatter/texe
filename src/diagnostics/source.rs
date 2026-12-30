@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use super::argument::{self, Around, Seen, culprit, is_escaped, is_in_formula};
+use super::argument::{self, Around, Macros, Seen, culprit, is_escaped};
 use super::cover::Covers;
+use super::structure::Structure;
 use super::{Diagnostic, Span};
 use crate::build::generated::{self, MAX_METADATA};
 
@@ -101,6 +102,7 @@ pub(crate) struct Paper<'a> {
     texts: RefCell<BTreeMap<String, Option<Rc<str>>>>,
     /// Where the lines of these files begin.
     starts: RefCell<BTreeMap<String, Rc<Vec<usize>>>>,
+    macros: OnceCell<Macros>,
 }
 
 impl<'a> Paper<'a> {
@@ -111,6 +113,7 @@ impl<'a> Paper<'a> {
             covers: OnceCell::new(),
             texts: RefCell::default(),
             starts: RefCell::default(),
+            macros: OnceCell::new(),
         }
     }
 
@@ -184,10 +187,27 @@ impl<'a> Paper<'a> {
         let seen = self.seen(file, line, end)?;
         let found = places(&seen.text, what).into_iter();
         let found: Vec<_> = found.map(|at| (at, at + what.len())).collect();
-        let is_wrong = |at| is_wrong(&seen.text, at, seen.point(at));
-        let found = culprit(&seen.text, &found, around, is_wrong)?;
+        let is_wrong = |at| {
+            is_wrong(&seen.text, at, seen.point(at)) && !self.macros().is_key(&seen.text[..at])
+        };
+        let brings = |at: usize| {
+            let name = command(&seen.text[at..]).unwrap_or_default();
+            self.macros().brings(name, what) && Structure::new(self, file).is_text(seen.point(at))
+        };
+        let found = culprit(&seen.text, &found, around, is_wrong, brings)?;
         let (line, from) = seen.point(found);
         self.part(file, line, from, from + what.len())
+    }
+
+    /// The macros that the author has defined.
+    pub(super) fn macros(&self) -> &Macros {
+        self.macros.get_or_init(|| {
+            let mut macros = Macros::default();
+            for file in self.files(&["tex", "sty", "cls"]) {
+                macros.learn(&file, &self.text(&file).unwrap_or_default());
+            }
+            macros
+        })
     }
 
     /// What TeX has read up to a point.
@@ -208,15 +228,14 @@ impl<'a> Paper<'a> {
         )
     }
 
-    /// Where the author has defined a command with something in its text that needs a
-    /// formula and is in none.
+    /// The only place in the definition of a macro that can have brought something which
+    /// needs a formula.
     pub(super) fn used(&self, name: &str, what: &str) -> Option<Span> {
-        let uses = |text: &str| {
-            let mut found = places(text, what).into_iter();
-            found.find(|at| !is_in_formula(&text[..*at]))
-        };
-        let (file, number, at) = self.defined(name, uses).filter(|_| !what.is_empty())?;
-        self.part(&file, number, at, at + what.len())
+        let (file, at) = self.macros().place(name, what)?;
+        let text = self.text(file)?;
+        let line = u32::try_from(text[..at].matches('\n').count()).ok()? + 1;
+        let from = at - text[..at].rfind('\n').map_or(0, |end| end + 1);
+        self.part(file, line, from, from + what.len())
     }
 
     /// Whether the author has defined a command.
@@ -260,8 +279,8 @@ impl<'a> Paper<'a> {
         around: &Around,
         is_text: impl Fn(&str, (u32, usize)) -> bool,
     ) -> Option<Span> {
-        let files = self.files(&["tex", "sty", "cls"]).into_iter();
-        let mut found = files.flat_map(|file| {
+        let mut found = Vec::new();
+        for file in self.files(&["tex", "sty", "cls"]) {
             let last = if file == near { last } else { u32::MAX };
             let line = |number| {
                 let line = self.line(&file, number).filter(|_| number <= last)?;
@@ -285,14 +304,23 @@ impl<'a> Paper<'a> {
                 all.map(move |at| (start + at, start + at + what.len()))
             });
             let all = all.filter(|(at, _)| is_text(&file, point(*at)));
-            let all = argument::kept(&lines.concat(), all, around).into_iter();
-            let spans = all.filter_map(|at| {
+            let text = lines.concat();
+            let all = all.filter(|(at, _)| {
+                let line = text[..*at].rfind("\n\n").unwrap_or(0);
+                !self.macros().is_key(&text[line..*at])
+            });
+            let brings = |at: usize| {
+                let name = command(&text[at..]).unwrap_or_default();
+                self.macros().brings(name, what) && is_text(&file, point(at))
+            };
+            let all = argument::kept(&text, all, around, brings)?;
+            let spans = all.into_iter().filter_map(|at| {
                 let (line, at) = point(at);
                 self.part(&file, line, at, at + what.len())
             });
-            spans.collect::<Vec<_>>()
-        });
-        found.next().filter(|_| found.next().is_none())
+            found.extend(spans);
+        }
+        found.pop().filter(|_| found.is_empty())
     }
 
     /// Whether the paper loads a package.

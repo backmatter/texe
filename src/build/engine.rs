@@ -203,10 +203,11 @@ pub(super) fn write_generated_inputs(
 /// error. LaTeX hides it, but only this tells which part of an argument is wrong.
 pub(super) fn entry_argument(entry: &OsStr) -> OsString {
     // TeX must not read a letter such as `ü` or a `~` in the path as a command. A `#` would
-    // come out twice.
+    // come out twice, and of two spaces only one.
     let path = entry.to_string_lossy();
     let quote = if path.contains(' ') { "\"" } else { "" };
     let path = path.replace('#', "}\\string#\\detokenize{");
+    let path = path.replace("  ", " }\\space\\detokenize{");
     let start = "\\errorcontextlines=50 \\csname @@input\\endcsname";
     format!("{start}\\detokenize{{{quote}{path}{quote}}}").into()
 }

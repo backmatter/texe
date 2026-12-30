@@ -27,6 +27,8 @@ struct Fact {
     around: Option<Vec<(String, String)>>,
     /// The token that TeX has put back before its repair.
     again: Option<String>,
+    /// The command that TeX has only looked at, and reads again before it goes on in the file.
+    next: Option<String>,
     /// The file of the paper that TeX was in, by the parentheses of the log.
     inside: String,
     /// The files of the paper that TeX had read until then.
@@ -139,6 +141,13 @@ fn facts(log: &str, files: &mut Files<'_>) -> Vec<Fact> {
             .find(|line| line.starts_with("<to be read again>"))
             .and_then(|_| lines.next())
             .map(|token| token.trim().to_string());
+        // An error of TeX itself can be about the only one.
+        let mut back = context.iter().zip(context.iter().skip(1));
+        let is_back = |(line, _): &(&&str, &&str)| line.starts_with("<to be read again>");
+        let is_of_latex = fact.text.contains(" Error:");
+        let first = back.by_ref().find(is_back).filter(|_| is_of_latex);
+        let last = back.rfind(is_back).or(first);
+        fact.next = last.map(|(_, token)| token.trim().to_string());
         index = next;
         // Nobody answers a question about a missing file, and so TeX stops.
         let stopped = fact.text.starts_with("Emergency stop");
@@ -282,6 +291,11 @@ fn explain(paper: &Paper<'_>, fact: &Fact) -> Diagnostic {
     let point = if let (Some(file), Some(line)) = (own, line) {
         let shown = fact.source.as_deref();
         let end = shown.and_then(|shown| read_up_to(&paper.written(&file, line)?, shown));
+        let before = end.and_then(|end| {
+            let is_next = |name: &str| fact.next.as_deref() == Some(name);
+            argument::before_next(|line| paper.line(&file, line), (line, end), is_next)
+        });
+        let (line, end) = before.map_or((line, end), |(line, end)| (line, Some(end)));
         let around = fact.around.as_ref().map(|levels| {
             let read = levels.first().map_or("", |(read, _)| read);
             Around::new(read, levels.iter().map(|(_, unread)| &**unread))
@@ -454,6 +468,13 @@ impl Words<'_> {
     /// The same for something that needs a formula, where TeX is in none.
     fn outside_math(&self, what: &str) -> Option<Span> {
         let is_text = |_: &str, _, at| self.structure.is_text(at);
+        // TeX stops at once, or at the end of the argument that has it.
+        if let Some(point) = self.point.filter(|point| !point.loads)
+            && let Some(end) = point.end
+        {
+            let (at, around) = ((point.line, end), point.around.as_ref());
+            return self.paper.culprit(&point.file, at, what, around, is_text);
+        }
         self.find(what, |places| (places.len() == 1).then_some(0), is_text)
     }
 
@@ -558,7 +579,7 @@ impl Words<'_> {
     fn last_call(&self, what: &str) -> Option<(String, Span)> {
         let point = self.point?;
         let seen = self.paper.seen(&point.file, point.line, point.end?)?;
-        let uses = |name: &str| self.paper.used(name, what).is_some();
+        let uses = |name: &str| self.paper.macros().brings(name, what);
         let is_wrong = |at| self.structure.is_text(seen.point(at));
         let (from, to) = argument::last_call(&seen.text, point.around.as_ref(), uses, is_wrong)?;
         let (line, at) = seen.point(from);
@@ -992,15 +1013,17 @@ impl Words<'_> {
                 let user = here
                     .as_ref()
                     .map_or_else(|| self.last_call(command), |_| None);
-                let name = user.as_ref().map_or(name, |(name, _)| name);
+                let is_own = |(user, _): &(String, Span)| self.paper.is_defined(user);
+                let kept = user.as_ref().filter(|user| !is_own(user));
+                let kept = kept.and_then(|_| self.kept(command));
+                if let Some((user, call)) = user.filter(|_| kept.is_none()) {
+                    return Some(self.in_call(command, &user, call));
+                }
                 Diagnostic::error(
                     "math-outside-math-mode",
                     format!("`{name}` only works in a formula"),
                 )
-                .at(
-                    here.or(user.as_ref().map(|(_, span)| span.clone())),
-                    "this text is not in a formula",
-                )
+                .at(here.or(kept), "this text is not in a formula")
                 .help(if self.here().is_some_and(|at| self.is_shifted(at)) {
                     LOOK_FOR_DOLLAR
                 } else {
@@ -1198,7 +1221,7 @@ impl Words<'_> {
             Some(token) => command(token),
             None => None,
         };
-        let is_math = |name: &&str| packages::is_math(&name[1..]);
+        let is_math = |name: &&str| argument::is_math(name);
         let name = name.filter(is_math);
         let is_text = sign.is_some() || name.is_some();
         // It can be in the definition of the last command, of which TeX can have read the
@@ -1236,12 +1259,11 @@ impl Words<'_> {
             if !self.paper.is_defined(&name) {
                 kept = self.kept(what);
             }
-            if kept.is_none() && (sign.is_some() || name == "\\maketitle") {
+            if kept.is_none() {
                 return self.in_call(what, &name, call);
             }
-            if kept.is_none() || sign.is_none() {
-                let name = if kept.is_some() { what } else { &name };
-                return outside(name, kept.or(Some(call)));
+            if sign.is_none() {
+                return outside(what, kept);
             }
         }
         let script = sign.map(|sign| (sign, kept.or_else(|| self.outside_math(sign))));
@@ -1304,35 +1326,67 @@ impl Words<'_> {
     }
 
     /// Something that needs a formula is not on the line, but this command has brought it.
-    fn in_call(&self, what: &str, name: &str, call: Span) -> Diagnostic {
-        let found = Diagnostic::error(
-            "math-outside-math-mode",
-            format!("`{what}` only works in a formula"),
-        );
-        if self.here().is_some_and(|at| self.is_shifted(at)) {
-            let found = found.at(Some(call), "this text is not in a formula");
-            return found.help(LOOK_FOR_DOLLAR);
+    fn in_call(&self, token: &str, name: &str, call: Span) -> Diagnostic {
+        const NO_FORMULA: &str = "this text is not in a formula";
+        let error = |what: &str| {
+            Diagnostic::error(
+                "math-outside-math-mode",
+                format!("{what} only works in a formula"),
+            )
+        };
+        let is_sign = matches!(token, "_" | "^");
+        // Nobody knows the insides of a command.
+        let is_known = || {
+            let files = self.paper.files(&["tex", "sty", "cls"]);
+            let mut files = files.iter();
+            argument::is_math(token) || files.any(|file| !self.paper.all(file, token).is_empty())
+        };
+        let is_shown = is_sign || token.len() > 2 && token.starts_with('\\') && is_known();
+        let is_shifted = self.here().is_some_and(|at| self.is_shifted(at));
+        let brings = self.paper.macros().brings(name, token);
+        if !is_shown || !brings && argument::is_math(name) {
+            let found = error(&if argument::is_math(name) {
+                format!("`{name}`")
+            } else {
+                format!("something in `{name}`")
+            });
+            return found.at(Some(call), NO_FORMULA).help(if is_shifted {
+                LOOK_FOR_DOLLAR
+            } else {
+                "put the formula between `$` and `$`, or `\\[` and `\\]`"
+            });
         }
-        let inside = self.paper.used(name, what);
-        if inside.is_none() {
+        let found = error(&format!("`{token}`"));
+        if !brings {
             return found
                 .at(Some(call), format!("something that `{name}` shows has it"))
                 .help(format!(
-                    "look for a `{what}` that is not between `$` and `$` in the text that \
+                    "look for a `{token}` that is not between `$` and `$` in the text that \
                      `{name}` shows"
                 ));
         }
-        let plain = if what == "_" { "\\_" } else { "\\^{}" };
-        found
-            .at(
-                Some(call),
-                format!("`{name}` uses it, and this text is not in a formula"),
-            )
-            .related(inside, format!("in the definition of `{name}`"))
-            .help(format!(
-                "write `{plain}` in the definition for the character itself, or put `{name}` \
-                 between `$` and `$`"
-            ))
+        let found = found.at(
+            Some(call),
+            format!("`{name}` uses it, and this text is not in a formula"),
+        );
+        let inside = self.paper.used(name, token);
+        let found = match &inside {
+            Some(_) => found.related(inside, format!("in the definition of `{name}`")),
+            None => found,
+        };
+        if is_shifted {
+            return found.help(LOOK_FOR_DOLLAR);
+        }
+        found.help(match token {
+            "_" | "^" => format!(
+                "write `{}` in the definition for the character itself, or put the formula there \
+                 between `$` and `$`",
+                if token == "_" { "\\_" } else { "\\^{}" }
+            ),
+            _ => format!(
+                "put `{name}` between `$` and `$`, or do this with the formula in its definition"
+            ),
+        })
     }
 
     /// Whether text can be outside of a formula because a `$` is missing before it. TeX
@@ -1529,6 +1583,16 @@ impl Words<'_> {
                  only works in a table",
             );
         };
+        let is_entry = || !self.paper.all(&span.file, "\\begin{document}").is_empty();
+        if !self.structure.is_in_table(at) && !is_entry() {
+            // Another file can have begun it.
+            return Diagnostic::error(
+                code,
+                format!("`{name}` only works in a table, directly after the end of a row"),
+            )
+            .at(Some(span), "no row has ended before this")
+            .help("end the row before with `\\\\`, if this is in a table");
+        }
         if !self.structure.is_in_table(at) {
             return Diagnostic::error(code, format!("`{name}` only works in a table"))
                 .at(Some(span), "no table is open here")

@@ -3,6 +3,7 @@
 //! of several things in it is wrong. Without this proof, nothing is.
 
 use super::source::{code, command};
+use std::ops::Range;
 
 /// What TeX has read last and reads next, as far as it comes from an argument or a macro
 /// and not from the file itself.
@@ -166,21 +167,23 @@ fn without(text: &str, what: &str) -> String {
 }
 
 /// Whether TeX has yet to read all parts of a text between its braces. A macro can put
-/// something of its own between them. Where TeX shows no more, a part with so many
-/// characters before this proves it.
+/// something of its own between them. Where TeX does not show everything, only so many
+/// characters prove it: a full stop is everywhere.
 fn is_ahead(unread: &str, text: &str, least: usize) -> bool {
     let mut rest = unread;
+    let mut count = 0;
     let parts = text.split(['{', '}']).map(tokens);
     for part in parts.filter(|part| !part.is_empty()) {
         let Some(behind) = find(rest, &part, least) else {
             return false;
         };
+        count += part.chars().count();
         if behind.starts_with(CUT) {
-            return part.chars().count() >= least;
+            break;
         }
         rest = behind;
     }
-    true
+    count >= least || !unread.contains(CUT)
 }
 
 /// The characters at the end of a text that TeX surely reads as they are.
@@ -257,13 +260,14 @@ fn behind_token(text: &str) -> &str {
 }
 
 /// Which of these places on a line, each with its end, TeX complains about, by the text up
-/// to the point where it is. What it has just read is the one. In an argument, it is the one that `around`
-/// proves.
+/// to the point where it is. What it has just read is the one. In an argument, it is the
+/// one that `around` proves, as long as nothing else there `brings` the same.
 pub(super) fn culprit(
     read: &str,
     places: &[(usize, usize)],
     around: Option<&Around>,
     is_wrong: impl Fn(usize) -> bool,
+    brings: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let (last, to) = *places.last()?;
     let behind = read.get(to..).unwrap_or_default();
@@ -276,7 +280,12 @@ pub(super) fn culprit(
         return Some(last);
     }
     if let Some((from, end)) = last_argument(read).filter(|(_, end)| last < *end) {
-        return only(&mut places.iter().copied(), read, (from, end), around?).map(|(at, _)| at);
+        let owner = owner(&read[..from]).map_or(from, |(at, _)| at);
+        if calls(read).any(|(at, _)| (owner..end).contains(&at) && brings(at)) {
+            return None;
+        }
+        let (at, _) = only(&mut places.iter().copied(), read, (from, end), around?)?;
+        return is_wrong(at).then_some(at);
     }
     // Without another command, nothing else can say it.
     (!behind.contains(['\\', '$']) && is_wrong(last)).then_some(last)
@@ -313,6 +322,21 @@ fn only(
 /// The commands in whose arguments the end of a text is, from the outside. One is empty
 /// if a brace only begins a group, and one of a definition is that which defines.
 pub(super) fn users(text: &str) -> Vec<&str> {
+    let (open, groups) = braces(text);
+    let user = |brace: usize| {
+        let (before, _) = head_of(text, brace, &groups)?;
+        let head = without_parameters(before);
+        let from = last_name(head)?;
+        defining(head).or_else(|| (head.len() == before.len()).then(|| &head[from..]))
+    };
+    let users = open
+        .into_iter()
+        .map(|brace| user(brace).unwrap_or_default());
+    users.collect()
+}
+
+/// The braces in a text that are open, and all others with their ends.
+fn braces(text: &str) -> (Vec<usize>, Vec<(usize, usize)>) {
     let (mut open, mut groups) = (Vec::new(), Vec::new());
     let mut signs = text.bytes().enumerate();
     while let Some((at, sign)) = signs.next() {
@@ -323,36 +347,34 @@ pub(super) fn users(text: &str) -> Vec<&str> {
             _ => {}
         }
     }
-    let user = |brace: usize| {
-        let mut end = brace;
-        let mut before = text[..brace].trim_end_matches([' ', '*', '\n']);
-        loop {
-            let sign = before.len().checked_sub(1);
-            let begin = if before.ends_with(']') {
-                before.rfind('[')
-            } else {
-                let mut groups = groups.iter();
-                groups
-                    .find(|(_, end)| Some(*end) == sign)
-                    .map(|(from, _)| *from)
-            };
-            let Some(begin) = begin else { break };
-            // A group often follows an argument and a space.
-            if before.len() < end {
-                return "";
-            }
-            end = begin;
-            before = before[..begin].trim_end_matches([' ', '*', '\n']);
+    (open, groups)
+}
+
+/// What comes before the arguments with this brace, and which of them it begins. Nothing
+/// if it is a group of its own.
+fn head_of<'t>(text: &'t str, brace: usize, groups: &[(usize, usize)]) -> Option<(&'t str, usize)> {
+    let (mut end, mut number) = (brace, 1);
+    let mut before = text[..brace].trim_end_matches([' ', '*', '\n']);
+    loop {
+        let sign = before.len().checked_sub(1);
+        let begin = if before.ends_with(']') {
+            before.rfind('[')
+        } else {
+            let mut groups = groups.iter();
+            let group = groups.find(|(_, end)| Some(*end) == sign);
+            number += usize::from(group.is_some());
+            group.map(|(from, _)| *from)
+        };
+        let Some(begin) = begin else {
+            return Some((before, number));
+        };
+        // A group often follows an argument and a space.
+        if before.len() < end {
+            return None;
         }
-        let head = without_parameters(before);
-        match last_name(head) {
-            Some(from) => defining(head)
-                .or_else(|| (head.len() == before.len()).then(|| &head[from..]))
-                .unwrap_or_default(),
-            None => "",
-        }
-    };
-    open.into_iter().map(user).collect()
+        end = begin;
+        before = before[..begin].trim_end_matches([' ', '*', '\n']);
+    }
 }
 
 /// A text without the parameters at its end, as in `\def\a#1#2`.
@@ -437,6 +459,28 @@ fn last_braces(read: &str) -> Option<(Option<usize>, usize)> {
     }
 }
 
+/// What TeX has read before it has only looked at the command at the end of a line, as a
+/// macro does which can have an option: the line and how much of it. This one comes next.
+pub(super) fn before_next(
+    line: impl Fn(u32) -> Option<String>,
+    (number, end): (u32, usize),
+    is_next: impl Fn(&str) -> bool,
+) -> Option<(u32, usize)> {
+    let text = line(number)?;
+    let read = text.get(..end)?.trim_end();
+    let from = last_name(read).filter(|from| is_next(&read[*from..]))?;
+    if !read[..from].trim().is_empty() {
+        return Some((number, from));
+    }
+    let last = line(number.checked_sub(1)?)?;
+    let last = code(&last).trim_end().len();
+    Some(if last == 0 {
+        (number, from)
+    } else {
+        (number - 1, last)
+    })
+}
+
 /// What TeX has read up to a point on a line. If this ends with an argument that has begun
 /// on a line before, the text begins there or before it.
 pub(super) struct Seen {
@@ -508,9 +552,327 @@ fn is_whole(read: &str) -> bool {
 
 /// Whether the end of a definition's text up to a point is in a formula of its own.
 pub(super) fn is_in_formula(text: &str) -> bool {
-    let dollars = text.match_indices('$');
-    let dollars = dollars.filter(|(at, _)| !is_escaped(&text[..*at]));
-    dollars.count() % 2 == 1 || users(text).contains(&"\\ensuremath")
+    const ENVIRONMENTS: [&str; 9] = [
+        "math",
+        "displaymath",
+        "equation",
+        "align",
+        "alignat",
+        "flalign",
+        "gather",
+        "multline",
+        "eqnarray",
+    ];
+    let (mut open, mut depth) = (None, 0_usize);
+    let mut at = 0;
+    while let Some(sign) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let mut length = sign.len_utf8();
+        if sign == '\\' {
+            let name = command(rest).unwrap_or("\\");
+            length = name.len();
+            let environment = rest[length..].strip_prefix('{');
+            let environment = environment.and_then(|name| name.split('}').next());
+            let is_math = || {
+                environment.is_some_and(|name| ENVIRONMENTS.contains(&name.trim_end_matches('*')))
+            };
+            match name {
+                "\\(" | "\\[" => open = Some(name),
+                "\\)" | "\\]" => open = None,
+                "\\begin" if is_math() => depth += 1,
+                "\\end" if is_math() => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        } else if sign == '$' {
+            let mark = if rest.starts_with("$$") && open != Some("$") {
+                "$$"
+            } else {
+                "$"
+            };
+            length = mark.len();
+            open = if open.is_none() { Some(mark) } else { None };
+        }
+        at += length;
+    }
+    open.is_some() || depth > 0 || users(text).contains(&"\\ensuremath")
+}
+
+/// Whether a command only works in a formula. TeX says `Missing $ inserted` also
+/// for a command that does not work in one, so not to know is important here.
+pub(super) fn is_math(name: &str) -> bool {
+    const NAMES: &str = "frac dfrac tfrac cfrac binom sqrt sum prod coprod int iint iiint oint \
+                         bigcup bigcap bigoplus bigotimes lim sup inf max min log ln exp sin cos \
+                         tan infty partial nabla forall exists in notin subset subseteq supset \
+                         supseteq cup cap setminus emptyset times cdot div pm mp leq geq le ge \
+                         neq ne ll gg approx equiv sim simeq cong propto oplus otimes wedge vee \
+                         neg to mapsto rightarrow leftarrow Rightarrow Leftarrow leftrightarrow \
+                         Leftrightarrow longrightarrow implies iff cdots vdots ddots alpha beta \
+                         gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda \
+                         mu nu xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi \
+                         psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega ell \
+                         hbar Re Im aleph hat widehat bar overline tilde widetilde vec dot ddot \
+                         mathbb mathbf mathrm mathcal mathfrak mathsf mathit mathscr left right \
+                         langle rangle lfloor rfloor lceil rceil prime perp parallel mid";
+    let name = name.strip_prefix('\\');
+    NAMES.split_whitespace().any(|known| Some(known) == name)
+}
+
+/// The command directly before the arguments at the end of a text, and where these begin.
+/// Options and other arguments can be between them.
+fn owner(text: &str) -> Option<(usize, usize)> {
+    let mut before = text.trim_end_matches([' ', '*', '\n']);
+    while before.ends_with(']') {
+        before = before[..before.rfind('[')?].trim_end_matches([' ', '*', '\n']);
+    }
+    last_name(before).map(|from| (from, before.len()))
+}
+
+/// Whether the end of a text is in a name that is never shown, such as the one in
+/// `\ref{a_b}`. What is in it can be there again as text, but it is not wrong itself.
+fn is_key(text: &str) -> bool {
+    const PARTS: [&str; 17] = [
+        "ref",
+        "cite",
+        "label",
+        "gls",
+        "input",
+        "include",
+        "graphics",
+        "color",
+        "bib",
+        "url",
+        "href",
+        "hyper",
+        "style",
+        "package",
+        "documentclass",
+        "counter",
+        "listing",
+    ];
+    let is_name = |name: &str| {
+        let small = name.to_ascii_lowercase();
+        PARTS.iter().any(|part| small.contains(part))
+            || small.starts_with("\\ac")
+            || matches!(name, "\\begin" | "\\end")
+    };
+    let (open, _) = braces(text);
+    let from = open.last().map_or(0, |at| at + 1);
+    // The text before a citation is shown.
+    let option = text[from..]
+        .rfind('[')
+        .filter(|at| !text[from + at..].contains(']'));
+    let option = option.map(|at| text[..from + at].trim_end_matches([' ', '*']));
+    let option = option.and_then(|before| Some(&before[last_name(before)?..]));
+    if option.is_some_and(|name| is_name(name) && !name.to_ascii_lowercase().contains("cite")) {
+        return true;
+    }
+    open.last().is_some_and(|brace| {
+        // Of `\textcolor{red}{...}`, only the first one is a name.
+        let user = owner(&text[..*brace]);
+        user.is_some_and(|(at, end)| {
+            let name = &text[at..end];
+            is_name(name) && !(name == "\\hyperref" && text[end..*brace].contains('['))
+        })
+    })
+}
+
+/// The commands in a text that TeX uses there: not those which it defines.
+fn calls(text: &str) -> impl DoubleEndedIterator<Item = (usize, usize)> + '_ {
+    let all = commands(text).filter(|(at, to)| {
+        // What ends an environment is never what somebody has to repair.
+        text[*at..*to] != *"\\end" && !users(&text[..*at]).into_iter().any(is_defining)
+    });
+    all.collect::<Vec<_>>().into_iter()
+}
+
+/// All commands in a text, each with its end.
+fn commands(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let at = from + text[from..].find('\\')?;
+        // The second character of `\\` begins no command.
+        from = at + command(&text[at..])?.len();
+        Some((at, from))
+    })
+}
+
+/// The macros that the author has defined.
+#[derive(Default)]
+pub(super) struct Macros(Vec<Macro>);
+
+struct Macro {
+    name: String,
+    file: String,
+    /// Where the text begins in the file.
+    from: usize,
+    text: String,
+    /// The numbers of the arguments that have braces.
+    arguments: Vec<usize>,
+}
+
+impl Macros {
+    pub fn learn(&mut self, file: &str, text: &str) {
+        let mut plain = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let all = line.trim_end_matches(['\n', '\r']);
+            let shown = code(all);
+            plain.push_str(shown);
+            plain.extend(std::iter::repeat_n(' ', all.len() - shown.len()));
+            plain.push_str(&line[all.len()..]);
+        }
+        let found = commands(&plain).filter_map(|(at, to)| {
+            let (name, arguments, text) = definition(&plain, &plain[at..to], to)?;
+            Some(Macro {
+                name: name.to_owned(),
+                file: file.to_owned(),
+                from: text.start,
+                text: plain[text].to_owned(),
+                arguments,
+            })
+        });
+        self.0.extend(found);
+    }
+
+    /// Whether a macro, or another one that it uses, puts something into a text which is
+    /// in no formula.
+    pub fn brings(&self, name: &str, what: &str) -> bool {
+        // In a definition, a `#` is a parameter.
+        !what.starts_with('#') && self.finds(name, &|text| !shown(text, what).is_empty())
+    }
+
+    fn finds(&self, name: &str, is_there: &dyn Fn(&str) -> bool) -> bool {
+        let mut names = vec![name];
+        let mut next = 0;
+        while let Some(&name) = names.get(next) {
+            next += 1;
+            for own in self.0.iter().filter(|own| own.name == name) {
+                if is_there(&own.text) {
+                    return true;
+                }
+                for (at, to) in commands(&own.text) {
+                    let name = &own.text[at..to];
+                    let is_new = !names.contains(&name) && self.0.iter().any(|m| m.name == name);
+                    if is_new && !is_in_formula(&own.text[..at]) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether the end of a text is in a name that is never shown, also if a macro only uses
+    /// it as one.
+    pub fn is_key(&self, text: &str) -> bool {
+        is_key(text) || self.hides(text, &mut Vec::new())
+    }
+
+    fn hides<'t>(&'t self, text: &'t str, seen: &mut Vec<&'t str>) -> bool {
+        let user = || {
+            let (open, groups) = braces(text);
+            let (before, number) = head_of(text, *open.last()?, &groups)?;
+            Some((&before[last_name(before)?..], number))
+        };
+        let Some((name, number)) = user().filter(|(name, _)| !seen.contains(name)) else {
+            return false;
+        };
+        seen.push(name);
+        let mut found = self.0.iter().filter(|own| own.name == name).peekable();
+        found.peek().is_some()
+            && found.all(|own| {
+                let Some(number) = own.arguments.get(number - 1) else {
+                    return false;
+                };
+                let sign = format!("#{number}");
+                let mut places = own.text.match_indices(&sign);
+                places.all(|(at, _)| {
+                    let before = &own.text[..at];
+                    is_in_formula(before) || is_key(before) || self.hides(before, seen)
+                })
+            })
+    }
+
+    /// The only place that can have brought this: the file and the byte there.
+    pub fn place(&self, name: &str, what: &str) -> Option<(&str, usize)> {
+        let mut all = self.0.iter().filter(|own| own.name == name);
+        let own = all.next().filter(|_| all.next().is_none())?;
+        let mut places = shown(&own.text, what).into_iter();
+        let at = places.next().filter(|_| places.next().is_none())?;
+        let mut inner = commands(&own.text).map(|(at, to)| &own.text[at..to]);
+        let is_only = !inner.any(|inner| inner != name && self.brings(inner, what));
+        is_only.then_some((&own.file, own.from + at))
+    }
+}
+
+/// The name of the macro that a command defines before a place, the numbers of its
+/// arguments with braces, and where its text is.
+fn definition<'t>(
+    text: &'t str,
+    user: &str,
+    to: usize,
+) -> Option<(&'t str, Vec<usize>, Range<usize>)> {
+    let skip = |at: usize, signs: &[char]| text.len() - text[at..].trim_start_matches(signs).len();
+    let is_same = matches!(user, "\\let" | "\\LetLtxMacro");
+    if !is_same && !is_defining(user) {
+        return None;
+    }
+    let at = skip(to, &[' ', '*', '\n', '{']);
+    // `\csname` begins a name that nobody can see here.
+    let name = command(&text[at..]).filter(|name| *name != "\\csname")?;
+    let mut at = skip(at + name.len(), &[' ', '}', '\n', '=']);
+    let token = |at: usize| command(&text[at..]).map(|name| at..at + name.len());
+    if is_same {
+        return Some((name, Vec::new(), token(at)?));
+    }
+    let group = |at: usize| (at + 2 + end_of_group(&text[at + 1..])).min(text.len());
+    if user.ends_with("def") {
+        let brace = at + text[at..].find('{')?;
+        return Some((name, (1..10).collect(), brace..group(brace)));
+    }
+    let mut arguments = Vec::new();
+    if user.to_ascii_lowercase().ends_with("documentcommand") && text[at..].starts_with('{') {
+        let kinds = text[at..group(at)].bytes().filter(u8::is_ascii_alphabetic);
+        let kinds = (1..).zip(kinds).filter(|(_, kind)| *kind == b'm');
+        arguments.extend(kinds.map(|(number, _)| number));
+        at = skip(group(at), &[' ', '\n']);
+    }
+    let from = at;
+    let mut options = 0;
+    while text[at..].starts_with('[') {
+        let end = at + text[at..].find(']')?;
+        if let Ok(count) = text[at + 1..end].trim().parse::<usize>()
+            && options == 0
+        {
+            arguments = (1..=count.min(9)).collect();
+        }
+        options += 1;
+        at = skip(end + 1, &[' ', '\n']);
+    }
+    if options > 1 {
+        arguments.retain(|number| *number > 1);
+    }
+    if !text[at..].starts_with('{') {
+        return Some((name, arguments, token(at)?));
+    }
+    // What stands for an option that is not there can be shown as well.
+    Some((name, arguments, from..group(at)))
+}
+
+/// Where a text shows a sign or a command outside of its formulas and names.
+fn shown(text: &str, what: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    if what.is_empty() {
+        return found;
+    }
+    if what.starts_with('\\') {
+        let same = commands(text).filter(|(at, to)| text[*at..*to] == *what);
+        found.extend(same.map(|(at, _)| at));
+    } else {
+        let same = text.match_indices(what).map(|(at, _)| at);
+        found.extend(same.filter(|at| !is_escaped(&text[..*at])));
+    }
+    found.retain(|at| !is_in_formula(&text[..*at]) && !is_key(&text[..*at]));
+    found
 }
 
 /// The macro of the paper that has used something which is not on the line: one with it
@@ -522,21 +884,7 @@ pub(super) fn last_call(
     uses: impl Fn(&str) -> bool,
     is_wrong: impl Fn(usize) -> bool,
 ) -> Option<(usize, usize)> {
-    let mut calls = Vec::new();
-    let mut signs = read.char_indices();
-    while let Some((at, sign)) = signs.next() {
-        if sign == '\\' {
-            let Some(name) = command(&read[at..]) else {
-                break;
-            };
-            // The second character of `\\` begins no command.
-            let _ = signs.nth(name.chars().count() - 2);
-            // What ends an environment is never what somebody has to repair.
-            if name != "\\end" && !users(&read[..at]).iter().any(|user| is_defining(user)) {
-                calls.push((at, at + name.len()));
-            }
-        }
-    }
+    let calls = calls(read).collect::<Vec<_>>();
     let is_last = |&&(_, to): &&(usize, usize)| is_call(&read[to..]);
     let is_simple = |&&(_, to): &&(usize, usize)| {
         let behind = read[to..].trim_end();
@@ -548,7 +896,7 @@ pub(super) fn last_call(
     let inside = || {
         let mut calls = calls.iter().copied();
         let mut calls = calls.by_ref().filter(|(from, to)| uses(&read[*from..*to]));
-        only(&mut calls, read, last_argument(read)?, around?)
+        only(&mut calls, read, last_argument(read)?, around?).filter(|(from, _)| is_wrong(*from))
     };
     let found = found.or_else(inside);
     found.or_else(|| {
@@ -577,18 +925,37 @@ pub(super) fn bare_script(
     let found = if is_call(&read[end..]) {
         last
     } else {
-        culprit(read, &places, around, |at| takes(name(at)))?
+        culprit(read, &places, around, |at| takes(name(at)), |_| false)?
     };
     Some((found, found + name(found).len()))
 }
 
+/// Whether TeX keeps what is in the arguments of a command until `\maketitle`.
+fn is_keeping(name: &str) -> bool {
+    const PARTS: [&str; 9] = [
+        "title",
+        "author",
+        "date",
+        "thanks",
+        "institut",
+        "affil",
+        "address",
+        "email",
+        "publishers",
+    ];
+    let small = name.to_ascii_lowercase();
+    name != "\\maketitle" && PARTS.iter().any(|part| small.contains(part))
+}
+
 /// Which of these places are in an argument that TeX has kept and reads now, such as the
-/// one of `\title`. The text is all of what comes before.
+/// one of `\title`. The text is all of what comes before. Nobody knows this if something
+/// else there `brings` the same.
 pub(super) fn kept(
     text: &str,
     places: impl Iterator<Item = (usize, usize)>,
     around: &Around,
-) -> Vec<usize> {
+    brings: impl Fn(usize) -> bool,
+) -> Option<Vec<usize>> {
     let mut groups = Vec::new();
     let (mut depth, mut first) = (0, 0);
     let mut signs = text.char_indices();
@@ -606,21 +973,28 @@ pub(super) fn kept(
             _ => {}
         }
     }
+    groups.retain(|(from, _)| {
+        // The definition of a macro is no use of what is in it.
+        let line = text[..*from].rfind('\n').map_or(0, |end| end + 1);
+        let users = users(&text[line..*from]);
+        !users.iter().any(|user| is_defining(user))
+            && users.last().is_some_and(|user| is_keeping(user))
+    });
+    let is_doubted =
+        |&(from, end): &(usize, usize)| calls(&text[from..end]).any(|(at, _)| brings(from + at));
+    if groups.iter().any(is_doubted) {
+        return None;
+    }
     let is_kept = |&(at, to): &(usize, usize)| {
         let group = groups.partition_point(|(_, end)| *end < to);
         let group = groups.get(group).filter(|(from, _)| *from <= at);
         group.is_some_and(|&(from, end)| {
-            // The definition of a macro is no use of what is in it.
-            let line = text[..from].rfind('\n').map_or(0, |end| end + 1);
-            if users(&text[line..from]).into_iter().any(is_defining) {
-                return false;
-            }
             let argument = &text[from..end];
             let unread = around.without_copies(argument);
             around.is_at(&unread, argument, at - from, to - from)
         })
     };
-    places.filter(is_kept).map(|(at, _)| at).collect()
+    Some(places.filter(is_kept).map(|(at, _)| at).collect())
 }
 
 /// A `\verb` in an argument, where TeX has stopped at a sign of its text. A cover hides
@@ -705,7 +1079,8 @@ mod tests {
         let places = read.match_indices(what);
         let places: Vec<_> = places.map(|(at, _)| (at, at + what.len())).collect();
         let around = Around::new(around.0, [around.1]);
-        let at = culprit(read, &places, Some(&around), |_| false);
+        let is_wrong = |at: usize| !is_key(&read[..at]);
+        let at = culprit(read, &places, Some(&around), is_wrong, |_| false);
         at.map(|at| &read[at..])
     }
 
@@ -715,7 +1090,7 @@ mod tests {
         assert_eq!(found("a_b \\emph{c} \\x", "_", ("", "")), None);
         let read = "\\emph{a_b} and c";
         assert_eq!(found(read, "_", ("c", "")), None);
-        assert_eq!(culprit(read, &[(7, 8)], None, |_| true), None);
+        assert_eq!(culprit(read, &[(7, 8)], None, |_| true, |_| false), None);
     }
 
     #[test]
@@ -729,11 +1104,8 @@ mod tests {
             at(note, "a} for c_", "d and \\cite {e_f}."),
             Some(&note[note.find("_d").unwrap()..])
         );
-        // A key that TeX should not read.
-        assert_eq!(
-            at(note, "a_", "b} for c_d and \\cite {e_f}."),
-            Some(&note[note.find("_b").unwrap()..])
-        );
+        // Nobody has to write a key in another way.
+        assert_eq!(at(note, "a_", "b} for c_d and \\cite {e_f}."), None);
         // A macro has the sign.
         assert_eq!(at("\\emph{\\x{} and c_d}", "c_", "d{} and c_d"), None);
         assert_eq!(at("\\emph{\\ref{c_d} \\x}", "c_", "d"), None);
@@ -766,6 +1138,111 @@ mod tests {
             bar("{a}$ \\bar {b} \\c \\fi "),
             Some("\\bar{a}$ \\bar{b} \\c}")
         );
+    }
+
+    #[test]
+    fn a_macro_can_have_the_same() {
+        let read = "\\footnote{In \\data{tab:train_set} and train_set.}";
+        let places = [read.find('_').unwrap(), read.rfind('_').unwrap()].map(|at| (at, at + 1));
+        let around = Around::new("train_", ["set.\\egroup"]);
+        let last = |brings: bool| culprit(read, &places, Some(&around), |_| true, |_| brings);
+        assert_eq!(last(false), Some(places[1].0));
+        assert_eq!(last(true), None);
+    }
+
+    #[test]
+    fn a_short_end_proves_nothing_where_tex_shows_no_more() {
+        let read = "\\footnote{On $\\alpha$. It is $\\alpha$.}";
+        assert_eq!(
+            found(read, "\\alpha", ("", " It. It is a long tex...")),
+            None
+        );
+        assert!(is_ahead("a. b\u{2}", ".", 0));
+        assert!(!is_ahead("a. b\u{2}", ".", ENOUGH));
+        assert!(!is_ahead("a. b\u{2}", "", ENOUGH));
+        assert!(is_ahead("a. b", ".", ENOUGH));
+    }
+
+    #[test]
+    fn a_macro_shows_what_is_in_no_formula_and_no_key() {
+        let mut macros = Macros::default();
+        let text = "\\newcommand{\\key}{Table~\\ref{tab:a_b}} % \\x_1\n\
+                    \\newcommand*\\one[1][x]{\\key \\(x_1\\) $$y_2$$ #1 and a_b}\n\
+                    \\def\\two#1{\\textbf{\\one}}\n\
+                    \\newcommand{\\R}{\\ensuremath{\\mathbb{R}}}\n\
+                    \\NewDocumentCommand{\\both}{m o}{c_d \\one}\n\
+                    \\let\\same\\two\n";
+        macros.learn("a.tex", text);
+        assert!(!macros.brings("\\key", "_"));
+        macros.learn(
+            "b.tex",
+            "\\newcommand{\\see}[1]{See~\\nameref{#1}}\\newcommand{\\go}[2][x]{\\see{#2} (#1)}\
+             \\newcommand{\\pair}[2]{\\see{#1} #2}\\newcommand{\\twice}[1]{\\see{#1} (#1)}\
+             \\NewDocumentCommand\\new{o m m}{#1 \\see{#2} #3}",
+        );
+        for key in ["\\see{a", "\\go[b]{a", "\\pair{a", "\\new[b]{a", "\\ref{a"] {
+            assert!(macros.is_key(key), "{key}");
+        }
+        for text in [
+            "\\pair{b}{a",
+            "\\twice{a",
+            "\\new{b}{a",
+            "\\emph{a",
+            "\\see{b} a",
+            "\\see{b} {a",
+        ] {
+            assert!(!macros.is_key(text), "{text}");
+        }
+        assert!(!macros.brings("\\R", "\\mathbb"));
+        for name in ["\\one", "\\two", "\\both", "\\same"] {
+            assert!(macros.brings(name, "_"), "{name}");
+        }
+        let at = text.find("_b}\n\\def").unwrap();
+        assert_eq!(macros.place("\\one", "_"), Some(("a.tex", at)));
+        // It can be in the other one.
+        assert_eq!(macros.place("\\both", "_"), None);
+    }
+
+    #[test]
+    fn a_key_is_never_shown() {
+        for key in [
+            "\\ref{a",
+            "\\gls[x]{a",
+            "\\hyperref[a",
+            "\\textcolor{a",
+            "\\myref{b, a",
+        ] {
+            assert!(is_key(key), "{key}");
+        }
+        for text in [
+            "\\hyperref[a]{b",
+            "\\textcolor{red}{a",
+            "\\cite[see a",
+            "\\emph{a",
+            "\\ref{a} b",
+        ] {
+            assert!(!is_key(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_some_commands_keep_their_arguments() {
+        let around = Around::new("train_", ["set\\egroup"]);
+        let find = |text: &str, brings: bool| {
+            let places = text.match_indices('_').map(|(at, _)| (at, at + 1));
+            let places = places.filter(|(at, _)| !is_key(&text[..*at]));
+            kept(text, places, &around, |_| brings)
+        };
+        assert_eq!(find("\\title{On train_set}", false).unwrap().len(), 1);
+        assert_eq!(
+            find("\\input{train_set}\n\\title{\\x}", false),
+            Some(vec![])
+        );
+        assert_eq!(
+            find("\\title{\\x}\\author{\\cite{train_set}}", false),
+            Some(vec![])
+        );
+        assert_eq!(find("\\title{\\x}\\author{train_set}", true), None);
     }
 
     #[test]
