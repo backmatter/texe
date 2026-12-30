@@ -896,7 +896,6 @@ impl<'s> Structure<'s> {
         ];
         const STYLES: [&str; 2] = ["\\textcolor", "\\textstyle"];
         let (mut depth, mut signs) = (0, 0);
-        let mut is_inner = true;
         let before = self.pieces.iter().enumerate();
         let before = before.take_while(|(_, piece)| piece.at < at);
         let before = before.collect::<Vec<_>>();
@@ -912,11 +911,10 @@ impl<'s> Structure<'s> {
                     let is_text = TEXTS.contains(&&*user)
                         || user.starts_with("\\text") && !STYLES.contains(&&*user);
                     if is_text {
-                        return is_inner.then_some(signs);
+                        return Some(signs);
                     }
-                    is_inner = false;
                 }
-                Kind::Math if depth == 0 && is_inner => signs += 1,
+                Kind::Math if depth == 0 => signs += 1,
                 Kind::Blank => return None,
                 _ => {}
             }

@@ -1320,6 +1320,12 @@ impl Words<'_> {
     fn kept(&self, what: &str) -> Option<Span> {
         let point = self.point?;
         let around = point.around.as_ref()?;
+        let line = self.paper.line(&point.file, point.line)?;
+        let read = line.get(..point.end?)?;
+        let call = command(&read[read.rfind('\\')?..])?;
+        if !argument::is_showing(call) {
+            return None;
+        }
         let is_text = |file: &str, at| Structure::new(self.paper, file).is_text(at);
         let paper = self.paper;
         paper.kept(&point.file, (point.line, point.end?), what, around, is_text)

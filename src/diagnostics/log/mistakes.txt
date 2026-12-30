@@ -10592,3 +10592,312 @@ l.8 \section
 math-outside-math-mode main.tex:7:1 `_` only works in a formula
   here: something that `\maketitle` shows has it
   help: look for a `_` that is not between `$` and `$` in the text that `\maketitle` shows
+
+=== argumentbesidekeyinmacro
+--- main.tex
+\documentclass{article}
+\newcommand{\tab}[1]{Table~\ref{tab:#1}}
+\newcommand{\result}[1]{\tab{train_set} (#1)}
+\begin{document}
+See \result{test_set}.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> test_
+                set
+\result #1->\tab {train_set} (#1
+                                )
+l.5 See \result{test_set}
+                         .
+--- says
+math-outside-math-mode main.tex:5:17 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 5:17
+
+=== argumentbesideformulainmacro
+--- main.tex
+\documentclass{article}
+\newcommand{\var}[1]{\ensuremath{#1}}
+\newcommand{\valueof}[1]{\var{x_1} for #1}
+\begin{document}
+The value is \valueof{test_set}.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> test_
+                set
+\valueof #1->\var {x_1} for #1
+
+l.5 The value is \valueof{test_set}
+                                   .
+--- says
+math-outside-math-mode main.tex:5:27 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 5:27
+
+=== nameincodeinthanks
+--- main.tex
+\documentclass{article}
+\title{Testing \texttt{\detokenize{BERT_base}}}
+\author
+{A. Meyer\thanks{We evaluate \texttt{BERT_base}}}
+\begin{document}
+\maketitle
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> BERT_
+                base
+\texttt  #1->\ifmmode \nfss@text {\ttfamily #1}\else \hmode@bgroup \text@command {#1}\ttfamily \check@icl #1
+                                                                                                            \check@icr \expandafter \egroup \fi
+<argument> \rule \z@ \footnotesep \ignorespaces We evaluate \protect \texttt  {BERT_base}
+                                                                                         \@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@textsuperscript {\normalfont \@thefnmark }}#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+\maketitle ... \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle \fi \thispagestyle {plain}\@thanks
+                                                                                                                               \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \relax \global \let \@maketitle \rela...
+l.6 \maketitle
+--- says
+math-outside-math-mode main.tex:4:42 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:42
+
+=== nameinframetitle
+--- main.tex
+\documentclass{beamer}
+\begin{document}
+\begin{frame}{My train_set}x\end{frame}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:3: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+\insertframetitle ->{My train_
+                              set\ifnum \beamer@autobreakcount >0 \relax {}\space \beamer@insertframetitlecontinuation \fi }
+\beamer@@tmpl@frametitle ...\vbox {}\vskip -1ex\if@tempswa \else \csname beamer@fteleft\endcsname \fi \strut \insertframetitle
+                                                                                                                               \strut \par {\ifx \insertframesubtitle \@empty \else {\usebeamerfont {framesubtitle}\usebeamercolor [fg]{framesubtitle}\stru...
+\beamer@usebeamertemplatedosss #1->{{\usebeamerfont *{#1}\usebeamercolor *[fg]{#1}\csname beamer@@tmpl@#1\endcsname
+                                                                                                                    }}
+\endbeamer@frameslide ...@x \else \setbox \beamer@frametitlebox =\vbox {\vbox {}{\parskip 0pt\usebeamertemplate ***{frametitle}
+                                                                                                                               \vskip 0.25em}}\fi \ifbeamer@plainframe \beamer@frametextheight =\paperheight \else \beamer@frametextheight =\textheight \fi...
+\end  #1->\romannumeral \IfHookEmptyTF {env/#1/end}{\expandafter \z@ }{\z@ \UseHook {env/#1/end}}\csname end#1\endcsname
+                                                                                                                         \@checkend {#1}\endgroup \UseHook {env/#1/after}\if@ignore \@ignorefalse \ignorespaces \fi
+\iterate ...beamer@frameslide}{My train_set}x\end {beamer@frameslide}}\beamer@masterdecode {\beamer@whichframes }\beamer@donow
+                                                                                                                               \ifbeamer@twoscreenstext \beamer@dosecondscreennow {{My train_set}x}\fi \ifbeamer@anotherslide \advance \beamer@slideinframe...
+\loop #1\repeat ->\def \iterate {#1\relax \expandafter \iterate \fi }\iterate
+                                                                              \let \iterate \relax
+\beamer@howtotreatframe ...r@dosecondscreennow {#1}\fi \ifbeamer@anotherslide \advance \beamer@slideinframe by 1\relax \repeat
+                                                                                                                               \beamer@writeslidentry \beamer@reseteecodes
+l.3 \begin{frame}{My train_set}x\end{frame}
+--- says
+math-outside-math-mode main.tex:3:1 `_` only works in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+
+=== argumentbesidemacrowithformula
+--- main.tex
+\documentclass{article}
+\newcommand{\m}[1]{$#1$}
+\newcommand{\showx}[1]{\m{x_1} (#1)}
+\begin{document}
+See \showx{val_set} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:5: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> val_
+               set
+\showx #1->\m {x_1} (#1
+                       )
+l.5 See \showx{val_set}
+                        here.
+--- says
+math-outside-math-mode main.tex:5:15 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 5:15
+
+=== nameandkeyrangeinmacro
+--- main.tex
+\documentclass{article}
+\usepackage{cleveref}
+\newcommand{\showtab}[1]{\crefrange{sec:a}{sec:train_set} (#1)}
+\begin{document}
+\section{A}\label{sec:a}\section{B}\label{sec:train_set}
+See \showtab{val_set} here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:6: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> val_
+               set
+\showtab #1->\crefrange {sec:a}{sec:train_set} (#1
+                                                  )
+l.6 See \showtab{val_set}
+                          here.
+--- says
+math-outside-math-mode main.tex:6:5 `_` only works in a formula
+  here: `\showtab` uses it, and this text is not in a formula
+  help: write `\_` in the definition for the character itself, or put the formula there between `$` and `$`
+
+=== textinformulaintitle
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{cleveref}
+\newcommand{\eqnote}[1]{$x = 1 \text{ (#1)}$}
+\title{\eqnote{train_set}}
+\author{A\thanks{See \crefrange{a}{train_set}}}
+\begin{document}
+\maketitle
+\section{A}\label{a}\section{B}\label{train_set}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:8: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument>  (train_
+                   set)
+\textdef@ #1#2#3->\hbox {{\everymath {#1}\let \f@size #2\selectfont #3
+                                                                      }}
+\text@ #1->{\mathchoice {\textdef@ \displaystyle \f@size {#1}
+                                                             }{\textdef@ \textstyle \f@size {\firstchoice@false #1}}{\textdef@ \textstyle \sf@size {\firstchoice@false #1}}{\textdef@ \textstyle \ssf@size {\firstchoice@false #1}}\check@mathfonts }
+\eqnote #1->$x = 1 \text { (#1)}
+                                $
+\@maketitle ->\newpage \null \vskip 2em\begin {center}\let \footnote \thanks {\LARGE \@title
+                                                                                             \par }\vskip 1.5em{\large \lineskip .5em\begin {tabular}[t]{c}\@author \end {tabular}\par }\vskip 1em{\large \@date }\end {center}\par \vskip 1.5em
+\maketitle ...\col@number =\@ne \@maketitle \else \twocolumn [\@maketitle ]\fi \else \newpage \global \@topnum \z@ \@maketitle
+                                                                                                                               \fi \thispagestyle {plain}\@thanks \endgroup \setcounter {footnote}{0}\global \let \thanks \relax \global \let \maketitle \r...
+l.8 \maketitle
+--- says
+math-outside-math-mode main.tex:5:21 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 5:21
+
+=== textinformulainmacro
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath}
+\newcommand{\Tab}[1]{Table~\ref{#1}}
+\newcommand{\ds}{\Tab{tab:train_set} ($\text{BERT_base}$)}
+\begin{document}
+\begin{table}\caption{E}\label{tab:train_set}\end{table}
+See \ds here.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:7: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> BERT_
+                base
+\textdef@ #1#2#3->\hbox {{\everymath {#1}\let \f@size #2\selectfont #3
+                                                                      }}
+\text@ #1->{\mathchoice {\textdef@ \displaystyle \f@size {#1}
+                                                             }{\textdef@ \textstyle \f@size {\firstchoice@false #1}}{\textdef@ \textstyle \sf@size {\firstchoice@false #1}}{\textdef@ \textstyle \ssf@size {\firstchoice@false #1}}\check@mathfonts }
+\ds ->\Tab {tab:train_set} ($\text {BERT_base}
+                                              $)
+l.7 See \ds
+            here.
+--- says
+math-outside-math-mode main.tex:7:5 `_` only works in a formula
+  here: `\ds` uses it, and this text is not in a formula
+  main.tex:4:50: in the definition of `\ds`
+  help: write `\_` in the definition for the character itself, or put the formula there between `$` and `$`
+
+=== macrowithdefaultargument
+--- main.tex
+\documentclass{article}
+\NewDocumentCommand{\wrap}{O{default} m}{Result: #2}
+\begin{document}
+See\footnote{\wrap{train_set} here.}
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> train_
+                 set
+\wrap code #1#2->Result: #2
+
+<argument> \rule \z@ \footnotesep \ignorespaces \wrap {train_set}
+                                                                  here.\@finalstrut \strutbox
+\@makefntext #1->\parindent 1em\noindent \hb@xt@ 1.8em{\hss \@makefnmark }#1
+
+\@footnotetext ... \@thefnmark }\color@begingroup \@makefntext {\rule \z@ \footnotesep \ignorespaces #1\@finalstrut \strutbox }
+                                                                                                                               \par \color@endgroup }
+l.4 See\footnote{\wrap{train_set} here.}
+--- says
+math-outside-math-mode main.tex:4:25 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:25
+
+=== colorintextinformula
+--- main.tex
+\documentclass{article}
+\usepackage{amsmath,xcolor}
+\begin{document}
+Here $x + \text{a \textcolor{red}{b_c}}$ end.
+\end{document}
+--- log of pdflatex, xelatex, lualatex
+(./main.tex
+./main.tex:4: Missing $ inserted.
+<inserted text>
+                $
+<to be read again>
+                   _
+<argument> b_
+             c
+\@textcolor #1#2#3->\protect \leavevmode {\color #1{#2}#3
+                                                         }
+\textdef@ #1#2#3->\hbox {{\everymath {#1}\let \f@size #2\selectfont #3
+                                                                      }}
+\text@ #1->{\mathchoice {\textdef@ \displaystyle \f@size {#1}
+                                                             }{\textdef@ \textstyle \f@size {\firstchoice@false #1}}{\textdef@ \textstyle \sf@size {\firstchoice@false #1}}{\textdef@ \textstyle \ssf@size {\firstchoice@false #1}}\check@mathfonts }
+l.4 Here $x + \text{a \textcolor{red}{b_c}}
+                                           $ end.
+--- says
+math-outside-math-mode main.tex:4:36 `_` only works in a formula
+  here: this text is not in a formula
+  help: write `$...$` around the formula, or `\_` for the character itself
+  fix: show the character with `\_` at 4:36

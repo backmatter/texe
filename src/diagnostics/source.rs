@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use super::argument::{self, Around, Macros, Seen, culprit, is_escaped};
+use super::argument::{self, Around, Macros, Role, Seen, culprit, is_escaped};
 use super::cover::Covers;
 use super::structure::Structure;
 use super::{Diagnostic, Span};
@@ -187,8 +187,15 @@ impl<'a> Paper<'a> {
         let seen = self.seen(file, line, end)?;
         let found = places(&seen.text, what).into_iter();
         let found: Vec<_> = found.map(|at| (at, at + what.len())).collect();
+        let is_for_formula = !what.starts_with('\\') || argument::is_math(what);
         let is_wrong = |at| {
-            is_wrong(&seen.text, at, seen.point(at)) && !self.macros().is_key(&seen.text[..at])
+            is_wrong(&seen.text, at, seen.point(at))
+                && match self.macros().role(&seen.text[..at]) {
+                    Role::Shown => true,
+                    // An unknown command is wrong everywhere.
+                    Role::Unsure => !is_for_formula,
+                    Role::Hidden => false,
+                }
         };
         let brings = |at: usize| {
             let name = command(&seen.text[at..]).unwrap_or_default();
@@ -307,7 +314,7 @@ impl<'a> Paper<'a> {
             let text = lines.concat();
             let all = all.filter(|(at, _)| {
                 let line = text[..*at].rfind("\n\n").unwrap_or(0);
-                !self.macros().is_key(&text[line..*at])
+                self.macros().role(&text[line..*at]) == Role::Shown
             });
             let brings = |at: usize| {
                 let name = command(&text[at..]).unwrap_or_default();
