@@ -1,15 +1,15 @@
 //! Hosted builds under the Citet latex-worker's outer sandbox.
 //!
 //! Hosted-only paths (`TEXE_HOSTED=1 --protected`: shared package trees, the
-//! shared format store, the shared Biber runtime) run in Citet's latex-worker
-//! under an outer Landlock policy that grants nothing on `/`. A path that
-//! works everywhere else can fail only there (texe #52 did), so this case runs
-//! the worker's stages exactly as it invokes them, under the same policy
-//! (`crate::worker_sandbox`) and environment:
+//! shared format store) run in Citet's latex-worker under an outer Landlock
+//! policy that grants nothing on `/`. A path that works everywhere else can
+//! fail only there (texe #52 did), so this case runs the worker's stages
+//! exactly as it invokes them, under the same policy (`crate::worker_sandbox`)
+//! and environment:
 //!
 //! 1. `texe fetch --frozen` of a Paper whose environment has no shared tree yet;
-//! 2. `texe build --protected --frozen --offline --force` of a biblatex/Biber
-//!    Paper (format generation, the shared Biber runtime) and of a BibTeX Paper;
+//! 2. `texe build --protected --frozen --offline --force` of a biblatex
+//!    Paper (format generation, the bibliography) and of a BibTeX Paper;
 //! 3. both stages again in a fresh directory, reusing the tree and format;
 //! 4. both stages of a Paper for Shipout.
 //!
@@ -62,10 +62,6 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
             format!("{shared} existed before the hosted builds"),
         )?;
     }
-    require(
-        files_named(&home.join("components"), ".texe-par-ready")?.is_empty(),
-        "the Biber runtime was marked ready before the hosted builds",
-    )?;
 
     let stage = |stage: Stage, job: &Path, arguments: &[&str]| -> Result<Value> {
         let command = std::iter::once(bin.join("texe").into_os_string())
@@ -115,12 +111,12 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
         Ok(report)
     };
 
-    // 1–2. A new shared tree, format and Biber runtime, under the sandbox.
+    // 1–2. A new shared tree and format, under the sandbox.
     let first = job("biber-first", "biber")?;
     let report = hosted(&first)?;
     require(
         report["bibliography_runs"].as_u64() > Some(0),
-        "the hosted Biber build ran no bibliography processor",
+        "the hosted biblatex build made no bibliography",
     )?;
     let trees = files_named(&home.join("package-trees"), ".texe-tree-ready")?;
     require(trees.len() == 1, "the hosted fetch made no shared tree")?;
@@ -132,12 +128,6 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
         !files_named(&home.join("formats/by-inputs"), "inputs.json")?.is_empty(),
         "the hosted build shared no format",
     )?;
-    let runtime = files_named(&home.join("components"), ".texe-par-ready")?;
-    require(
-        runtime.len() == 1,
-        "the shared Biber runtime was not marked ready",
-    )?;
-    let runtime_marked = fs::metadata(&runtime[0])?.modified()?;
 
     let bibtex = job("bibtex", "bibliography")?;
     let report = hosted(&bibtex)?;
@@ -149,7 +139,7 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
     // A lock with a package from outside TeX Live.
     hosted(&job("registry", "registry")?)?;
 
-    // 3. A fresh directory reuses the tree, the format and the Biber runtime.
+    // 3. A fresh directory reuses the tree and the format.
     let tree_count = files_named(&home.join("package-trees"), ".texe-tree-ready")?.len();
     let reuse = job("biber-reuse", "biber")?;
     hosted(&reuse)?;
@@ -161,10 +151,6 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
         files_named(&reuse.join(".texe/build/formats"), "pdflatex.log")?.is_empty(),
         "a fresh directory regenerated a format it could reuse",
     )?;
-    require(
-        fs::metadata(&runtime[0])?.modified()? == runtime_marked,
-        "the shared Biber runtime was unpacked again",
-    )?;
 
     // Shipout, which runs inside texe itself.
     let locked = shipout_example(&journey, "biber")?;
@@ -175,8 +161,8 @@ pub(super) fn run(suite: &SuiteBinaries) -> Result<()> {
     }
     let report = hosted(&paper)?;
     require(
-        report["engine"] == "shipout" && report["bibliography_runs"].as_u64() > Some(0),
-        format!("the hosted build with Shipout ran no Biber: {report}"),
+        report["engine"] == "shipout",
+        format!("this is not Shipout: {report}"),
     )?;
 
     // No hosted build wrote into a shared tree after it was marked complete.

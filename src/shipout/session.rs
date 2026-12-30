@@ -28,6 +28,7 @@ enum Kind {
     State = 5,
     Panic = 6,
     SourceMap = 7,
+    Bibliography = 8,
 }
 
 /// Finds a file that is neither in the paper nor in Shipout.
@@ -65,6 +66,8 @@ pub(crate) struct Output {
     pub(crate) source_map: Vec<u8>,
     /// What the next session should get, if it is not the same as before.
     pub(crate) state: Vec<u8>,
+    /// The `.bbl` file, which only `bibliography` makes.
+    pub(crate) bibliography: Option<Vec<u8>>,
     pub(crate) passes: usize,
     pub(crate) diagnostics: Vec<Diagnostic>,
     /// How much memory the session has now.
@@ -177,6 +180,16 @@ impl Session {
             first.push((b'o', b"state", state));
         }
         let first = request(&first);
+        Self::launch(shipout, "run", first, None)
+    }
+
+    /// Call a function of the module, which gets this first.
+    fn launch(
+        shipout: Arc<Shipout>,
+        function: &'static str,
+        first: Vec<u8>,
+        find: Option<Find>,
+    ) -> Result<Self, TexeError> {
         let (versions, next) = channel();
         let (sender, results) = channel();
         let waiting = Arc::new(Mutex::default());
@@ -190,7 +203,20 @@ impl Session {
             .name("shipout".into())
             .stack_size(2 * WASM_STACK)
             .spawn(move || {
-                let error = run(&shipout, first, next, sender.clone(), wanted);
+                let host = Host {
+                    first: Some(first),
+                    versions: next,
+                    results: sender.clone(),
+                    find,
+                    answer: Vec::new(),
+                    pieces: HashMap::new(),
+                    wanted,
+                    failure: None,
+                    instance: None,
+                    memory: None,
+                    cold: None,
+                };
+                let error = run(&shipout, function, host);
                 let _ = sender.send(Err(error));
             })
             .map_err(|source| TexeError::Io {
@@ -233,7 +259,13 @@ impl Session {
                 offline,
             })
             .map_err(|_| ended())?;
-        let Some(limit) = version.limit else {
+        self.wait(version.limit)
+    }
+
+    /// Wait for the next result, but not longer than this for the work itself.
+    fn wait(&self, limit: Option<Duration>) -> Result<Output, TexeError> {
+        let ended = || TexeError::Build("the session of Shipout has ended".into());
+        let Some(limit) = limit else {
             return self.results.recv().map_err(|_| ended())?;
         };
         let waited = Waiting::total(&self.waiting);
@@ -254,6 +286,18 @@ impl Session {
             }
         }
     }
+}
+
+/// Make a bibliography for biblatex from its control file, `.bcf`, for a paper that
+/// another TeX builds. There is none if the control file is damaged or of a
+/// biblatex that Shipout does not know, and a diagnostic says so.
+pub(crate) fn bibliography(
+    shipout: Arc<Shipout>,
+    control: Vec<u8>,
+    find: Find,
+    limit: Option<Duration>,
+) -> Result<Output, TexeError> {
+    Session::launch(shipout, "biblatex", control, Some(find))?.wait(limit)
 }
 
 /// The parts of the packages and fonts that a session has asked for.
@@ -350,6 +394,7 @@ impl Host {
                 presentation: take(Kind::Presentation),
                 source_map: take(Kind::SourceMap),
                 state: take(Kind::State),
+                bibliography: self.pieces.remove(&(Kind::Bibliography as u32)),
                 memory,
                 ..Output::default()
             };
@@ -369,30 +414,11 @@ impl Host {
     }
 }
 
-/// Run a session to its end, and say why it has ended.
-fn run(
-    shipout: &Shipout,
-    first: Vec<u8>,
-    versions: Receiver<Version>,
-    results: Sender<Result<Output, TexeError>>,
-    wanted: Wanted,
-) -> TexeError {
-    let host = Host {
-        first: Some(first),
-        versions,
-        results,
-        find: None,
-        answer: Vec::new(),
-        pieces: HashMap::new(),
-        wanted,
-        failure: None,
-        instance: None,
-        memory: None,
-        cold: None,
-    };
+/// Run a function of the module to its end, and say why it has ended.
+fn run(shipout: &Shipout, function: &str, host: Host) -> TexeError {
     let mut store = Store::new(&shipout.module.engine, host);
     store.set_epoch_deadline(1);
-    let ended = serve(&shipout.module, &mut store);
+    let ended = serve(&shipout.module, function, &mut store);
     // The module says in its own way that somebody has interrupted it.
     if STOPPED.load(Ordering::SeqCst) {
         return stopped();
@@ -406,7 +432,7 @@ fn run(
     })
 }
 
-fn serve(module: &Module, store: &mut Store<Host>) -> wasmtime::Result<()> {
+fn serve(module: &Module, function: &str, store: &mut Store<Host>) -> wasmtime::Result<()> {
     let mut linker = Linker::new(&module.engine);
     host_functions(&mut linker)?;
     placeholders(&mut linker, module)?;
@@ -414,7 +440,7 @@ fn serve(module: &Module, store: &mut Store<Host>) -> wasmtime::Result<()> {
     let memory = instance.get_memory(&mut *store, "memory");
     store.data_mut().instance = Some(instance);
     store.data_mut().memory = memory;
-    let run = instance.get_typed_func::<(), ()>(&mut *store, "run")?;
+    let run = instance.get_typed_func::<(), ()>(&mut *store, function)?;
     run.call(store, ())
 }
 

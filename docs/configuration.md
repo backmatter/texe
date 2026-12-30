@@ -25,9 +25,9 @@ reference.
 Without another choice, a paper is built with Shipout. It is a part of texe: one
 WebAssembly module, the same on every platform, without a TeX installation. It
 reads what pdfLaTeX and XeLaTeX read, also `fontspec` and `unicode-math`, makes
-BibTeX bibliographies and indexes itself, and brings most packages and fonts of
-TeX Live. texe downloads the module once, about 7 MB, and then the parts of the
-packages that a paper uses. Biber is a separate download for papers that need it.
+bibliographies and indexes itself, and brings most packages and fonts of TeX
+Live. texe downloads the module once, about 7 MB, and then the parts of the
+packages that a paper uses.
 
 | Engine | For |
 | --- | --- |
@@ -145,8 +145,14 @@ build again. If the registry does not have a package, you can
 
 ## Bibliography and indexes
 
-BibTeX, Biber, MakeIndex, and MakeIndex-backed glossaries are detected
-automatically. Extra bibliography search roots need no command override:
+BibTeX, biblatex, MakeIndex, and MakeIndex-backed glossaries are detected
+automatically. Shipout makes the bibliography of a biblatex paper, also when
+another engine typesets it, so no paper needs Biber. A broken entry is a warning
+that names its line, and biblatex features that Shipout does not have are named
+too: Biber's own configuration file, databases from the network, name patterns
+for databases, and BibLaTeXML.
+
+Extra bibliography search roots need no command override:
 
 ```toml
 [bibliography]
@@ -161,7 +167,7 @@ engine = "pdflatex"
 allow_unmanaged_commands = true
 
 [bibliography]
-biber = "tools/biber"
+bibtex = "tools/bibtex"
 
 [index]
 makeindex = "tools/makeindex"
@@ -293,7 +299,4 @@ that the format never reads (a font provider found during discovery) keeps it.
 Protected builds also offer their formats to other build directories through
 `TEXE_HOME/formats/by-inputs`; a build takes one only after hashing its own copy
 of every recorded input. A format that read anything else, such as a project
-file through a `.` search path, is neither reused nor shared. Protected builds
-unpack the pinned Biber runtime once per executable into `TEXE_HOME`, which
-compilers can read and execute but not modify, and give each run its own view
-of it.
+file through a `.` search path, is neither reused nor shared.

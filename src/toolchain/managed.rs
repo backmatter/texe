@@ -1,8 +1,8 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
 use crate::atomic;
@@ -10,26 +10,13 @@ use crate::toolchain::artifact::{
     download_artifact, extract_archive, remove_staging, write_new_file,
 };
 use crate::toolchain::catalog::ManagedArtifact;
-use crate::toolchain::component::runtime_file_identities;
 use crate::toolchain::{
     READY_MARKER, RuntimeFileIdentity, RuntimeMarker, ToolchainIdentity,
-    VERIFICATION_INTERVAL_SECONDS, VERIFICATION_SCHEMA, VerificationPolicy, VerificationStamp,
+    VERIFICATION_INTERVAL_SECONDS, VERIFICATION_SCHEMA, VERIFIED_MARKER, VerificationPolicy,
+    VerificationStamp,
 };
 
-/// A kind of directory that texe fills once, with a marker that lists its files.
-pub(super) struct TreeKind {
-    pub(super) name: &'static str,
-    pub(super) full_name: &'static str,
-    pub(super) marker: &'static str,
-    pub(super) staging_prefix: &'static str,
-}
-
-const RUNTIME: TreeKind = TreeKind {
-    name: "runtime",
-    full_name: "runtime",
-    marker: READY_MARKER,
-    staging_prefix: ".runtime-",
-};
+const STAGING_PREFIX: &str = ".runtime-";
 
 pub(super) fn install_managed_runtime(
     home: &Path,
@@ -41,50 +28,30 @@ pub(super) fn install_managed_runtime(
     offline: bool,
 ) -> Result<(), TexeError> {
     let downloads = home.join("downloads");
-    install_tree(
-        &RUNTIME,
-        root,
-        &identity.fingerprint,
-        verification,
-        |verification| verify_installed_runtime(root, identity, verification),
-        |staging| {
-            for artifact in artifacts {
-                let archive = download_artifact(&downloads, artifact, sources, offline)?;
-                extract_archive(&archive, staging)?;
-            }
-            Ok(RuntimeMarker {
-                schema: "texe.runtime/v1".to_string(),
-                identity: identity.clone(),
-                files: runtime_file_identities(staging)?,
-            })
-        },
-    )
-}
-
-/// Verify the tree at `root`, or let `fill` make it in a staging directory and
-/// write the marker that it returns. `digest` identifies the contents.
-pub(super) fn install_tree<M: Serialize>(
-    kind: &TreeKind,
-    root: &Path,
-    digest: &str,
-    verification: VerificationPolicy,
-    verify: impl Fn(VerificationPolicy) -> Result<(), TexeError>,
-    fill: impl FnOnce(&Path) -> Result<M, TexeError>,
-) -> Result<(), TexeError> {
-    if root.join(kind.marker).is_file() {
-        return verify(verification);
+    let fill = |staging: &Path| {
+        for artifact in artifacts {
+            let archive = download_artifact(&downloads, artifact, sources, offline)?;
+            extract_archive(&archive, staging)?;
+        }
+        Ok(RuntimeMarker {
+            schema: "texe.runtime/v1".to_string(),
+            identity: identity.clone(),
+            files: runtime_file_identities(staging)?,
+        })
+    };
+    let digest = &identity.fingerprint;
+    if root.join(READY_MARKER).is_file() {
+        return verify_installed_runtime(root, identity, verification);
     }
     if root.exists() {
         return Err(TexeError::Toolchain(format!(
-            "managed {} exists without a ready marker: {}; remove that exact directory and retry",
-            kind.full_name,
+            "managed runtime exists without a ready marker: {}; remove that exact directory and retry",
             root.display()
         )));
     }
     let parent = root.parent().ok_or_else(|| {
         TexeError::Toolchain(format!(
-            "managed {} path has no parent: {}",
-            kind.full_name,
+            "managed runtime path has no parent: {}",
             root.display()
         ))
     })?;
@@ -93,13 +60,12 @@ pub(super) fn install_tree<M: Serialize>(
         source,
     })?;
     let staging = parent.join(format!(
-        "{}{}.{}.tmp",
-        kind.staging_prefix,
+        "{STAGING_PREFIX}{}.{}.tmp",
         &digest[..16],
         std::process::id()
     ));
     if staging.exists() {
-        remove_staging(&staging, kind.staging_prefix)?;
+        remove_staging(&staging, STAGING_PREFIX)?;
     }
     fs::create_dir(&staging).map_err(|source| TexeError::Io {
         path: staging.clone(),
@@ -107,7 +73,7 @@ pub(super) fn install_tree<M: Serialize>(
     })?;
 
     let result = (|| {
-        let marker_path = staging.join(kind.marker);
+        let marker_path = staging.join(READY_MARKER);
         let marker =
             serde_json::to_vec_pretty(&fill(&staging)?).map_err(|source| TexeError::Json {
                 path: marker_path.clone(),
@@ -121,9 +87,9 @@ pub(super) fn install_tree<M: Serialize>(
                 record_verification(root, digest);
                 Ok(())
             }
-            Err(_) if root.join(kind.marker).is_file() => {
-                remove_staging(&staging, kind.staging_prefix)?;
-                verify(VerificationPolicy::Deep)
+            Err(_) if root.join(READY_MARKER).is_file() => {
+                remove_staging(&staging, STAGING_PREFIX)?;
+                verify_installed_runtime(root, identity, VerificationPolicy::Deep)
             }
             Err(source) => Err(TexeError::Io {
                 path: root.to_path_buf(),
@@ -132,7 +98,7 @@ pub(super) fn install_tree<M: Serialize>(
         }
     })();
     if result.is_err() && staging.exists() {
-        let _ = remove_staging(&staging, kind.staging_prefix);
+        let _ = remove_staging(&staging, STAGING_PREFIX);
     }
     result
 }
@@ -142,50 +108,29 @@ pub(super) fn verify_installed_runtime(
     identity: &ToolchainIdentity,
     verification: VerificationPolicy,
 ) -> Result<(), TexeError> {
-    verify_tree(
-        &RUNTIME,
-        root,
-        &identity.fingerprint,
-        verification,
-        |marker: RuntimeMarker| {
-            (marker.schema == "texe.runtime/v1" && marker.identity == *identity)
-                .then_some(marker.files)
-        },
-    )
-}
-
-/// `expected_files` gives the files of the marker, if it is the marker of the
-/// pinned recipe.
-pub(super) fn verify_tree<M: DeserializeOwned>(
-    kind: &TreeKind,
-    root: &Path,
-    digest: &str,
-    verification: VerificationPolicy,
-    expected_files: impl FnOnce(M) -> Option<Vec<RuntimeFileIdentity>>,
-) -> Result<(), TexeError> {
-    let marker_path = root.join(kind.marker);
+    let marker_path = root.join(READY_MARKER);
     let bytes = fs::read(&marker_path).map_err(|source| TexeError::Io {
         path: marker_path.clone(),
         source,
     })?;
-    let marker = serde_json::from_slice(&bytes).map_err(|source| TexeError::Json {
-        path: marker_path,
-        source,
-    })?;
-    let files = expected_files(marker).ok_or_else(|| {
-        TexeError::Toolchain(format!(
-            "managed {} identity does not match its pinned recipe: {}",
-            kind.name,
+    let marker: RuntimeMarker =
+        serde_json::from_slice(&bytes).map_err(|source| TexeError::Json {
+            path: marker_path,
+            source,
+        })?;
+    if marker.schema != "texe.runtime/v1" || marker.identity != *identity {
+        return Err(TexeError::Toolchain(format!(
+            "managed runtime identity does not match its pinned recipe: {}",
             root.display()
-        ))
-    })?;
+        )));
+    }
+    let digest = &identity.fingerprint;
     if !deep_verification_due(root, digest, verification) {
         return Ok(());
     }
-    if runtime_file_identities(root)? != files {
+    if runtime_file_identities(root)? != marker.files {
         return Err(TexeError::Toolchain(format!(
-            "managed {} failed installed-file verification: {}",
-            kind.name,
+            "managed runtime failed installed-file verification: {}",
             root.display()
         )));
     }
@@ -193,7 +138,7 @@ pub(super) fn verify_tree<M: DeserializeOwned>(
     Ok(())
 }
 
-/// Decide whether an already-identified runtime or component is due for a full
+/// Decide whether an already-identified runtime is due for a full
 /// rehash. Anything unknown — no stamp, a stamp from another recipe, an
 /// unreadable or backwards clock — reads as due, so the cheap path is only
 /// taken on evidence that the deep check ran recently.
@@ -254,4 +199,74 @@ pub(super) fn unix_time() -> Option<u64> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .map(|since_epoch| since_epoch.as_secs())
+}
+
+pub(super) fn runtime_file_identities(root: &Path) -> Result<Vec<RuntimeFileIdentity>, TexeError> {
+    let mut files = Vec::new();
+    collect_runtime_files(root, root, &mut files)?;
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(files)
+}
+
+fn collect_runtime_files(
+    root: &Path,
+    directory: &Path,
+    files: &mut Vec<RuntimeFileIdentity>,
+) -> Result<(), TexeError> {
+    let entries = fs::read_dir(directory).map_err(|source| TexeError::Io {
+        path: directory.to_path_buf(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| TexeError::Io {
+            path: directory.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|source| TexeError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if file_type.is_symlink() {
+            return Err(TexeError::Toolchain(format!(
+                "managed runtime contains an unexpected symlink: {}",
+                path.display()
+            )));
+        }
+        if file_type.is_dir() {
+            collect_runtime_files(root, &path, files)?;
+        } else if file_type.is_file() {
+            if matches!(
+                path.file_name().and_then(OsStr::to_str),
+                Some(READY_MARKER | VERIFIED_MARKER)
+            ) {
+                continue;
+            }
+            let relative = path.strip_prefix(root).map_err(|_| {
+                TexeError::Toolchain(format!(
+                    "managed runtime file escaped its root: {}",
+                    path.display()
+                ))
+            })?;
+            let portable = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let bytes = fs::read(&path).map_err(|source| TexeError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            files.push(RuntimeFileIdentity {
+                path: portable,
+                sha256: format!("sha256:{}", hex::encode(Sha256::digest(&bytes))),
+            });
+        } else {
+            return Err(TexeError::Toolchain(format!(
+                "managed runtime contains an unsupported filesystem entry: {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
 }

@@ -24,18 +24,9 @@ const SAVED: &str = include_str!("../schemas/texe.diagnostics.schema.json");
 const EVENT: &str = include_str!("../schemas/texe.watch-event.schema.json");
 const SERVED: &str = include_str!("../schemas/texe.serve-event.schema.json");
 
-/// What Biber makes of the bibliography of `BIBLATEX`.
-const BIBLIOGRAPHY: &str = include_str!("fixtures/biblatex.bbl");
-const BIBLATEX: &str = "\\documentclass{article}\n\\usepackage[backend=biber,style=authoryear]\
-    {biblatex}\n\\addbibresource{refs.bib}\n\\begin{document}\nSee \\cite{knuth}.\n\
-    \\printbibliography\n\\end{document}\n";
-const BIBER: &str = r#"#!/bin/sh
-echo run >> "$PAPER/biber-runs"
-for last in "$@"; do :; done
-# There may be no kpsewhich that knows where the bibliography is.
-grep -q "<bcf:datasource .*>/.*/part/refs.bib<" "${last%.bcf}.bcf" || exit 2
-cp "$PAPER/biblatex.bbl" "${last%.bcf}.bbl"
-"#;
+const BIBLATEX: &str = "\\documentclass{article}\n\\usepackage[style=authoryear]{biblatex}\n\
+    \\addbibresource{refs.bib}\n\\begin{document}\nSee \\cite{knuth}.\n\\printbibliography\n\
+    \\end{document}\n";
 
 struct Paper {
     directory: tempfile::TempDir,
@@ -51,11 +42,7 @@ impl Paper {
         let adapter = "#!/bin/sh\nexit 0\n";
         tools::install(
             &paper.tools(),
-            &[
-                ("pqty", tools::PQTY),
-                ("pqty-fls", adapter),
-                ("biber", BIBER),
-            ],
+            &[("pqty", tools::PQTY), ("pqty-fls", adapter)],
         );
         fs::hard_link(env!("CARGO_BIN_EXE_texe"), paper.tools().join("texe")).unwrap();
         paper.file("part/one.tex", "\\ref{a}\n");
@@ -290,23 +277,31 @@ fn a_paper_is_built_with_what_is_there_when_nobody_can_be_asked_for_packages() {
 }
 
 #[test]
-fn texe_runs_biber_for_a_paper_that_asks_for_it() {
+fn a_biblatex_paper_has_its_bibliography_in_every_build() {
     let paper = Paper::new("");
     paper.file("main.tex", BIBLATEX);
     paper.file(
         "part/refs.bib",
         "@book{knuth, author={Knuth, Donald E.}, title={The {\\TeX}book}, year=1984}\n",
     );
-    fs::write(paper.directory.path().join("biblatex.bbl"), BIBLIOGRAPHY).unwrap();
-    let biber = paper.tools().join("biber");
-    paper.settings(&format!(
-        "allow_unmanaged_commands = true\n[bibliography]\nroots = [\"part\"]\nbiber = {}",
-        toml::Value::from(biber.to_string_lossy().into_owned())
-    ));
+    paper.settings("[bibliography]\nroots = [\"part\"]");
+    for options in [&["--force"][..], &["--force", "--protected"]] {
+        let report = paper.build(options, REPORT);
+        assert_eq!(codes(&report), [""; 0], "{report:#}");
+    }
+    let broken = "@book{knuth,\n  title = {The Book},\n  isbn = {12-3},\n}\n@book{knuth,}\n";
+    paper.file("part/refs.bib", broken);
     let report = paper.build(&[], REPORT);
-    assert_eq!(report["bibliography_runs"], 1);
-    assert_eq!(report["warning_count"], 0, "{report:#}");
-    assert_eq!(paper.lines("biber-runs"), 1);
+    let list = report["diagnostics"].as_array().unwrap().iter();
+    let places: Vec<_> = list.map(|one| (&one["file"], &one["line"])).collect();
+    let file = &Value::from("part/refs.bib");
+    let [second, isbn] = [5, 1].map(Value::from);
+    assert_eq!(places, [(file, &second), (file, &isbn)], "{report:#}");
+
+    paper.settings("[bibliography]\nbiber = \"tools/biber\"");
+    let error = &paper.build(&[], ERROR)["error"];
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("remove `bibliography.biber`"), "{error:#}");
 }
 
 #[test]

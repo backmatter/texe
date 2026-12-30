@@ -1,6 +1,6 @@
 //! Failures of the programs that run between engine passes.
 //!
-//! BibTeX, Biber and `MakeIndex` write a transcript in which the line that
+//! BibTeX and `MakeIndex` write a transcript in which the line that
 //! says what went wrong sits between a banner and a page of statistics. This
 //! finds it, and the place in the paper that it is about.
 
@@ -48,7 +48,6 @@ pub(super) fn failure(
     let paper = Paper::new(&names, &manifest.project.entry);
     let findings = match tool {
         "MakeIndex" => makeindex_findings(transcript),
-        "Biber" => biber_findings(transcript),
         _ => bibtex_findings(transcript),
     };
     let mut list: Vec<Diagnostic> = Vec::new();
@@ -84,9 +83,7 @@ pub(super) fn failure(
 fn explain(paper: &Paper<'_>, tool: &str, finding: &Finding) -> Diagnostic {
     let message = &*finding.message;
     let after = |start: &str| message.split_once(start).map(|(_, rest)| rest.trim());
-    let database = after("couldn't open database file ");
-    let database = database.or_else(|| after("Cannot find '")?.split('\'').next());
-    let mut found = if let Some(name) = database {
+    let mut found = if let Some(name) = after("couldn't open database file ") {
         crate::diagnostics::log::missing_bibliography(paper, name)
     } else if let Some(name) = after("couldn't open style file ") {
         crate::diagnostics::log::missing_style(paper, name)
@@ -104,9 +101,6 @@ fn explain(paper: &Paper<'_>, tool: &str, finding: &Finding) -> Diagnostic {
     {
         found = match crate::diagnostics::log::line_of(paper, file, *line) {
             Some(span) => found.at(Some(span), ""),
-            None if file.is_empty() => {
-                found.note(format!("in line {line} of one of the `.bib` files"))
-            }
             None => found.note(format!("in line {line} of {file}")),
         };
     }
@@ -164,33 +158,6 @@ fn private_control_file(file: &str) -> bool {
         || Path::new(file)
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("aux"))
-}
-
-/// Biber prefixes every line with its severity: `[12] Biber.pm:136> ERROR - …`.
-fn biber_findings(transcript: &str) -> Vec<Finding> {
-    let errors = transcript
-        .lines()
-        .filter_map(|line| line.split_once("ERROR - "));
-    let errors = errors.map(|(_, message)| message.trim());
-    errors
-        .filter(|message| !message.is_empty())
-        .map(|message| {
-            // `BibTeX subsystem: /tmp/…/8fe4c98541_71.utf8, line 5, syntax error: …`
-            // is about a copy of a database, without its name.
-            let syntax = message.strip_prefix("BibTeX subsystem: ").and_then(|rest| {
-                let (_, rest) = rest.split_once(", line ")?;
-                let (line, reason) = rest.split_once(", ")?;
-                Some(Finding {
-                    message: reason.to_string(),
-                    place: Some((String::new(), line.parse().ok()?)),
-                })
-            });
-            syntax.unwrap_or_else(|| Finding {
-                message: message.to_string(),
-                place: None,
-            })
-        })
-        .collect()
 }
 
 /// `MakeIndex` reports `!! Input index error (file = F, line = N):` and the
@@ -300,23 +267,19 @@ and the built_in function-call counts, 18 in all, are:
 
     #[test]
     fn a_missing_database_is_shown_where_the_paper_names_it() {
-        let biber = "[57] Biber.pm:136> ERROR - Cannot find 'references.bib'!\n\
-                     [57] Biber.pm:136> INFO - ERRORS: 1\n";
-        for (tool, transcript) in [("BibTeX", MISSING_DATABASE), ("Biber", biber)] {
-            let [found] = &diagnose(tool, transcript)[..] else {
-                panic!("{tool}");
-            };
-            assert_eq!(found.code, "file-not-found");
-            assert_eq!(found.message, "there is no bibliography `references.bib`");
-            assert_eq!(found.place().unwrap(), "main.tex:2:15");
-            assert!(
-                found
-                    .help
-                    .as_ref()
-                    .unwrap()
-                    .contains("[bibliography].roots")
-            );
-        }
+        let [found] = &diagnose("BibTeX", MISSING_DATABASE)[..] else {
+            panic!("there is one mistake");
+        };
+        assert_eq!(found.code, "file-not-found");
+        assert_eq!(found.message, "there is no bibliography `references.bib`");
+        assert_eq!(found.place().unwrap(), "main.tex:2:15");
+        assert!(
+            found
+                .help
+                .as_ref()
+                .unwrap()
+                .contains("[bibliography].roots")
+        );
     }
 
     #[test]
@@ -332,11 +295,6 @@ and the built_in function-call counts, 18 in all, are:
         assert_eq!(found[0].message, "BibTeX: I was expecting a `,` or a `}`");
         assert_eq!(found[0].place().unwrap(), "refs.bib:2:3");
         assert_eq!(found[1].message, "BibTeX: repeated entry");
-        let biber = "[5] Utils.pm:411> ERROR - BibTeX subsystem: \
-                     /tmp/biber_tmp_x/8fe4c98541_71.utf8, line 2, syntax error: found \"title\"\n";
-        let found = diagnose("Biber", biber);
-        assert_eq!(found[0].message, "Biber: syntax error: found \"title\"");
-        assert_eq!(found[0].place().unwrap(), "refs.bib:2:3");
     }
 
     #[test]

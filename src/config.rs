@@ -219,8 +219,10 @@ pub struct PackagesConfig {
 pub struct BibliographyConfig {
     /// BibTeX executable or override.
     pub bibtex: String,
-    /// Biber executable or override.
-    pub biber: String,
+    /// Named another Biber. Shipout makes the bibliographies of biblatex now, so
+    /// this is only read to say so.
+    #[serde(skip_serializing)]
+    pub(crate) biber: Option<String>,
     /// Additional project-owned roots searched recursively for `.bib` and
     /// `.bst` files.
     pub roots: Vec<PathBuf>,
@@ -246,7 +248,7 @@ impl Default for BibliographyConfig {
     fn default() -> Self {
         Self {
             bibtex: "bibtex".to_string(),
-            biber: "biber".to_string(),
+            biber: None,
             roots: Vec::new(),
         }
     }
@@ -285,7 +287,6 @@ impl ProjectManifest {
         let bibliography = BibliographyConfig::default();
         self.replaces_package_tools()
             || self.bibliography.bibtex != bibliography.bibtex
-            || self.bibliography.biber != bibliography.biber
             || self.index.makeindex != IndexConfig::default().makeindex
     }
 }
@@ -350,7 +351,6 @@ mod tests {
         assert_eq!(manifest.toolchain.provider, "managed");
         assert_eq!(manifest.toolchain.channel, "stable");
         assert_eq!(manifest.bibliography.bibtex, "bibtex");
-        assert_eq!(manifest.bibliography.biber, "biber");
         assert!(
             manifest.bibliography.roots.is_empty(),
             "{:?}",

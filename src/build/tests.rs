@@ -311,13 +311,9 @@ fn managed_lualatex_environment_confines_font_inputs_and_cache() {
         root: PathBuf::from("/data/texe/toolchains/luahbtex"),
         binary_dir: PathBuf::from("/data/texe/toolchains/luahbtex/bin/x86_64-linux"),
         format_cache: PathBuf::from("/data/texe/formats"),
-        component_cache: PathBuf::from("/data/texe/components"),
-        downloads: PathBuf::from("/data/texe/downloads"),
         registry_url: "https://example.invalid/texlive.tlpdb.xz".to_string(),
         registry_metadata_sha256: "00".repeat(32),
         bootstrap_providers: Vec::new(),
-        verification: crate::toolchain::VerificationPolicy::Interval,
-        offline: false,
     });
     let format = ManagedFormat {
         root: PathBuf::from("/data/texe/formats/lualatex"),

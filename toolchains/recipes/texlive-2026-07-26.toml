@@ -6,10 +6,6 @@ sources = ["https://texlive.info/tlnet-archive/2026/07/26/tlnet"]
 registry_release = "2026"
 registry_sha256 = "f62de536a6da5ff49d6e56d9fc0f526da21addcdd59d420b4a4b19b8983e18cf"
 
-[biber]
-version = "2.21"
-component_recipe = "par-bootstrap-v1"
-
 [engines.pdflatex]
 runtime_name = "pdftex"
 executable = "pdftex"
@@ -68,8 +64,6 @@ bootstrap_providers = ["amsfonts", "babel", "cm", "dehyph", "dvips", "firstaid",
 
 [platforms.x86_64-linux]
 executable_suffix = ""
-biber_compatibility_library_entry = "shlib/x86_64-linux-thread-multi/libcrypt.so.1"
-biber = { provider = "biber.x86_64-linux", sha512 = "212dcb25a2b90f4e7e47bacea01d66b9d941a7cc2492431192d8edf0640af8d65d31f3f53a28a71ec0e87cec33409200ccc5debafa8d0e84b27f21e60572aee6", size = 25_903_448 }
 
 [platforms.x86_64-linux.artifacts]
 xelatex = [
@@ -104,7 +98,6 @@ lualatex = [
 
 [platforms.windows]
 executable_suffix = ".exe"
-biber = { provider = "biber.windows", sha512 = "c62b673ad3259ea838658892b512d115b81bcc58686acfebe3f3d422683351ba1fc5775b7137dd733dc008ff07928924e50f415a24491c26be772a12aec581ee", size = 24_396_452 }
 
 [platforms.windows.artifacts]
 xelatex = [
@@ -140,7 +133,6 @@ lualatex = [
 
 [platforms.universal-darwin]
 executable_suffix = ""
-biber = { provider = "biber.universal-darwin", sha512 = "dd8d62dcff5d5b542d48846e447414d3dcab7c492387ef85562deeebf3d6a08b001d47b58be87595f7854e5ba602076d1e0641a396157d0227dedd747fac9bdf", size = 69_739_628 }
 
 [platforms.universal-darwin.artifacts]
 xelatex = [

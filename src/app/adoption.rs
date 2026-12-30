@@ -250,7 +250,6 @@ fn preflight(
         ("write18", "shell escape"),
         ("makeglossaries", "makeindex (glossary)"),
         ("makeindex", "makeindex"),
-        ("addbibresource", "biber"),
     ] {
         if (marker == "minted" && minted) || (marker != "minted" && has(marker)) {
             external_tools.push(tool);

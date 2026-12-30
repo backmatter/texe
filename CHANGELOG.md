@@ -6,6 +6,25 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.20](https://github.com/backmatter/texe/compare/v0.1.19...v0.1.20) - 2026-12-30
+
+### Added
+- Make the bibliographies of biblatex with Shipout, for its own papers and for those of pdfLaTeX, XeLaTeX and LuaLaTeX. The first one needs no download of 26 MB any more, and a changed bibliography no longer costs a second of Biber
+- Build Shipout papers with biblatex under `--protected` on macOS and Windows too
+
+### Changed
+- Ship Shipout 0.1.7, which makes the bibliographies of biblatex itself
+- Show a mistake in a database of biblatex as a warning with its file and line, and still make the PDF
+- Unpack the runtimes of TeX Live again once, because they no longer bring Biber. A paper that is built with `--frozen` needs one normal `texe build` before
+
+### Removed
+- Biber, with its download, its shared runtime and its rules in the sandbox. `texe clean` removes what older versions have left
+- The setting `bibliography.biber`: another program there is an error that says to remove it. `biber.conf`, databases from the network, name patterns for databases and BibLaTeXML are not supported, and a warning says so
+
+### Fixed
+- Repair the record of a published PDF if `.texe/published.json` was lost, so jumps between the source and the PDF work again
+- See on Windows that a file was replaced by one with the same size and time
+
 ## [0.1.19](https://github.com/backmatter/texe/compare/v0.1.18...v0.1.19) - 2026-12-30
 
 This release also brings everything of 0.1.18, which was never published.

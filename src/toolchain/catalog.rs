@@ -47,16 +47,8 @@ pub(super) struct SnapshotRecipe {
     /// lower case and in order, from the file beside the recipe.
     #[serde(skip)]
     pub(super) registry_names: &'static [[u8; 4]],
-    pub(super) biber: BiberRecipe,
     pub(super) engines: BTreeMap<String, EngineRecipe>,
     pub(super) platforms: BTreeMap<String, PlatformRecipe>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct BiberRecipe {
-    pub(super) version: String,
-    pub(super) component_recipe: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,9 +64,6 @@ pub(super) struct EngineRecipe {
 #[serde(deny_unknown_fields)]
 pub(super) struct PlatformRecipe {
     pub(super) executable_suffix: String,
-    #[serde(default)]
-    pub(super) biber_compatibility_library_entry: Option<String>,
-    pub(super) biber: ManagedArtifact,
     pub(super) artifacts: BTreeMap<String, Vec<ManagedArtifact>>,
 }
 
@@ -102,13 +91,6 @@ impl<'a> ManagedSelection<'a> {
             .get(self.engine_name)
             .expect("catalog validation guarantees an artifact table")
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct PlatformSelection<'a> {
-    pub(super) snapshot: &'a SnapshotRecipe,
-    pub(super) target: &'static str,
-    pub(super) platform: &'a PlatformRecipe,
 }
 
 pub(super) fn catalog() -> Result<&'static ToolchainCatalog, TexeError> {
@@ -148,31 +130,19 @@ pub(super) fn select(channel: &str, engine: &str) -> Result<ManagedSelection<'st
             snapshot.snapshot
         ))
     })?;
-    let PlatformSelection {
-        target, platform, ..
-    } = select_platform(channel)?;
+    let target = platform::current_target()?;
+    let platform = snapshot.platforms.get(target).ok_or_else(|| {
+        TexeError::Toolchain(format!(
+            "managed snapshot `{}` has no recipe for target `{target}`",
+            snapshot.snapshot
+        ))
+    })?;
     Ok(ManagedSelection {
         snapshot,
         engine_name,
         engine: engine_recipe,
         target,
         platform,
-    })
-}
-
-pub(super) fn select_platform(channel: &str) -> Result<PlatformSelection<'static>, TexeError> {
-    let snapshot = select_snapshot(channel)?;
-    let target = platform::current_target()?;
-    let platform_recipe = snapshot.platforms.get(target).ok_or_else(|| {
-        TexeError::Toolchain(format!(
-            "managed snapshot `{}` has no recipe for target `{target}`",
-            snapshot.snapshot
-        ))
-    })?;
-    Ok(PlatformSelection {
-        snapshot,
-        target,
-        platform: platform_recipe,
     })
 }
 
@@ -224,8 +194,6 @@ fn validate_snapshot(filename: &str, recipe: &SnapshotRecipe) -> Result<(), Stri
     validate_snapshot_sources(recipe)?;
     validate_digest("registry_sha256", &recipe.registry_sha256, 64)?;
     validate_identifier("registry_release", &recipe.registry_release)?;
-    validate_identifier("Biber version", &recipe.biber.version)?;
-    validate_identifier("Biber component recipe", &recipe.biber.component_recipe)?;
     validate_engines(recipe)?;
     validate_platforms(recipe)
 }
@@ -328,22 +296,6 @@ fn validate_platform(
             recipe.snapshot
         ));
     }
-    if target == "x86_64-linux" && platform.biber_compatibility_library_entry.is_none() {
-        return Err(format!(
-            "{} target `{target}` must pin its Biber compatibility library entry",
-            recipe.snapshot
-        ));
-    }
-    if target != "x86_64-linux" && platform.biber_compatibility_library_entry.is_some() {
-        return Err(format!(
-            "{} target `{target}` has an unexpected Biber compatibility library entry",
-            recipe.snapshot
-        ));
-    }
-    if let Some(entry) = &platform.biber_compatibility_library_entry {
-        validate_portable_relative_path("Biber compatibility library entry", entry)?;
-    }
-    validate_artifact("Biber artifact", &platform.biber)?;
     let expected_engines = recipe.engines.keys().collect::<BTreeSet<_>>();
     let artifact_engines = platform.artifacts.keys().collect::<BTreeSet<_>>();
     if artifact_engines != expected_engines {
@@ -469,23 +421,9 @@ fn validate_digest(field: &str, value: &str, length: usize) -> Result<(), String
     Ok(())
 }
 
-fn validate_portable_relative_path(field: &str, value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value.starts_with('/')
-        || value.ends_with('/')
-        || value
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-        || value.contains('\\')
-    {
-        return Err(format!("{field} `{value}` is not a portable relative path"));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::toolchain::catalog::{catalog, select, select_platform};
+    use crate::toolchain::catalog::{catalog, select};
 
     #[test]
     fn embedded_catalog_is_complete_and_valid() {
@@ -513,7 +451,7 @@ mod tests {
 
     #[test]
     fn unknown_snapshots_and_engines_are_rejected() {
-        assert!(select_platform("texlive-2099-01-01").is_err());
+        assert!(select("texlive-2099-01-01", "pdflatex").is_err());
         assert!(select("stable", "latex").is_err());
     }
 }

@@ -19,7 +19,6 @@ pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 
 pub(crate) const DOWNLOAD_ATTEMPTS: u32 = 3;
 pub(crate) const RETRY_BACKOFF: Duration = Duration::from_millis(500);
 const READY_MARKER: &str = ".texe-runtime.json";
-const COMPONENT_MARKER: &str = ".texe-component.json";
 const VERIFIED_MARKER: &str = ".texe-verified.json";
 const VERIFICATION_SCHEMA: &str = "texe.verification/v1";
 /// A managed runtime is immutable and owned by the account that installed it,
@@ -87,23 +86,9 @@ pub struct ManagedRuntime {
     /// pretending the managed provider can infer unsupported targets.
     pub binary_dir: PathBuf,
     pub format_cache: PathBuf,
-    pub component_cache: PathBuf,
-    pub downloads: PathBuf,
     pub registry_url: String,
     pub registry_metadata_sha256: String,
     pub bootstrap_providers: Vec<String>,
-    /// Applied to components installed lazily below this runtime, so a Biber
-    /// download is verified exactly as deeply as the runtime that needs it.
-    pub verification: VerificationPolicy,
-    /// Forbid every managed component network request.
-    pub offline: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManagedBiber {
-    pub executable: PathBuf,
-    pub library_dir: PathBuf,
-    pub cache_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,21 +138,14 @@ struct RuntimeFileIdentity {
     sha256: String,
 }
 
-/// Records when every installed file below a runtime or component directory
-/// last hashed as expected. Excluded from the hashed file set, so writing it
+/// Records when every installed file below a runtime directory last
+/// hashed as expected. Excluded from the hashed file set, so writing it
 /// cannot invalidate the directory it describes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct VerificationStamp {
     schema: String,
     fingerprint: String,
     verified_at: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ComponentMarker {
-    schema: String,
-    artifacts: Vec<ToolchainArtifactIdentity>,
-    files: Vec<RuntimeFileIdentity>,
 }
 
 /// Describe editor package roots without resolving or downloading the runtime.
@@ -257,13 +235,9 @@ pub(crate) fn resolve_managed(
             binary_dir,
             root,
             format_cache: home.join("formats"),
-            component_cache: home.join("components"),
-            downloads: home.join("downloads"),
             registry_url: format!("{}/tlpkg/texlive.tlpdb.xz", selection.snapshot.tlnet_base),
             registry_metadata_sha256: selection.snapshot.registry_sha256.clone(),
             bootstrap_providers: selection.engine.bootstrap_providers.clone(),
-            verification,
-            offline,
         }),
         verification,
         offline,
@@ -299,7 +273,7 @@ pub(crate) fn registry_may_have(digest: &str, name: &str) -> bool {
 }
 
 /// Shipout is a part of texe and the same on every platform. It has no
-/// executables, so only the snapshot of its packages and Biber are left.
+/// executables, so only the snapshot of its packages is left.
 fn resolve_shipout(
     request: &ToolchainConfig,
     verification: VerificationPolicy,
@@ -308,13 +282,7 @@ fn resolve_shipout(
     let snapshot = catalog::select_snapshot(&request.channel)?;
     let release = &*crate::shipout::RELEASE;
     let mut hasher = Sha256::new();
-    for part in [
-        &release.module,
-        &release.cold,
-        &release.index,
-        &snapshot.biber.version,
-        &snapshot.biber.component_recipe,
-    ] {
+    for part in [&release.module, &release.cold, &release.index] {
         hasher.update(part.as_bytes());
         hasher.update(b"\n");
     }
@@ -394,7 +362,6 @@ pub struct LiveToolchainArtifacts {
     pub home: PathBuf,
     pub runtimes: BTreeSet<String>,
     pub fingerprints: BTreeSet<String>,
-    pub components: BTreeSet<String>,
     pub downloads: BTreeSet<String>,
     /// SHA-256 of every file of Shipout.
     pub shipout: BTreeSet<String>,
@@ -415,7 +382,6 @@ pub fn live_toolchain_artifacts() -> Result<LiveToolchainArtifacts, TexeError> {
         home: texe_data_home()?,
         runtimes: BTreeSet::new(),
         fingerprints: BTreeSet::new(),
-        components: BTreeSet::new(),
         downloads: BTreeSet::new(),
         shipout: crate::shipout::current_files()?,
     };
@@ -423,17 +389,6 @@ pub fn live_toolchain_artifacts() -> Result<LiveToolchainArtifacts, TexeError> {
         let Some(platform_recipe) = snapshot.platforms.get(target) else {
             continue;
         };
-        let platform_selection = catalog::PlatformSelection {
-            snapshot,
-            target,
-            platform: platform_recipe,
-        };
-        live.components
-            .insert(biber_component_name(platform_selection));
-        live.downloads.insert(format!(
-            "{}.tar.xz",
-            platform_selection.platform.biber.sha512
-        ));
         for (engine_name, engine) in &snapshot.engines {
             let selection = catalog::ManagedSelection {
                 snapshot,
@@ -463,29 +418,15 @@ fn runtime_name(selection: catalog::ManagedSelection<'_>, identity: &ToolchainId
     )
 }
 
-fn biber_component_name(selection: catalog::PlatformSelection<'_>) -> String {
-    format!(
-        "biber-{}-{}-{}-{}",
-        selection.snapshot.biber.version,
-        selection.target,
-        selection.snapshot.biber.component_recipe,
-        &selection.platform.biber.sha512[..16]
-    )
-}
-
 fn managed_identity(selection: catalog::ManagedSelection<'_>) -> ToolchainIdentity {
     let runtime_artifacts = selection.artifacts();
-    let mut artifacts = runtime_artifacts
+    let artifacts = runtime_artifacts
         .iter()
         .map(|artifact| ToolchainArtifactIdentity {
             provider: artifact.provider.clone(),
             sha512: format!("sha512:{}", artifact.sha512),
         })
-        .collect::<Vec<_>>();
-    artifacts.push(ToolchainArtifactIdentity {
-        provider: selection.platform.biber.provider.clone(),
-        sha512: format!("sha512:{}", selection.platform.biber.sha512),
-    });
+        .collect();
     let mut hasher = Sha256::new();
     hasher.update(selection.snapshot.snapshot.as_bytes());
     hasher.update(selection.target.as_bytes());
@@ -499,9 +440,6 @@ fn managed_identity(selection: catalog::ManagedSelection<'_>) -> ToolchainIdenti
         hasher.update(artifact.provider.as_bytes());
         hasher.update(artifact.sha512.as_bytes());
     }
-    hasher.update(selection.platform.biber.provider.as_bytes());
-    hasher.update(selection.platform.biber.sha512.as_bytes());
-    hasher.update(selection.snapshot.biber.component_recipe.as_bytes());
     ToolchainIdentity {
         provider: "managed".to_string(),
         engine: selection.engine_name.to_string(),
@@ -541,12 +479,10 @@ pub(crate) fn texe_data_home() -> Result<PathBuf, TexeError> {
 
 mod artifact;
 mod catalog;
-mod component;
 mod managed;
 mod platform;
 mod system;
 
-pub use component::{ensure_bundled_biber, ensure_managed_biber};
 use managed::install_managed_runtime;
 pub use system::{executable_version, resolve_executable};
 pub(crate) use system::{protected_manifest_executable, resolve_system, validate_protected_tools};
@@ -578,22 +514,15 @@ mod tests {
     use crate::TexeError;
     use crate::toolchain::artifact::download_artifact;
     use crate::toolchain::catalog::{self, ManagedArtifact};
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    use crate::toolchain::component::extract_biber_compatibility_library;
-    use crate::toolchain::component::{
-        biber_artifact_identities, runtime_file_identities, verify_managed_component,
-    };
     use crate::toolchain::managed::{
-        install_managed_runtime, record_verification, unix_time, verification_stamp_path,
-        verify_installed_runtime,
+        install_managed_runtime, record_verification, runtime_file_identities, unix_time,
+        verification_stamp_path, verify_installed_runtime,
     };
     use crate::toolchain::{
-        COMPONENT_MARKER, ComponentMarker, READY_MARKER, RuntimeMarker, ToolchainIdentity,
-        VERIFICATION_INTERVAL_SECONDS, VERIFICATION_SCHEMA, VerificationPolicy, VerificationStamp,
-        managed_identity, resolve_executable,
+        READY_MARKER, RuntimeMarker, ToolchainIdentity, VERIFICATION_INTERVAL_SECONDS,
+        VERIFICATION_SCHEMA, VerificationPolicy, VerificationStamp, managed_identity,
+        resolve_executable,
     };
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    use std::io::Write as _;
 
     #[test]
     fn a_system_xelatex_starts_with_the_packages_of_its_own_recipe() {
@@ -619,13 +548,6 @@ mod tests {
                     .get(engine)
                     .expect("engine artifacts")
                     .len()
-                    + 1
-            );
-            assert!(
-                identity
-                    .artifacts
-                    .iter()
-                    .any(|artifact| artifact.provider == selection.platform.biber.provider)
             );
             assert_eq!(
                 identity.registry_metadata_digest.as_deref(),
@@ -691,16 +613,16 @@ mod tests {
             managed_identity(catalog::select("stable", "lualatex").expect("LuaLaTeX selection"));
         let expected = match pdf.target.as_str() {
             "x86_64-linux" => (
-                "e5a62dc62ece5a0767fc1a6f0f32e099d14bed1893b3d7ea99f73a0ec4e1f029",
-                "042d2d619304efb52f44a6c7c486247be2a2ee386fedf7fca5afcb65a71f18c1",
+                "860373fd3c1e60649c32ffb844186cac1cfb04318280abbb86c29877e269393f",
+                "9e4fd84ba045f6f3dc692cf4925eee59b9a0b39371f2dd5d2531d369cdb9a17f",
             ),
             "windows" => (
-                "550cbf9b6f5848d272fc43e3965a352ceb2e28bd3cef7e821c40ca0c1581f8fc",
-                "62c60da8b98fa07458bba2c13e4187761b0d0f89c92dd8160b4c9e4aa914d998",
+                "66d9876b0acdb07d8568b51e5a25d97fcd7cbdcf8bc04a12511535e195a50e83",
+                "47e59cdaf7a04ca03b2e9f331af3f059c8e9b61be7fa41f7848ece1fccc86033",
             ),
             "universal-darwin" => (
-                "2c756c020bd350fb5689b516e2edde1a0c92ae28f6eb43fe75678415d825109b",
-                "df3c9239dd35b05cd6e92cc31f69e326237561d7d7b6aa95d4199c8789777b0f",
+                "53a75c71c96dcae9a8840de764c09dcdf226cae49b1bb2eae9d1e1833a8552e8",
+                "59f0dd95113d8fc2957017aca07fd0cc4efffaa975cb36a4749822ee81c0e2e4",
             ),
             target => panic!("unexpected managed target {target}"),
         };
@@ -871,31 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn installed_component_verification_detects_tampering() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let root = directory.path();
-        fs::create_dir_all(root.join("bin")).expect("bin directory");
-        fs::write(root.join("bin/biber"), b"processor").expect("component file");
-        let artifacts =
-            biber_artifact_identities(catalog::select_platform("stable").expect("stable platform"));
-        let marker = ComponentMarker {
-            schema: "texe.component/v1".to_string(),
-            artifacts: artifacts.clone(),
-            files: runtime_file_identities(root).expect("component identity"),
-        };
-        fs::write(
-            root.join(COMPONENT_MARKER),
-            serde_json::to_vec(&marker).expect("marker JSON"),
-        )
-        .expect("marker");
-        verify_managed_component(root, &artifacts, VerificationPolicy::Deep)
-            .expect("untampered component");
-        fs::write(root.join("bin/biber"), b"changed").expect("tamper component");
-        assert!(verify_managed_component(root, &artifacts, VerificationPolicy::Deep).is_err());
-    }
-
-    #[test]
-    fn offline_missing_runtime_component_fails_before_creating_a_download() {
+    fn offline_missing_runtime_artifact_fails_before_creating_a_download() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let artifact = ManagedArtifact {
             provider: "offline-fixture".to_string(),
@@ -911,39 +809,6 @@ mod tests {
                 .next()
                 .is_none(),
             "offline mode must not create a partial download"
-        );
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[test]
-    fn biber_install_extracts_its_pinned_bootstrap_library() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let executable = directory.path().join("biber");
-        let selection = catalog::select_platform("stable").expect("stable platform");
-        let entry = selection
-            .platform
-            .biber_compatibility_library_entry
-            .as_deref()
-            .expect("Linux compatibility library");
-        let mut archive =
-            zip::ZipWriter::new(fs::File::create(&executable).expect("Biber fixture"));
-        archive
-            .start_file(
-                entry,
-                zip::write::SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Deflated),
-            )
-            .expect("library entry");
-        archive.write_all(b"pinned libcrypt byte").expect("library");
-        archive.finish().expect("finish archive");
-
-        let destination = directory.path().join("lib");
-        extract_biber_compatibility_library(&executable, &destination, entry)
-            .expect("extract compatibility library");
-
-        assert_eq!(
-            fs::read(destination.join("libcrypt.so.1")).expect("extracted library"),
-            b"pinned libcrypt byte"
         );
     }
 

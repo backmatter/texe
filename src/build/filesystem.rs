@@ -130,11 +130,11 @@ pub(super) fn auxiliary_snapshot(
                 .strip_prefix(directory)
                 .expect("auxiliary came from the output directory")
                 .to_path_buf();
-            // LaTeX never reads the Biber control file: only what Biber's
-            // output depends on can make another pass necessary, not the
-            // order a moving float cites the same keys in.
+            // LaTeX never reads the control file of biblatex: only what the
+            // bibliography depends on can make another pass necessary, not
+            // the order a moving float cites the same keys in.
             let bytes = if path.extension() == Some(OsStr::new("bcf")) {
-                super::bibliography::biber_control_identity(&bytes)
+                super::biblatex::control_identity(&bytes)
             } else {
                 bytes
             };

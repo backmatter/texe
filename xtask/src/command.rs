@@ -188,7 +188,8 @@ pub(crate) fn executable_name(name: &str) -> OsString {
 }
 
 pub(crate) fn clean_environment(command: &mut Command, root: &Path, bin: &Path) {
-    let inherited = ["SystemRoot", "WINDIR", "COMSPEC"]
+    // The files of a Shipout that is not released yet.
+    let inherited = ["SystemRoot", "WINDIR", "COMSPEC", "TEXE_SHIPOUT_FILES"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
         .collect::<Vec<_>>();
