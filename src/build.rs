@@ -775,6 +775,10 @@ impl<'a> BuildContext<'a> {
         if artifact.file_stem() != self.manifest.project.entry.file_stem() {
             return None;
         }
+        let pdf = recorded.outputs.first()?;
+        if !artifact::is_recorded(self.project_root, pdf) {
+            return None;
+        }
         let [source_map, presentation] = extras_of(artifact.file_name()?.as_ref()).map(|extra| {
             let mut outputs = recorded.outputs.iter();
             outputs

@@ -1,4 +1,5 @@
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 #[cfg(all(test, unix))]
 use std::fs;
@@ -70,6 +71,25 @@ pub(crate) const SOURCE_MAP: &str = "source-map.json.gz";
 pub(crate) const PRESENTATION: &str = "presentation.json";
 const EXTRAS: [&str; 2] = [SOURCE_MAP, PRESENTATION];
 const EXTRAS_DIRECTORY: &str = ".texe/published";
+/// The SHA-256 of what texe has published, by its name.
+const RECORD: &str = ".texe/published.json";
+
+fn record(project_root: &Path) -> Result<BTreeMap<String, String>, TexeError> {
+    let path = project_root.join(RECORD);
+    let limit = super::generated::MAX_METADATA;
+    let bytes = super::generated::optional(project_root, project_root, &path, limit)?;
+    let record = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    Ok(record.unwrap_or_default())
+}
+
+/// Whether the record knows the output with this digest. Somebody may have
+/// deleted it, and an editor finds nothing of a PDF without it.
+pub(super) fn is_recorded(project_root: &Path, output: &crate::state::OutputDigest) -> bool {
+    let name = output.path.file_name().unwrap_or_default();
+    let digest = output.digest.strip_prefix("sha256:");
+    let record = record(project_root).unwrap_or_default();
+    record.get(&*name.to_string_lossy()).map(String::as_str) == digest
+}
 
 /// Where they are from the project's root, for a PDF of this name.
 pub(crate) fn extras_of(pdf: &Path) -> [PathBuf; 2] {
@@ -184,15 +204,8 @@ pub(super) fn publish_artifact(
     // Keep one previous owned generation as well, so a bad compiler result can
     // always be recovered without accumulating every successful build.
     crate::build::generated::private_directory(project_root, Path::new(".texe/recovery"))?;
-    let ownership_path = project_root.join(".texe/published.json");
-    let mut ownership: std::collections::BTreeMap<String, String> = super::generated::optional(
-        project_root,
-        project_root,
-        &ownership_path,
-        super::generated::MAX_METADATA,
-    )?
-    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    .unwrap_or_default();
+    let ownership_path = project_root.join(RECORD);
+    let mut ownership = record(project_root)?;
     let mut owned_previous = [None, None];
     for (position, (path, previous)) in previous.into_iter().enumerate() {
         let key = path.file_name().unwrap().to_string_lossy().into_owned();
