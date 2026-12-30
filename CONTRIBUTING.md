@@ -37,6 +37,14 @@ RUSTDOCFLAGS="-D warnings -D missing-docs" cargo doc --workspace --no-deps --loc
 node --test tests/*.test.js
 ```
 
+While you work, run only what you touch: `cargo test --test cli`,
+`cargo test --lib <filter>`, or `-p <crate>`. Leave out `--release`: development
+and test builds share one incremental profile, and only `--release` builds
+everything again. A build for development prints `texe <version>+dev`.
+
+With an empty `TEXE_HOME`, texe downloads its tools and packages again. To skip
+that, start from a copy: `cp -a ~/.local/share/texe "$TEXE_HOME"`.
+
 Dependency policy needs `cargo-deny`. Install it with
 `cargo install cargo-deny --locked`, then run `cargo deny check`.
 
