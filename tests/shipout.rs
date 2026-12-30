@@ -584,6 +584,13 @@ fn an_editor_can_ask_where_each_word_is_from() {
         (&report["cached"], report["source_map"].as_str()),
         (&true.into(), map.to_str())
     );
+    // Without the record, nobody would find the map any more.
+    let record = paper.project().join(".texe/published.json");
+    let before = fs::read(&record).unwrap();
+    fs::remove_file(&record).unwrap();
+    writeln!(serve.requests.as_ref().unwrap(), "{request}").unwrap();
+    assert_eq!(serve.answer()["report"]["cached"], false);
+    assert_eq!(fs::read(&record).unwrap(), before);
     // It stays with its PDF when another version has a mistake.
     paper.write("A \\mistake here");
     writeln!(serve.requests.as_ref().unwrap(), "{request}").unwrap();

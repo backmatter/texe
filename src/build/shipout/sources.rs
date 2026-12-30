@@ -34,6 +34,9 @@ pub(super) enum Stamp {
         changed: (i64, i64),
         #[cfg(unix)]
         inode: u64,
+        /// Another file in its place can have the size and time of the one before.
+        #[cfg(not(unix))]
+        created: Option<SystemTime>,
     },
     Bytes(Vec<u8>),
 }
@@ -50,6 +53,8 @@ impl Stamp {
             changed: (data.ctime(), data.ctime_nsec()),
             #[cfg(unix)]
             inode: data.ino(),
+            #[cfg(not(unix))]
+            created: data.created().ok(),
         })
     }
 }
@@ -314,6 +319,8 @@ mod tests {
                 changed: (0, 0),
                 #[cfg(unix)]
                 inode: 0,
+                #[cfg(not(unix))]
+                created: None,
             };
             Source::new(None, stamp)
         };
