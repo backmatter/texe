@@ -6,6 +6,19 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.19](https://github.com/backmatter/texe/compare/v0.1.18...v0.1.19) - 2026-12-30
+
+This release also brings everything of 0.1.18, which was never published.
+
+### Changed
+- Ship Shipout 0.1.6, which explains a mistake by what the engine itself has read
+
+### Fixed
+- Blame a sign or a command in the text of a footnote, a heading, a caption or a title only if it is surely wrong by itself, and never a key, a name in an option or a drawing, code, a definition or a formula beside it
+- Show the line, and offer no fix, when neither the log nor the source proves which place is wrong
+- Name the line of a mistake in text over several lines, in the title and in a macro of the paper
+- Find errors behind a full line of the log, and read accents, times and options in it
+
 ## [0.1.18](https://github.com/backmatter/texe/compare/v0.1.17...v0.1.18) - 2026-12-29
 
 ### Added
