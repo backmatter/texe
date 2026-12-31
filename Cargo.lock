@@ -1445,7 +1445,9 @@ dependencies = [
 
 [[package]]
 name = "pqty-set"
-version = "0.1.14"
+version = "0.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebab779f04e102949682f1b1460b3d65ed6f488428922fc9fd79aeb845d07b47"
 
 [[package]]
 name = "proc-macro2"
@@ -1932,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "texe"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "brotli-decompressor",
  "clap",

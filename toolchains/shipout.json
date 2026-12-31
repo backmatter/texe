@@ -1,9 +1,9 @@
 {
-  "version": "0.1.7",
+  "version": "0.1.8",
   "source": "https://citet.eu/api/shipout-runtime",
-  "module": "e594f349c135456fe65ca1520ebff2e4a6ab77d2a6712bff73eb1a3b67006aee",
-  "cold": "d7a90589ee577c92cb0f9d9dde50a9ee380de3e18e3321dedda31d84ed135c4f",
-  "index": "ae89e9b9d4399aa9b7c449739689cdc72951de9ea22e68f7ed5850f8f5c3a842",
+  "module": "b30ef72c8f91bacdcaf4c6bb889e57f8116da173eeb905780b6ba1d70c415e6a",
+  "cold": "304740d16f2edc8e912c298ac077f366e9e964df515bd7f901c275227a1fb779",
+  "index": "f2e7e22602e6e01867dd0a5b00bc030cb18a48afb36ee2a40b72a305f6d9d29b",
   "needs": "025271c6f4870f53d7516d3a05606f37eb395423eedb1feec51ab43fb44671ef",
   "set": "f15054f68a27bde2dbf2199657a93d8e30c821716cdb2f109aae7f52e8e318bb"
 }
