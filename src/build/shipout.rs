@@ -1,9 +1,11 @@
 //! Building with Shipout.
 //!
-//! Shipout runs the passes, bibliographies and indexes of a paper by itself, and
-//! has most packages and fonts. It asks for each other file by its name. The
-//! answer is a file of a locked package, or nothing. Then pqty looks for the
-//! package that has the file, and the paper gets another build.
+//! Shipout runs the passes, bibliographies and indexes of a paper by itself. All
+//! packages of TeX Live and most of pqty's registry are in its package set. It asks
+//! for each other file by its name, and for those that the paper chooses in another
+//! version. The answer is a file of a locked package, or nothing. Then pqty looks
+//! for a package in its registry that has the file, and the paper gets another
+//! build.
 //!
 //! `texe watch` keeps the session, which only builds again what an edit changes.
 //! What a session leaves in `.texe` makes the next one begin faster.
@@ -31,10 +33,9 @@ use crate::build::{
 use crate::compiler_sandbox;
 use crate::config::ProjectManifest;
 use crate::diagnostics::{self, Diagnostic, Failure, Severity};
-use crate::package::{Convergence, PackageEnvironment, ReconcileRequest};
+use crate::package::{Convergence, PackageEnvironment};
 use crate::progress::PhaseKind;
 use crate::shipout::{Output, Request, Session};
-use crate::toolchain::registry_may_have;
 use packages::{Answers, Packages};
 use sources::{Sources, Stamp};
 
@@ -280,7 +281,7 @@ impl BuildContext<'_> {
             .phase(PhaseKind::EngineFinal, label, compiled)?;
         let misses = course.misses;
         let mut unknown: BTreeSet<_> = missing.difference(&misses.files).cloned().collect();
-        unknown.retain(|name| is_package_file(name) || registry_may_have(&misses.registry, name));
+        unknown.retain(|name| is_package_file(name));
         if !course.frozen && !unknown.is_empty() {
             return Ok(Settled::Lacks(unknown));
         }
@@ -484,7 +485,11 @@ impl BuildContext<'_> {
         let state = generated::read_local(&self.state_file(), generated::MAX_ARTIFACT);
         Ok(Running {
             key,
-            session: Session::start(shipout, &state.unwrap_or_default())?,
+            session: Session::start(
+                shipout,
+                answers.packages.names(),
+                &state.unwrap_or_default(),
+            )?,
             answers: Arc::new(answers),
             given: BTreeMap::new(),
         })
@@ -509,35 +514,8 @@ impl BuildContext<'_> {
         state: &mut BuildState,
         names: &BTreeSet<String>,
     ) -> Result<Convergence, TexeError> {
-        let registry = &state.languages.registry_misses.registry;
-        let in_registry: BTreeSet<_> = names
-            .iter()
-            .filter(|name| registry_may_have(registry, name))
-            .cloned()
-            .collect();
-        let found = if in_registry.is_empty() {
-            Convergence::Stable
-        } else {
-            let label = "looking for more packages";
-            self.progress.phase(PhaseKind::Package, label, || {
-                let request = ReconcileRequest {
-                    project_root: self.project_root,
-                    manifest: self.manifest,
-                    toolchain: self.toolchain,
-                    lock: &self.lock,
-                    trace: &self.build_root.join("missing.trace.json"),
-                    frozen: false,
-                    progress: &self.progress,
-                };
-                self.tools.require_known(&request, &in_registry)
-            })?
-        };
-        if found == Convergence::Changed {
-            return Ok(found);
-        }
-        let packages = names.iter().filter(|name| is_package_file(name));
-        let packages: Vec<_> = packages.cloned().collect();
-        if !packages.is_empty() && self.add_registry_packages(state, &packages)? {
+        let packages: Vec<_> = names.iter().cloned().collect();
+        if self.add_registry_packages(state, &packages)? {
             return Ok(Convergence::Changed);
         }
         let misses = &mut state.languages.registry_misses;

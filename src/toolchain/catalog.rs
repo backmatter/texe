@@ -43,10 +43,6 @@ pub(super) struct SnapshotRecipe {
     /// The TeX Live release that the registry says it is of.
     pub(super) registry_release: String,
     pub(super) registry_sha256: String,
-    /// The first bytes of the SHA-256 of each file name in the registry, in
-    /// lower case and in order, from the file beside the recipe.
-    #[serde(skip)]
-    pub(super) registry_names: &'static [[u8; 4]],
     pub(super) engines: BTreeMap<String, EngineRecipe>,
     pub(super) platforms: BTreeMap<String, PlatformRecipe>,
 }
@@ -160,11 +156,10 @@ fn parse_catalog() -> Result<ToolchainCatalog, String> {
     }
 
     let mut snapshots = BTreeMap::new();
-    for (filename, text, names) in RECIPE_DOCUMENTS {
-        let mut recipe: SnapshotRecipe = toml::from_str(text)
+    for (filename, text) in RECIPE_DOCUMENTS {
+        let recipe: SnapshotRecipe = toml::from_str(text)
             .map_err(|error| format!("toolchains/recipes/{filename}: {error}"))?;
         validate_snapshot(filename, &recipe)?;
-        recipe.registry_names = names.as_chunks().0;
         let snapshot = recipe.snapshot.clone();
         if snapshots.insert(snapshot.clone(), recipe).is_some() {
             return Err(format!("duplicate managed snapshot `{snapshot}`"));
@@ -430,11 +425,11 @@ mod tests {
         let catalog = catalog().expect("valid embedded catalog");
         assert_eq!(
             catalog.aliases.get("stable").map(String::as_str),
-            Some("texlive-2026-07-26")
+            Some("texlive-2026-12-18")
         );
         let snapshot = catalog
             .snapshots
-            .get("texlive-2026-07-26")
+            .get("texlive-2026-12-18")
             .expect("dated snapshot");
         assert_eq!(snapshot.engines.len(), 3);
         assert_eq!(snapshot.platforms.len(), 3);
@@ -443,7 +438,7 @@ mod tests {
     #[test]
     fn stable_and_exact_snapshot_select_the_same_recipe() {
         let stable = select("stable", "pdflatex").expect("stable recipe");
-        let exact = select("texlive-2026-07-26", "pdflatex").expect("exact recipe");
+        let exact = select("texlive-2026-12-18", "pdflatex").expect("exact recipe");
         assert!(std::ptr::eq(stable.snapshot, exact.snapshot));
         assert!(std::ptr::eq(stable.engine, exact.engine));
         assert!(std::ptr::eq(stable.platform, exact.platform));

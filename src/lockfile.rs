@@ -181,7 +181,7 @@ pub(crate) fn project_lock_bytes(
         // be verified again on every target, rather than retaining stale claims.
         let same_selection = have_selection_of(&prior.runtimes, toolchain);
         if same_selection
-            && ["closure", "registries", "environment"]
+            && ["set", "closure", "registries", "environment"]
                 .iter()
                 .all(|key| prior.packages[*key] == packages[*key])
         {

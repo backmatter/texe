@@ -59,8 +59,9 @@ engine = "lualatex"
 channel = "stable"
 ```
 
-`channel` is the snapshot of TeX Live that the packages come from, with every
-engine. `stable` may point at a newer reviewed recipe in a later texe release. The
+`channel` is the snapshot of TeX Live that the packages come from. Shipout has
+the packages of the one that belongs to its version. For the other engines,
+`stable` may point at a newer reviewed recipe in a later texe release. The
 [latest release notes](https://github.com/backmatter/texe/releases/latest) name
 the exact recipe ID behind the alias; use that ID as `channel` to keep one
 snapshot across texe upgrades.

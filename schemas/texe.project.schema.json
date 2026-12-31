@@ -72,7 +72,7 @@
         "channel": {
           "type": "string",
           "default": "stable",
-          "description": "An embedded managed-toolchain alias or exact snapshot ID, such as texlive-2026-07-26."
+          "description": "An embedded managed-toolchain alias or exact snapshot ID, such as texlive-2026-12-18."
         },
         "adapter": { "type": "string", "default": "kpathsea" },
         "kpsewhich": { "type": "string", "default": "kpsewhich" },

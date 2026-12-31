@@ -55,9 +55,9 @@ struct Capabilities {
     trace_report_schema: String,
     convergence_report_schema: String,
     progress_schema: String,
-    /// `lock --provided` and optional trace inputs are available.
+    /// `lock --set` is available.
     #[serde(default)]
-    engine_files: bool,
+    package_set: bool,
 }
 
 impl Capabilities {
@@ -69,7 +69,7 @@ impl Capabilities {
             && self.trace_report_schema == TRACE_REPORT_SCHEMA
             && self.convergence_report_schema == CONVERGENCE_REPORT_SCHEMA
             && self.progress_schema == PROGRESS_SCHEMA
-            && self.engine_files
+            && self.package_set
             && !self.version.trim().is_empty()
         {
             return Ok(());
@@ -78,7 +78,7 @@ impl Capabilities {
             "incompatible pqty protocol from {}: expected {CAPABILITIES_SCHEMA} with \
              {LOCK_SCHEMA}, {ENVIRONMENT_SCHEMA}, {TRACE_SCHEMA}, \
              {TRACE_REPORT_SCHEMA}, {CONVERGENCE_REPORT_SCHEMA}, {PROGRESS_SCHEMA}, and \
-             the files of an engine",
+             package sets",
             manager.display()
         )))
     }
@@ -331,34 +331,35 @@ impl PqtyClient {
 
     /// Packages of the pqty registry that ship `files`, by file. The registry's
     /// packages are reviewed, its index is signed, and no two of them ship a
-    /// file with the same name, so a missing file names its package. A registry
-    /// that cannot be read has no answer: the caller then reports the files.
+    /// file with the same name, so a missing file names its package.
     pub(crate) fn registry_packages(
         &self,
         project_root: &Path,
         files: &[String],
-    ) -> Vec<(String, String)> {
-        let mut arguments = vec![OsString::from("--no-config"), OsString::from("suggest")];
+        progress: &Progress,
+    ) -> Result<Vec<(String, String)>, TexeError> {
+        let mut arguments = vec![OsString::from("suggest")];
         arguments.extend(files.iter().map(OsString::from));
-        self.append_offline(&mut arguments);
-        raw_output(
-            &self.manager,
-            &arguments,
-            project_root,
-            &self.process_environment(),
-        )
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| serde_json::from_slice::<Suggestions>(&output.stdout).ok())
-        .filter(|suggestions| suggestions.schema == SUGGESTIONS_SCHEMA)
-        .map(|suggestions| suggestions.files)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(file, packages)| match packages.as_slice() {
-            [package] => Some((file, package.clone())),
-            _ => None,
-        })
-        .collect()
+        let output = self
+            .checked_output_with_progress(&arguments, project_root, progress)
+            .map_err(|error| {
+                self.package_failure(&format!("looking for {}", files.join(", ")), error)
+            })?;
+        let suggestions: Suggestions = serde_json::from_slice(&output.stdout)
+            .map_err(|error| TexeError::Toolchain(format!("invalid pqty suggestions: {error}")))?;
+        if suggestions.schema != SUGGESTIONS_SCHEMA {
+            return Err(TexeError::Toolchain(format!(
+                "pqty answered with {} instead of {SUGGESTIONS_SCHEMA}",
+                suggestions.schema
+            )));
+        }
+        let found = suggestions.files.into_iter();
+        Ok(found
+            .filter_map(|(file, packages)| match packages.as_slice() {
+                [package] => Some((file, package.clone())),
+                _ => None,
+            })
+            .collect())
     }
 
     fn write_lock(
@@ -615,31 +616,6 @@ impl PqtyClient {
         }
     }
 
-    /// Lock the packages that ship the files an engine has looked for. It
-    /// works without a file that nobody has.
-    pub(crate) fn require_known(
-        &self,
-        request: &ReconcileRequest<'_>,
-        names: &BTreeSet<String>,
-    ) -> Result<Convergence, TexeError> {
-        let inputs = names.iter().map(
-            |name| serde_json::json!({ "requested": name, "scope": "package", "optional": true }),
-        );
-        let trace = serde_json::json!({
-            "schema": TRACE_SCHEMA,
-            "inputs": inputs.collect::<Vec<_>>(),
-        });
-        generated::write(
-            request.project_root,
-            request.trace,
-            trace.to_string().as_bytes(),
-        )?;
-        Ok(match self.reconcile(request)? {
-            Reconciliation::Changed => Convergence::Changed,
-            Reconciliation::Stable | Reconciliation::Unresolved(_) => Convergence::Stable,
-        })
-    }
-
     /// Add files, providers and hyphenation languages to an exact lock.
     pub(crate) fn require(
         &self,
@@ -838,7 +814,6 @@ fn lock_arguments(
             format!("{base}/tlpkg/texlive.tlpdb.xz").into(),
             "--tlpdb-sha256".into(),
             digest.trim_start_matches("sha256:").into(),
-            // A paper that Shipout has everything for needs no registry then.
             "--tlpdb-release".into(),
             crate::toolchain::registry_release(&toolchain.identity)?.into(),
         ]);
@@ -847,8 +822,8 @@ fn lock_arguments(
         arguments.push(OsString::from("latest"));
     }
     if toolchain.engine == "shipout" {
-        arguments.push(OsString::from("--provided"));
-        arguments.push(crate::shipout::provided_names(toolchain.offline)?.into());
+        arguments.push(OsString::from("--set"));
+        arguments.push(format!("sha256:{}", crate::shipout::RELEASE.set).into());
     }
     append_consumer_requirement_arguments(&mut arguments, requirements);
     for package in packages.values() {
@@ -1374,7 +1349,7 @@ mod tests {
     fn a_failed_download_names_the_host_and_not_the_helper() {
         let error = describe_package_failure(
             "resolving the paper's packages",
-            "pqty: fetch https://texlive.info/tlnet-archive/2026/07/26/tlnet/tlpkg/texlive.tlpdb.xz: io: Cannot assign requested address\n",
+            "pqty: fetch https://texlive.info/tlnet-archive/2026/12/18/tlnet/tlpkg/texlive.tlpdb.xz: io: Cannot assign requested address\n",
             Some(1),
             false,
         );
@@ -1448,7 +1423,7 @@ mod tests {
             tool: "pqty".into(),
             status: Some(1),
             stderr: "pqty: the package host did not answer after 3 attempt(s):\n  \
-                     fetch https://texlive.info/tlnet-archive/2026/07/26/tlnet/tlpkg/texlive.tlpdb.xz: \
+                     fetch https://texlive.info/tlnet-archive/2026/12/18/tlnet/tlpkg/texlive.tlpdb.xz: \
                      timeout: connect\n"
                 .into(),
         };
@@ -1847,7 +1822,7 @@ roots = ["shared", "bibliography"]
             "trace_report_schema": TRACE_REPORT_SCHEMA,
             "convergence_report_schema": CONVERGENCE_REPORT_SCHEMA,
             "progress_schema": PROGRESS_SCHEMA,
-            "engine_files": true,
+            "package_set": true,
         });
         let is_valid = |value: &serde_json::Value| {
             serde_json::from_value::<Capabilities>(value.clone())
@@ -1860,7 +1835,7 @@ roots = ["shared", "bibliography"]
             let mut incompatible = compatible.clone();
             incompatible[field] = match field.as_str() {
                 "version" => " ".into(),
-                "engine_files" => false.into(),
+                "package_set" => false.into(),
                 _ => "pqty.unknown/v9".into(),
             };
             assert!(!is_valid(&incompatible), "{field}");

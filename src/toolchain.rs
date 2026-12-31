@@ -249,40 +249,25 @@ pub(crate) fn registry_release(identity: &ToolchainIdentity) -> Result<&'static 
     Ok(&catalog::select_snapshot(&identity.channel)?.registry_release)
 }
 
-/// Whether the package registry with this digest can have a file of this name.
-/// A snapshot never changes, so a no is certain and needs no download.
-pub(crate) fn registry_may_have(digest: &str, name: &str) -> bool {
-    let digest = digest.trim_start_matches("sha256:");
-    let Some(snapshot) = catalog::catalog().ok().and_then(|catalog| {
-        let mut snapshots = catalog.snapshots.values();
-        snapshots.find(|snapshot| snapshot.registry_sha256 == digest)
-    }) else {
-        return true;
-    };
-    let name = name.rsplit('/').next().unwrap_or(name);
-    // Fonts can also be asked for by their family or without an end.
-    if Path::new(name).extension().is_none() || name.contains(' ') {
-        return true;
-    }
-    let digest = Sha256::digest(name.to_lowercase());
-    let key = &digest[..4];
-    snapshot
-        .registry_names
-        .binary_search_by(|known| known[..].cmp(key))
-        .is_ok()
-}
-
 /// Shipout is a part of texe and the same on every platform. It has no
-/// executables, so only the snapshot of its packages is left.
+/// executables, and its packages are of the one snapshot that `stable` names.
 fn resolve_shipout(
     request: &ToolchainConfig,
     verification: VerificationPolicy,
     offline: bool,
 ) -> Result<ResolvedToolchain, TexeError> {
-    let snapshot = catalog::select_snapshot(&request.channel)?;
+    let snapshot = catalog::select_snapshot("stable")?;
+    let chosen = catalog::select_snapshot(&request.channel)?;
+    if chosen.snapshot != snapshot.snapshot {
+        return Err(TexeError::Toolchain(format!(
+            "this texe has Shipout with the packages of {}, not of {}; remove `channel` from \
+             texe.toml, or build with pdflatex, xelatex or lualatex",
+            snapshot.snapshot, chosen.snapshot
+        )));
+    }
     let release = &*crate::shipout::RELEASE;
     let mut hasher = Sha256::new();
-    for part in [&release.module, &release.cold, &release.index] {
+    for part in release.files() {
         hasher.update(part.as_bytes());
         hasher.update(b"\n");
     }
@@ -490,22 +475,21 @@ pub(crate) use system::{protected_manifest_executable, resolve_system, validate_
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_pinned_registry_is_known_not_to_have_a_file() {
-        let snapshot = super::catalog::select_snapshot("stable").unwrap();
-        let has = |name| super::registry_may_have(&snapshot.registry_sha256, name);
-        assert!(snapshot.registry_names.is_sorted());
-        for there in [
-            "amsmath.sty",
-            "AMSMATH.STY",
-            "tex/latex/base/article.cls",
-            "x a.otf",
-            "a",
-        ] {
-            assert!(has(there), "{there}");
-        }
-        assert!(!has("hyperref.cfg"));
-        // Nobody knows about another registry.
-        assert!(super::registry_may_have(&"0".repeat(64), "hyperref.cfg"));
+    fn shipout_only_has_the_packages_of_its_own_date() {
+        let resolve = |channel: &str| {
+            let request = super::ToolchainConfig {
+                channel: channel.to_owned(),
+                ..super::ToolchainConfig::default()
+            };
+            super::resolve_shipout(&request, super::VerificationPolicy::default(), true)
+        };
+        assert_eq!(
+            resolve("stable").unwrap().identity.channel,
+            "texlive-2026-12-18"
+        );
+        assert!(resolve("texlive-2026-12-18").is_ok());
+        let error = resolve("texlive-2026-07-26").unwrap_err().to_string();
+        assert!(error.contains("texlive-2026-12-18"), "{error}");
     }
 
     use std::fs;
@@ -539,7 +523,7 @@ mod tests {
             let identity = managed_identity(selection);
             assert_eq!(identity.provider, "managed");
             assert_eq!(identity.engine, engine);
-            assert_eq!(identity.channel, "texlive-2026-07-26");
+            assert_eq!(identity.channel, "texlive-2026-12-18");
             assert_eq!(
                 identity.artifacts.len(),
                 selection
@@ -553,7 +537,7 @@ mod tests {
                 identity.registry_metadata_digest.as_deref(),
                 Some(concat!(
                     "sha256:",
-                    "f62de536a6da5ff49d6e56d9fc0f526da21addcdd59d420b4a4b19b8983e18cf"
+                    "4a287ec6d2482b26dcc3995114f32a2d770cff4b9e6c7c5b4dcdab179c2e7475"
                 ))
             );
         }
@@ -613,16 +597,16 @@ mod tests {
             managed_identity(catalog::select("stable", "lualatex").expect("LuaLaTeX selection"));
         let expected = match pdf.target.as_str() {
             "x86_64-linux" => (
-                "860373fd3c1e60649c32ffb844186cac1cfb04318280abbb86c29877e269393f",
-                "9e4fd84ba045f6f3dc692cf4925eee59b9a0b39371f2dd5d2531d369cdb9a17f",
+                "f6fe37eccdc2f4ec3b64d81ba998137274715a1afb52eb3883e6ba45f08ed75d",
+                "a3efb7073099fb703e465aa669aef7c59c718205550898bfe18866a8014999b7",
             ),
             "windows" => (
-                "66d9876b0acdb07d8568b51e5a25d97fcd7cbdcf8bc04a12511535e195a50e83",
-                "47e59cdaf7a04ca03b2e9f331af3f059c8e9b61be7fa41f7848ece1fccc86033",
+                "099b48b01479f3e3b620bb2d4b7d70cd7a989361ec288645f7dd71497b5f8fb4",
+                "d78c350e2aeac5e40488ae390790e28e28199b7a175029cf04636e635022c0db",
             ),
             "universal-darwin" => (
-                "53a75c71c96dcae9a8840de764c09dcdf226cae49b1bb2eae9d1e1833a8552e8",
-                "59f0dd95113d8fc2957017aca07fd0cc4efffaa975cb36a4749822ee81c0e2e4",
+                "9632ce6145ff4702a46d2422c85a8fe22564878db2f0c34952c340f2552e3456",
+                "9bd979a610aeb5bf9c8f7c6ac30e8c805577b6b672550736608b1b756a533bb8",
             ),
             target => panic!("unexpected managed target {target}"),
         };

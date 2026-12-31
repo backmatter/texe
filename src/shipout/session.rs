@@ -170,12 +170,20 @@ fn cancel() {
 }
 
 impl Session {
-    /// Begin with what an earlier session has left, or with nothing.
-    pub(crate) fn start(shipout: Arc<Shipout>, state: &[u8]) -> Result<Self, TexeError> {
+    /// Begin with what an earlier session has left, or with nothing. A chosen name
+    /// is one of a file that goes before the one of the package set.
+    pub(crate) fn start<'a>(
+        shipout: Arc<Shipout>,
+        chosen: impl Iterator<Item = &'a str>,
+        state: &[u8],
+    ) -> Result<Self, TexeError> {
         let mut first = vec![
             (b'o', &b"identity"[..], super::RELEASE.module.as_bytes()),
-            (b'o', b"index", shipout.index.bytes()),
+            (b'o', b"index", &shipout.index),
+            (b'o', b"needs", &shipout.needs),
+            (b'o', b"set", &shipout.set),
         ];
+        first.extend(chosen.map(|name| (b'c', name.as_bytes(), &b""[..])));
         if !state.is_empty() {
             first.push((b'o', b"state", state));
         }
@@ -320,7 +328,7 @@ impl Wanted {
     /// Begin to get a part that the module is going to read.
     fn expect(&mut self, part: usize) {
         if !self.coming.contains_key(&part)
-            && let Some((sha256, _)) = self.shipout.index.part(part)
+            && let Some(sha256) = self.shipout.part(part)
             && self.shipout.parts.kept(&sha256).is_none()
         {
             let result = self.shipout.parts.begin(&sha256, self.offline);
@@ -331,7 +339,7 @@ impl Wanted {
     fn get(&mut self, part: usize) -> Part {
         let absent =
             || TexeError::Toolchain("Shipout asks for a part that it does not have".into());
-        let (sha256, _) = self.shipout.index.part(part).ok_or_else(absent)?;
+        let sha256 = self.shipout.part(part).ok_or_else(absent)?;
         if let Some(bytes) = self.shipout.parts.kept(&sha256) {
             self.coming.remove(&part);
             return Ok(bytes);

@@ -187,10 +187,6 @@ struct SnapshotArgs {
     /// Dated TeX Live archive base URL.
     #[arg(long)]
     base: String,
-    /// Where the names of the registry's files go: beside the recipe, with the
-    /// extension `names`.
-    #[arg(long)]
-    names: PathBuf,
 }
 
 fn main() {
@@ -245,9 +241,7 @@ fn run(cli: Cli) -> Result<()> {
             &options.binaries,
             &options.command,
         ),
-        XtaskCommand::Snapshot(options) => {
-            snapshot::generate(&options.snapshot, &options.base, &options.names)
-        }
+        XtaskCommand::Snapshot(options) => snapshot::generate(&options.snapshot, &options.base),
     }
 }
 

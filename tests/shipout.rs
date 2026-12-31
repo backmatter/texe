@@ -277,6 +277,25 @@ fn a_paper_is_built_with_what_is_there_when_nobody_can_be_asked_for_packages() {
 }
 
 #[test]
+fn a_paper_with_packages_and_a_bibliography_style_asks_no_package_host() {
+    let paper = Paper::new("");
+    fs::write(paper.directory.path().join("no-network"), "").unwrap();
+    paper.file(
+        "main.tex",
+        "\\documentclass{article}\n\\usepackage{natbib,tikz,siunitx}\n\\begin{document}\n\
+         \\citet{knuth}, \\qty{1}{m}\n\\bibliographystyle{plainnat}\n\\bibliography{refs}\n\
+         \\end{document}\n",
+    );
+    paper.file(
+        "refs.bib",
+        "@book{knuth, author={Knuth, Donald E.}, title={The {\\TeX}book}, \
+         publisher={Addison-Wesley}, year=1984}\n",
+    );
+    let report = paper.build(&[], REPORT);
+    assert_eq!(codes(&report), [""; 0], "{report:#}");
+}
+
+#[test]
 fn a_biblatex_paper_has_its_bibliography_in_every_build() {
     let paper = Paper::new("");
     paper.file("main.tex", BIBLATEX);

@@ -1430,7 +1430,10 @@ impl<'a> BuildContext<'a> {
         files: &[String],
     ) -> Result<bool, TexeError> {
         let mut packages = Vec::new();
-        for (file, package) in self.tools.registry_packages(self.project_root, files) {
+        let found = self
+            .tools
+            .registry_packages(self.project_root, files, &self.progress)?;
+        for (file, package) in found {
             let name = registry_package_name(&package).to_string();
             if state.registry_packages.insert(name.clone()) {
                 self.progress.warning(&format!(
@@ -1522,14 +1525,17 @@ impl<'a> BuildContext<'a> {
     }
 }
 
-/// The registry metadata digest a pqty lock is bound to.
+/// What a pqty lock takes the packages from: the digest of the package set of
+/// Shipout, or that of the registry's metadata.
 fn locked_registry(lock: &Path) -> String {
     generated::read_local(lock, generated::MAX_METADATA)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|lock| {
-            lock["registries"][0]["metadata_digest"]
+            let registry = &lock["registries"][0]["metadata_digest"];
+            lock["set"]
                 .as_str()
+                .or_else(|| registry.as_str())
                 .map(str::to_string)
         })
         .unwrap_or_default()

@@ -307,7 +307,7 @@ fn managed_lualatex_environment_confines_font_inputs_and_cache() {
     toolchain.provider = "managed".to_string();
     toolchain.engine = "lualatex".to_string();
     toolchain.managed = Some(crate::toolchain::ManagedRuntime {
-        snapshot: "texlive-2026-07-26".to_string(),
+        snapshot: "texlive-2026-12-18".to_string(),
         root: PathBuf::from("/data/texe/toolchains/luahbtex"),
         binary_dir: PathBuf::from("/data/texe/toolchains/luahbtex/bin/x86_64-linux"),
         format_cache: PathBuf::from("/data/texe/formats"),

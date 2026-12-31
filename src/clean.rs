@@ -663,7 +663,7 @@ engine = "pdflatex"
 
         assert!(!retained(
             "toolchains",
-            "texlive-2026-07-26-pdftex-x86_64-linux-deadbeefdeadbeef",
+            "texlive-2026-12-18-pdftex-x86_64-linux-deadbeefdeadbeef",
             &live
         ));
         assert!(!retained("formats", &"0".repeat(64), &live));
