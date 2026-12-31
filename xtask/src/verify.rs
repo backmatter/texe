@@ -182,7 +182,8 @@ fn shipout(journey: &Journey) -> Result<()> {
         )?;
         keep_first(paper, &["main.pdf"])?;
     }
-    require_contains(&papers[1].join("texe.lock"), "\"provider\": \"tmlr\"")?;
+    // The lock names the package set, which has every package of the paper.
+    require_contains(&papers[1].join("texe.lock"), "\"set\": \"sha256:")?;
     let papers = papers.each_ref().map(PathBuf::as_path);
     let reports = journey.reproduce(&papers, &["main.pdf"])?;
     // Without its bibliography, a citation is undefined.
