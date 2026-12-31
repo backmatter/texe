@@ -14,6 +14,7 @@ mod module;
 mod parts;
 mod records;
 mod session;
+mod settled;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -65,32 +66,38 @@ pub(crate) static RELEASE: LazyLock<Release> = LazyLock::new(|| {
 /// Shipout, ready to begin sessions.
 pub(crate) struct Shipout {
     module: Module,
-    index: Vec<u8>,
+    index: List,
     needs: Vec<u8>,
-    set: Vec<u8>,
+    set: List,
     parts: Parts,
 }
 
 impl Shipout {
     /// The SHA-256 of a part. Those of the set come after those of the module.
     fn part(&self, number: usize) -> Option<String> {
-        let made = Index::new(&self.index)?;
-        let part = match number.checked_sub(made.parts()) {
-            None => made.part(number),
-            Some(number) => Index::new(&self.set)?.part(number),
-        };
-        Some(hex::encode(part?.sha256))
+        let mut parts = self.index.parts.iter().chain(&self.set.parts);
+        parts.nth(number).map(hex::encode)
     }
 }
 
-/// Get the index of a part of Shipout.
-fn index(files: &Files, sha256: &str, offline: bool) -> Result<Vec<u8>, TexeError> {
-    let bytes = files.get(sha256, offline)?;
-    match Index::new(&bytes) {
-        Some(_) => Ok(bytes),
-        None => Err(TexeError::Toolchain(
-            "this version of texe cannot read the package set of Shipout".into(),
-        )),
+/// The index of some parts of Shipout.
+struct List {
+    bytes: Vec<u8>,
+    /// The SHA-256 of each part.
+    parts: Vec<[u8; 32]>,
+}
+
+impl List {
+    fn get(files: &Files, sha256: &str, offline: bool) -> Result<Self, TexeError> {
+        let bytes = files.get(sha256, offline)?;
+        let index = Index::new(&bytes).ok_or_else(|| {
+            TexeError::Toolchain(
+                "this version of texe cannot read the package set of Shipout".into(),
+            )
+        })?;
+        let parts = (0..index.parts()).filter_map(|part| index.part(part));
+        let parts = parts.map(|part| part.sha256).collect();
+        Ok(Self { bytes, parts })
     }
 }
 
@@ -111,15 +118,35 @@ pub(crate) fn load(offline: bool) -> Result<Arc<Shipout>, TexeError> {
     }
     let directory = directory()?;
     let files = Files::new(&directory, &RELEASE.source);
+    // The first time, all of them come from the network.
+    let (module, index, needs, set) = std::thread::scope(|scope| {
+        let set = scope.spawn(|| List::get(&files, &RELEASE.set, offline));
+        let index = scope.spawn(|| List::get(&files, &RELEASE.index, offline));
+        let needs = scope.spawn(|| files.get(&RELEASE.needs, offline));
+        let module = Module::load(&directory, &files, &RELEASE, offline);
+        (module, index.join(), needs.join(), set.join())
+    });
+    let ended = |_| TexeError::Toolchain("Shipout could not be loaded".into());
     let shipout = Arc::new(Shipout {
-        module: Module::load(&directory, &files, &RELEASE, offline)?,
-        index: index(&files, &RELEASE.index, offline)?,
-        needs: files.get(&RELEASE.needs, offline)?,
-        set: index(&files, &RELEASE.set, offline)?,
+        module: module?,
+        index: index.map_err(ended)??,
+        needs: needs.map_err(ended)??,
+        set: set.map_err(ended)??,
         parts: Parts::new(files),
     });
     *loaded = Some(shipout.clone());
     Ok(shipout)
+}
+
+/// Begin to load the engine for a build that has other things to do first. That
+/// only uses what is on this computer, and `load` tells what is wrong with it.
+pub(crate) fn load_ahead() {
+    std::thread::spawn(|| drop(load(true)));
+}
+
+/// Check everything that is on this computer.
+pub(crate) fn check() -> Result<(), TexeError> {
+    Files::new(&directory()?, &RELEASE.source).check()
 }
 
 /// Let go of the engine, which `load` gets again from the disk.
@@ -131,11 +158,11 @@ pub(crate) fn unload() {
 pub(crate) fn missing_downloads() -> Result<(usize, u64), TexeError> {
     let files = Files::new(&directory()?, &RELEASE.source);
     let wanted = [
-        (&RELEASE.module, 3_000_000),
-        (&RELEASE.cold, 2_400_000),
+        (&RELEASE.module, 3_100_000),
+        (&RELEASE.cold, 2_200_000),
         (&RELEASE.index, 10_000),
-        (&RELEASE.needs, 200_000),
-        (&RELEASE.set, 2_700_000),
+        (&RELEASE.needs, 100_000),
+        (&RELEASE.set, 1_300_000),
     ];
     let mut missing: Vec<_> = wanted.iter().filter(|(name, _)| !files.has(name)).collect();
     // A release brings the code of the other two along.

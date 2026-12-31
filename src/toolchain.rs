@@ -265,6 +265,9 @@ fn resolve_shipout(
             snapshot.snapshot, chosen.snapshot
         )));
     }
+    if verification == VerificationPolicy::Deep {
+        crate::shipout::check()?;
+    }
     let release = &*crate::shipout::RELEASE;
     let mut hasher = Sha256::new();
     for part in release.files() {

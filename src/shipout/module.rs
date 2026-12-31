@@ -2,11 +2,11 @@
 
 use std::io::Read as _;
 use std::path::Path;
-use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
 
 use crate::TexeError;
+use crate::shipout::settled::{UNSURE, keep};
 use crate::shipout::{Files, Release};
 
 /// TeX goes deep into groups and macros.
@@ -132,15 +132,8 @@ fn compile(
     Ok(store(engine, directory, &name, &code).unwrap_or(module))
 }
 
-/// Ends the name of code that may not be on the disk yet. The SHA-256 of the
-/// code is before it.
-const UNSURE: &str = "unsure";
-
-/// When the system has written a file to the disk by itself.
-const SETTLED: Duration = Duration::from_mins(1);
-
-/// Leave the code for all later processes, which share its memory. A disk can
-/// take many times longer for it than the whole build, so nobody waits.
+/// Leave the code for all later processes, which share its memory. Until it is on
+/// the disk, its own SHA-256 is a part of its name.
 fn store(
     engine: &wasmtime::Engine,
     directory: &Path,
@@ -151,15 +144,6 @@ fn store(
     let path = directory.join(format!("{name}.{sha256}.{UNSURE}"));
     crate::atomic::write_checked(&path, code).ok()?;
     from_compiled(engine, &path).ok()
-}
-
-/// Give code its own name once it is on the disk, which takes no time by now.
-fn keep(unsure: &Path, path: &Path) -> std::io::Result<()> {
-    // Windows only does this for a file that can be written.
-    let file = std::fs::File::options().append(true).open(unsure)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(unsure, path)
 }
 
 /// The code that an earlier process has left. Nothing checks it again once it is
@@ -183,10 +167,8 @@ fn stored(engine: &wasmtime::Engine, directory: &Path, name: &str) -> Option<was
             let _ = std::fs::remove_file(&unsure);
             continue;
         }
-        let modified = file.metadata().and_then(|data| data.modified()).ok();
-        let age = modified.and_then(|time| time.elapsed().ok());
         // Windows does not rename a file whose code runs, so this comes first.
-        let is_kept = age.is_some_and(|age| age > SETTLED) && keep(&unsure, &path).is_ok();
+        let is_kept = keep(&unsure, &path);
         let Ok(module) = from_compiled(engine, if is_kept { &path } else { &unsure }) else {
             continue;
         };
@@ -251,11 +233,7 @@ mod tests {
         assert_eq!(names(), [] as [&str; 0]);
 
         store(&engine, directory, "a-1", &code).unwrap();
-        let before = std::time::SystemTime::now() - 2 * SETTLED;
-        let mut file = std::fs::File::options();
-        let file = file.append(true).open(directory.join(&unsure)).unwrap();
-        file.set_modified(before).unwrap();
-        drop(file);
+        crate::shipout::settled::age(&directory.join(&unsure));
         assert!(stored(&engine, directory, "a-1").is_some());
         assert_eq!(names(), ["a-1"]);
         assert!(stored(&engine, directory, "a-1").is_some());

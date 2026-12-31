@@ -179,9 +179,9 @@ impl Session {
     ) -> Result<Self, TexeError> {
         let mut first = vec![
             (b'o', &b"identity"[..], super::RELEASE.module.as_bytes()),
-            (b'o', b"index", &shipout.index),
+            (b'o', b"index", &shipout.index.bytes),
             (b'o', b"needs", &shipout.needs),
-            (b'o', b"set", &shipout.set),
+            (b'o', b"set", &shipout.set.bytes),
         ];
         first.extend(chosen.map(|name| (b'c', name.as_bytes(), &b""[..])));
         if !state.is_empty() {

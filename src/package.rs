@@ -234,10 +234,25 @@ impl PqtyClient {
             manifest,
             &trace_adapter,
         )?;
-        let capabilities = Self::inspect_capabilities(&manager, project_root)?;
+        // Reading the programs takes as long as asking one of them.
+        let (capabilities, digests) = std::thread::scope(|scope| {
+            let digest =
+                |tool| move || crate::executable::remember(tool, "sha256", || sha256(tool));
+            let digests = [&manager, &trace_adapter].map(|tool| scope.spawn(digest(tool)));
+            let capabilities = Self::inspect_capabilities(&manager, project_root);
+            let ended = |_| TexeError::Toolchain("the build tools could not be read".into());
+            let digests = digests.map(|digest| digest.join().map_err(ended)?);
+            (capabilities, digests)
+        });
+        let capabilities = capabilities?;
         capabilities.validate(&manager)?;
+        let [manager_digest, adapter_digest] = digests;
+        let tools = [
+            (&*manager, manager_digest?),
+            (&*trace_adapter, adapter_digest?),
+        ];
         let client = Self {
-            fingerprint: command_suite_fingerprint(&manager, &trace_adapter, &capabilities)?,
+            fingerprint: command_suite_fingerprint(&tools, &capabilities)?,
             manager,
             trace_adapter,
             offline,
@@ -1235,9 +1250,9 @@ fn resolve_suite_executable(
     resolve_executable(project_root, command)
 }
 
+/// `tools` are the package manager and the trace adapter with their SHA-256.
 fn command_suite_fingerprint(
-    manager: &Path,
-    trace_adapter: &Path,
+    tools: &[(&Path, String)],
     capabilities: &Capabilities,
 ) -> Result<String, TexeError> {
     let mut hasher = Sha256::new();
@@ -1248,9 +1263,8 @@ fn command_suite_fingerprint(
             source,
         })?,
     );
-    for tool in [manager, trace_adapter] {
+    for (tool, digest) in tools {
         let identity_path = tool.canonicalize().unwrap_or_else(|_| tool.to_path_buf());
-        let digest = crate::executable::remember(tool, "sha256", || sha256(tool))?;
         hasher.update(identity_path.as_os_str().as_encoded_bytes());
         hasher.update(b"\0");
         hasher.update(digest.as_bytes());

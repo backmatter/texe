@@ -48,6 +48,10 @@ pub(super) fn resolve_components(
     verification: VerificationPolicy,
     offline: bool,
 ) -> Result<(ResolvedToolchain, PqtyClient), TexeError> {
+    // A deep check removes damaged files, so nothing reads them before it.
+    if context.manifest.toolchain.engine == "shipout" && verification != VerificationPolicy::Deep {
+        crate::shipout::load_ahead();
+    }
     if context.manifest.toolchain.provider == "system" {
         crate::toolchain::validate_protected_tools(&context.root, &context.manifest)?;
     }

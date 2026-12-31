@@ -158,7 +158,8 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/backmatter/texe/re
   computer and install it with `--from`, as described above.
 - **The first build cannot download:** check your internet connection and retry.
 - **A managed component fails verification:** run
-  `texe doctor --verify-toolchain`. It names the damaged cache and what to do.
+  `texe doctor --verify-toolchain`. It names the damaged cache and what to do. Damaged
+  files of Shipout are removed, and the next build downloads them again.
 - **VS Code does not open:** start it normally and open the project folder, then
   run `texe editor` again once the `code` command works.
 - **VS Code opens in Restricted Mode:** trust the project folder.
