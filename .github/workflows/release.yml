@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Verify tag, version and crate
-        uses: backmatter/.github/release/verify@4d3d92729aa74596c39aa181747034574771a2fb
+        uses: backmatter/.github/release/verify@0f449b2ae6c068e649d4ab3f50f0d0e65023a795
         with:
           package: texe
           crates: texe
@@ -306,7 +306,7 @@ jobs:
       id-token: write
     steps:
       - name: Publish crate
-        uses: backmatter/.github/release/crates@4d3d92729aa74596c39aa181747034574771a2fb
+        uses: backmatter/.github/release/crates@0f449b2ae6c068e649d4ab3f50f0d0e65023a795
         with:
           crates: texe
 
@@ -324,7 +324,7 @@ jobs:
       id-token: write
     steps:
       - name: Publish release
-        uses: backmatter/.github/release/github@4d3d92729aa74596c39aa181747034574771a2fb
+        uses: backmatter/.github/release/github@0f449b2ae6c068e649d4ab3f50f0d0e65023a795
         with:
           artifacts: suite-*
           files: |
