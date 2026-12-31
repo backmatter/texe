@@ -181,7 +181,7 @@ pub(crate) fn project_lock_bytes(
         // be verified again on every target, rather than retaining stale claims.
         let same_selection = have_selection_of(&prior.runtimes, toolchain);
         if same_selection
-            && ["closure", "registries", "environment"]
+            && ["set", "closure", "registries", "environment"]
                 .iter()
                 .all(|key| prior.packages[*key] == packages[*key])
         {
@@ -206,6 +206,26 @@ pub(crate) fn project_lock_bytes(
     })?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// Whether two locks have the same packages and runtimes. They can still say
+/// different things of the sources, which every edit changes.
+pub(crate) fn lock_the_same(one: &[u8], other: &[u8]) -> bool {
+    let read = |bytes| serde_json::from_slice::<ProjectLock>(bytes).ok();
+    let (Some(one), Some(other)) = (read(one), read(other)) else {
+        return false;
+    };
+    let of_packages = [
+        "set",
+        "closure",
+        "registries",
+        "environment",
+        "selections",
+        "consumer_requirements",
+    ];
+    one.runtimes == other.runtimes
+        && one.source_date_epoch == other.source_date_epoch
+        && (of_packages.iter()).all(|key| one.packages[*key] == other.packages[*key])
 }
 
 fn validate_runtimes(runtimes: &BTreeMap<String, ToolchainIdentity>) -> Result<(), TexeError> {
@@ -283,6 +303,26 @@ mod tests {
                 sha512: "sha512:abc".to_string(),
             }],
         }
+    }
+
+    #[test]
+    fn an_edit_of_the_paper_locks_the_same() {
+        let lock = |sources: &str, set: &str, epoch: u64| {
+            serde_json::to_vec(&serde_json::json!({
+                "schema": LOCK_SCHEMA,
+                "generated_with": "texe",
+                "source_date_epoch": epoch,
+                "runtimes": {"any": identity()},
+                "packages": {"set": set, "sources": [sources]},
+            }))
+            .unwrap()
+        };
+        let before = lock("a", "one", 1);
+        let same = |after: &[u8]| super::lock_the_same(&before, after);
+        assert!(same(&lock("b", "one", 1)));
+        assert!(!same(&lock("a", "two", 1)));
+        assert!(!same(&lock("a", "one", 2)));
+        assert!(!same(b"") && !super::lock_the_same(b"", &before));
     }
 
     #[test]

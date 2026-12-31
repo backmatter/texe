@@ -1,4 +1,4 @@
-//! What Shipout asks for that is neither in the paper nor in Shipout itself.
+//! What Shipout asks for that is neither in the paper nor in its package set.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -37,6 +37,11 @@ impl Packages {
             files,
             font_map: font_map.transpose()?,
         })
+    }
+
+    /// Shipout takes these files before those of its package set.
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        self.files.keys().map(String::as_str)
     }
 
     fn find(&self, name: &str) -> Option<&PathBuf> {

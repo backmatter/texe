@@ -17,7 +17,7 @@ if "capabilities" in arguments:
         "trace_report_schema": "pqty.trace-report/v1",
         "convergence_report_schema": "pqty.convergence-report/v1",
         "progress_schema": "pqty.progress/v1", "bundle_schema": "pqty.bundle/v1",
-        "engine_files": True,
+        "package_set": True,
     }))
 elif "lock" in arguments:
     after("--output").write_text('{"schema":"pqty.lock/v1","stage":"exact"}')
@@ -25,8 +25,11 @@ elif "env" in arguments:
     with open(pathlib.Path(__file__).parent.parent / "environments", "a") as log:
         log.write("env\n")
     print(json.dumps({"schema": "pqty.env/v1", "fingerprint": "sha256:" + "a" * 64}))
-elif "converge" in arguments and (pathlib.Path(__file__).parent.parent / "no-network").exists():
-    sys.exit("pqty: fetch https://texlive.info/tlpkg/texlive.tlpdb.xz: timeout: connect")
+elif "suggest" in arguments and (pathlib.Path(__file__).parent.parent / "no-network").exists():
+    sys.exit("pqty: fetch https://backmatter.github.io/registry/registry.json: timeout: connect")
+elif "suggest" in arguments:
+    files = {name: [] for name in arguments[arguments.index("suggest") + 1:]}
+    print(json.dumps({"schema": "pqty.suggestions/v1", "files": files}))
 elif "converge" in arguments:
     inputs = json.loads(after("--trace").read_text())["inputs"]
     wanted = [

@@ -6,6 +6,18 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.21](https://github.com/backmatter/texe/compare/v0.1.20...v0.1.21) - 2026-12-31
+
+### Changed
+- Take every package, font and BibTeX style from one package set, which pqty makes of TeX Live 2026-12-18. Shipout had a selection of its own before, and texe looked for the rest on another server. A first build with a bibliography style no longer asks a package host
+- Ship Shipout 0.1.8 and pqty 0.1.15. pdfLaTeX, XeLaTeX and LuaLaTeX use the same TeX Live date. A paper that is built with `--frozen` needs one normal `texe build` before
+- Build again much faster: a small paper takes about 75 ms instead of 500 ms on a busy computer. A build after an edit no longer waits for the disk, and stored files are only checked until they are on it. `texe doctor --verify-toolchain` still checks all of them
+- Load half as much for a first build, and load its files at the same time
+
+### Fixed
+- Say that a package could not be looked up, instead of remembering that nobody has it
+- Say clearly that Shipout has no packages of another date when `channel` asks for one
+
 ## [0.1.20](https://github.com/backmatter/texe/compare/v0.1.19...v0.1.20) - 2026-12-30
 
 ### Added

@@ -3,16 +3,18 @@
 //! Shipout is one WebAssembly module, the same one that builds papers in a
 //! browser. It has neither a file system nor a network: it asks its host for
 //! everything, so a paper cannot run anything on this computer, and it reads what
-//! texe gives it. A protected build only gives it the files of the project. The
-//! module, its index and the parts of its packages and fonts have the SHA-256 of
-//! their contents as their names. texe downloads each of them once.
+//! texe gives it. A protected build only gives it the files of the project.
+//!
+//! The packages and fonts are those of a package set of pqty, in parts with some
+//! files each. All files of Shipout and of the set have the SHA-256 of their
+//! contents as their names. texe downloads each of them once.
 
 mod files;
-mod index;
 mod module;
 mod parts;
 mod records;
 mod session;
+mod settled;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -22,9 +24,9 @@ use serde::Deserialize;
 
 use crate::TexeError;
 use files::Files;
-use index::Index;
 use module::Module;
 use parts::Parts;
+use pqty_set::Index;
 pub(crate) use session::{Output, Request, Session, bibliography, stop};
 
 /// The release that this version of texe uses.
@@ -35,7 +37,25 @@ pub(crate) struct Release {
     source: String,
     pub(crate) module: String,
     pub(crate) cold: String,
+    /// The files that belong to the module, such as the formats.
     pub(crate) index: String,
+    /// Which parts a class or a package reads.
+    pub(crate) needs: String,
+    /// The packages and fonts.
+    pub(crate) set: String,
+}
+
+impl Release {
+    /// Every build needs these files, and all others are parts.
+    pub(crate) fn files(&self) -> [&String; 5] {
+        [
+            &self.module,
+            &self.cold,
+            &self.index,
+            &self.needs,
+            &self.set,
+        ]
+    }
 }
 
 pub(crate) static RELEASE: LazyLock<Release> = LazyLock::new(|| {
@@ -46,8 +66,39 @@ pub(crate) static RELEASE: LazyLock<Release> = LazyLock::new(|| {
 /// Shipout, ready to begin sessions.
 pub(crate) struct Shipout {
     module: Module,
-    index: Index,
+    index: List,
+    needs: Vec<u8>,
+    set: List,
     parts: Parts,
+}
+
+impl Shipout {
+    /// The SHA-256 of a part. Those of the set come after those of the module.
+    fn part(&self, number: usize) -> Option<String> {
+        let mut parts = self.index.parts.iter().chain(&self.set.parts);
+        parts.nth(number).map(hex::encode)
+    }
+}
+
+/// The index of some parts of Shipout.
+struct List {
+    bytes: Vec<u8>,
+    /// The SHA-256 of each part.
+    parts: Vec<[u8; 32]>,
+}
+
+impl List {
+    fn get(files: &Files, sha256: &str, offline: bool) -> Result<Self, TexeError> {
+        let bytes = files.get(sha256, offline)?;
+        let index = Index::new(&bytes).ok_or_else(|| {
+            TexeError::Toolchain(
+                "this version of texe cannot read the package set of Shipout".into(),
+            )
+        })?;
+        let parts = (0..index.parts()).filter_map(|part| index.part(part));
+        let parts = parts.map(|part| part.sha256).collect();
+        Ok(Self { bytes, parts })
+    }
 }
 
 /// One for the whole process, because `texe watch` builds many times.
@@ -67,13 +118,35 @@ pub(crate) fn load(offline: bool) -> Result<Arc<Shipout>, TexeError> {
     }
     let directory = directory()?;
     let files = Files::new(&directory, &RELEASE.source);
+    // The first time, all of them come from the network.
+    let (module, index, needs, set) = std::thread::scope(|scope| {
+        let set = scope.spawn(|| List::get(&files, &RELEASE.set, offline));
+        let index = scope.spawn(|| List::get(&files, &RELEASE.index, offline));
+        let needs = scope.spawn(|| files.get(&RELEASE.needs, offline));
+        let module = Module::load(&directory, &files, &RELEASE, offline);
+        (module, index.join(), needs.join(), set.join())
+    });
+    let ended = |_| TexeError::Toolchain("Shipout could not be loaded".into());
     let shipout = Arc::new(Shipout {
-        module: Module::load(&directory, &files, &RELEASE, offline)?,
-        index: Index::new(files.get(&RELEASE.index, offline)?)?,
+        module: module?,
+        index: index.map_err(ended)??,
+        needs: needs.map_err(ended)??,
+        set: set.map_err(ended)??,
         parts: Parts::new(files),
     });
     *loaded = Some(shipout.clone());
     Ok(shipout)
+}
+
+/// Begin to load the engine for a build that has other things to do first. That
+/// only uses what is on this computer, and `load` tells what is wrong with it.
+pub(crate) fn load_ahead() {
+    std::thread::spawn(|| drop(load(true)));
+}
+
+/// Check everything that is on this computer.
+pub(crate) fn check() -> Result<(), TexeError> {
+    Files::new(&directory()?, &RELEASE.source).check()
 }
 
 /// Let go of the engine, which `load` gets again from the disk.
@@ -85,49 +158,34 @@ pub(crate) fn unload() {
 pub(crate) fn missing_downloads() -> Result<(usize, u64), TexeError> {
     let files = Files::new(&directory()?, &RELEASE.source);
     let wanted = [
-        (&RELEASE.module, 3_000_000),
-        (&RELEASE.cold, 2_400_000),
-        (&RELEASE.index, 2_000_000),
+        (&RELEASE.module, 3_100_000),
+        (&RELEASE.cold, 2_200_000),
+        (&RELEASE.index, 10_000),
+        (&RELEASE.needs, 100_000),
+        (&RELEASE.set, 1_300_000),
     ];
     let mut missing: Vec<_> = wanted.iter().filter(|(name, _)| !files.has(name)).collect();
     // A release brings the code of the other two along.
     if !missing.is_empty() && module::is_ready(&RELEASE) {
-        missing.retain(|(name, _)| *name == &RELEASE.index);
+        missing.retain(|(name, _)| ![&RELEASE.module, &RELEASE.cold].contains(name));
     }
     let missing = missing.iter();
     Ok(missing.fold((0, 0), |(count, sum), (_, size)| (count + 1, sum + size)))
-}
-
-/// A list of the files in Shipout, one name per line, for pqty.
-pub(crate) fn provided_names(offline: bool) -> Result<PathBuf, TexeError> {
-    let directory = directory()?;
-    let path = directory.join("names").join(&RELEASE.index);
-    if !std::fs::read(&path).is_ok_and(|names| is_whole(&names)) {
-        let files = Files::new(&directory, &RELEASE.source);
-        let index = Index::new(files.get(&RELEASE.index, offline)?)?;
-        let names: Vec<_> = index.names().chain([LAST_NAME]).collect();
-        crate::atomic::write_checked(&path, names.join("\n").as_bytes())?;
-    }
-    Ok(path)
-}
-
-/// Ends the list of names. No package has a file with this one.
-const LAST_NAME: &str = "that-is-all.texe";
-
-/// Whether a list has all of its names. After a power failure, a file can lack
-/// its end, or have zeros where the disk has not written.
-fn is_whole(names: &[u8]) -> bool {
-    names.ends_with(LAST_NAME.as_bytes()) && !names.contains(&0)
 }
 
 /// The names of the stored files that this version of texe uses. Compiled code
 /// has the name of its module first.
 pub(crate) fn current_files() -> Result<BTreeSet<String>, TexeError> {
     let files = Files::new(&directory()?, &RELEASE.source);
-    let pinned = [&RELEASE.module, &RELEASE.cold, &RELEASE.index];
-    let mut current: BTreeSet<_> = pinned.into_iter().cloned().collect();
-    if let Ok(index) = files.get(&RELEASE.index, true).and_then(Index::new) {
-        current.extend((0..).map_while(|part| Some(index.part(part)?.0)));
+    let mut current: BTreeSet<_> = RELEASE.files().into_iter().cloned().collect();
+    for index in [&RELEASE.index, &RELEASE.set] {
+        let Ok(bytes) = files.get(index, true) else {
+            continue;
+        };
+        if let Some(index) = Index::new(&bytes) {
+            let parts = (0..index.parts()).filter_map(|part| index.part(part));
+            current.extend(parts.map(|part| hex::encode(part.sha256)));
+        }
     }
     Ok(current)
 }

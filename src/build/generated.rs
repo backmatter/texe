@@ -363,10 +363,14 @@ fn is_replaceable(project: &Path, path: &Path) -> bool {
 /// Create and rename through held directory descriptors. A compiler-created
 /// ancestor link cannot redirect either staging or publication outside root.
 pub(crate) fn write(project: &Path, path: &Path, bytes: &[u8]) -> Result<(), TexeError> {
-    let lasts = !is_replaceable(project, path);
+    let mut lasts = !is_replaceable(project, path);
     // What is there already does not have to wait for the disk again.
-    if lasts && read(project, project, path, MAX_METADATA).is_ok_and(|same| same == bytes) {
-        return Ok(());
+    if lasts && let Ok(before) = read(project, project, path, MAX_METADATA) {
+        if before == bytes {
+            return Ok(());
+        }
+        let is_lock = path == project.join(crate::lockfile::LOCK_NAME);
+        lasts = !(is_lock && crate::lockfile::lock_the_same(&before, bytes));
     }
     replace(project, path, bytes, lasts)
 }

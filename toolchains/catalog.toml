@@ -1,4 +1,4 @@
 schema = "texe.toolchain-catalog/v1"
 
 [aliases]
-stable = "texlive-2026-07-26"
+stable = "texlive-2026-12-18"

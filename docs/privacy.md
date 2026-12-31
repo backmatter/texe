@@ -3,17 +3,19 @@
 texe has no telemetry or accounts. Paper sources, bibliography data, logs, and
 PDFs stay on your computer.
 
-Managed builds download tools and packages from `texlive.info`, the public
-archive of dated TeX Live snapshots, and verify their sizes and cryptographic
-digests. A paper is locked to one snapshot date so that it builds the same way
-later; CTAN mirrors carry only the current TeX Live, so they cannot serve a
-locked paper. Each request is an HTTPS download of the snapshot's package index
-or of a package archive; texe sends no project data with it.
-
 Shipout comes from `citet.eu`: the module once for each version, and after that
-the parts with the packages and fonts that a paper uses. Each of these files has
-its SHA-256 as its name, which texe checks. Shipout itself has no access to the
-network or to your files, except those that texe hands it for the paper.
+the parts with the packages and fonts that a paper uses. All packages of TeX Live
+are there, from one day. Each of these files has its SHA-256 as its name, which
+texe checks. Shipout itself has no access to the network or to your files, except
+those that texe hands it for the paper.
+
+With pdfLaTeX, XeLaTeX and LuaLaTeX, texe downloads tools and packages from
+`texlive.info`, the public archive of dated TeX Live snapshots, and verifies
+their sizes and cryptographic digests. A paper is locked to one snapshot date so
+that it builds the same way later; CTAN mirrors carry only the current TeX Live,
+so they cannot serve a locked paper. Each request is an HTTPS download of the
+snapshot's package index or of a package archive; texe sends no project data
+with it.
 
 When a paper loads a file that TeX Live does not have, texe downloads the small
 index of the [pqty registry](https://github.com/backmatter/pqty) from

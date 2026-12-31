@@ -163,20 +163,17 @@ fn embed_toolchain_recipes() {
         "toolchains/recipes must contain at least one TOML recipe"
     );
 
-    let mut generated = String::from("const RECIPE_DOCUMENTS: &[(&str, &str, &[u8])] = &[\n");
+    let mut generated = String::from("const RECIPE_DOCUMENTS: &[(&str, &str)] = &[\n");
     for path in recipes {
         println!("cargo:rerun-if-changed={}", path.display());
         let filename = path
             .file_name()
             .and_then(|name| name.to_str())
             .expect("toolchain recipe filename must be UTF-8");
-        let names = path.with_extension("names");
-        println!("cargo:rerun-if-changed={}", names.display());
-        let names = names.to_str().expect("toolchain recipe path must be UTF-8");
         let path = path.to_str().expect("toolchain recipe path must be UTF-8");
         writeln!(
             &mut generated,
-            "    ({filename:?}, include_str!({path:?}), include_bytes!({names:?})),"
+            "    ({filename:?}, include_str!({path:?})),"
         )
         .expect("writing to a String cannot fail");
     }
