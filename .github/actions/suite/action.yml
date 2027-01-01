@@ -33,7 +33,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: suite/pqty*
-        key: pqty-${{ steps.pqty.outputs.revision }}-${{ steps.pqty.outputs.image }}-${{ hashFiles('rust-toolchain.toml') }}
+        key: pqty-${{ steps.pqty.outputs.revision }}-${{ steps.pqty.outputs.image }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}
 
     - name: Check out pinned pqty
       if: steps.binaries.outputs.cache-hit != 'true'
@@ -79,3 +79,21 @@ runs:
         if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
         TEXE_ENGINE_CODE=target/engine cargo build --release --package texe --locked
         cp "target/release/texe$suffix" suite/
+
+    # The runners have Homebrew and the C runtime of Microsoft, so they would
+    # not notice.
+    - name: Require nothing that a new computer lacks
+      if: runner.os != 'Linux'
+      shell: bash
+      run: |
+        for program in suite/*; do
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            needs="$(otool -L "$program" | tail -n +2 | grep -vE '^\s+(/usr/lib|/System)/' || true)"
+          else
+            needs="$(grep -aoiE 'vcruntime[0-9_]+\.dll|msvcp[0-9_]+\.dll' "$program" || true)"
+          fi
+          if [[ -n "$needs" ]]; then
+            echo "::error::$program needs $needs"
+            exit 1
+          fi
+        done

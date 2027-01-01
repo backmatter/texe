@@ -17,7 +17,7 @@ Extract it, then run the matching script on its native platform, replacing
 `X.Y.Z` with the release version:
 
 ```sh
-# Apple Silicon Mac, Xcode command-line tools installed
+# Mac with Xcode command-line tools, for its own processor
 ./scripts/package-macos-app.sh /path/to/suite/bin dist/texe-aarch64-macos.dmg X.Y.Z
 ```
 
@@ -33,7 +33,9 @@ unsigned Windows installer.
 
 On macOS, provide `TEXE_MACOS_SIGN_IDENTITY` for an installed Developer ID
 Application identity. Provide `TEXE_MACOS_NOTARY_PROFILE` for credentials already
-stored with `xcrun notarytool store-credentials`. Packaging signs each executable
+stored with `xcrun notarytool store-credentials`, and
+`TEXE_MACOS_NOTARY_KEYCHAIN` if they are not in the login keychain. The release takes
+both from the environment `apple` of this repository. Packaging signs each executable
 and the bundle with the hardened runtime, notarizes and staples the app, then
 signs, notarizes and staples the disk image. See Apple's
 [notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).

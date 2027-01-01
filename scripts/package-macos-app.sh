@@ -1,11 +1,11 @@
 #!/bin/bash
-# Build on an Apple Silicon Mac with Xcode command-line tools.
+# Build for the processor of this Mac, with Xcode command-line tools.
 set -euo pipefail
 if [[ $# != 3 ]]; then
   echo "usage: $0 SUITE_BIN OUTPUT_DMG VERSION" >&2
   exit 2
 fi
-[[ "$(uname -s):$(uname -m)" == Darwin:arm64 ]]
+[[ "$(uname -s)" == Darwin ]]
 suite_bin="$(cd "$1" && pwd)"
 output="$2"
 version="$3"
@@ -21,7 +21,7 @@ for tool in texe pqty pqty-fls; do
   test -x "$suite_bin/$tool"
   cp "$suite_bin/$tool" "$app/Contents/MacOS/$tool"
 done
-xcrun swiftc -swift-version 5 -O -target arm64-apple-macos12.0 \
+xcrun swiftc -swift-version 5 -O -target "$(uname -m)-apple-macos12.0" \
   -framework AppKit "$repo/desktop/macos/main.swift" -o "$app/Contents/MacOS/texe-desktop"
 sed "s/@VERSION@/$version/g" "$repo/packaging/macos/Info.plist.in" > "$app/Contents/Info.plist"
 cp "$repo/desktop/brand/texe/"*.png "$app/Contents/Resources/"
@@ -40,16 +40,22 @@ cp "$repo/assets/pdfjs/LICENSE" "$app/Contents/Resources/PDFJS-LICENSE"
 identity="${TEXE_MACOS_SIGN_IDENTITY:--}"
 sign_options=(--force --options runtime --sign "$identity")
 if [[ "$identity" != - ]]; then sign_options+=(--timestamp); fi
-for tool in texe pqty pqty-fls texe-desktop; do
+for tool in pqty pqty-fls texe-desktop; do
   codesign "${sign_options[@]}" "$app/Contents/MacOS/$tool"
 done
+codesign "${sign_options[@]}" --entitlements "$repo/packaging/macos/entitlements.plist" \
+  "$app/Contents/MacOS/texe"
 codesign "${sign_options[@]}" "$app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/texe-desktop" --smoke-test
+notary=(--keychain-profile "${TEXE_MACOS_NOTARY_PROFILE:-}")
+if [[ -n "${TEXE_MACOS_NOTARY_KEYCHAIN:-}" ]]; then
+  notary+=(--keychain "$TEXE_MACOS_NOTARY_KEYCHAIN")
+fi
 if [[ -n "${TEXE_MACOS_NOTARY_PROFILE:-}" ]]; then
   [[ "$identity" != - ]]
   ditto -c -k --keepParent "$app" "$scratch/notarize.zip"
-  xcrun notarytool submit "$scratch/notarize.zip" --keychain-profile "$TEXE_MACOS_NOTARY_PROFILE" --wait
+  xcrun notarytool submit "$scratch/notarize.zip" "${notary[@]}" --wait
   xcrun stapler staple "$app"
   spctl --assess --type execute "$app"
 fi
@@ -59,7 +65,7 @@ if [[ "$identity" != - ]]; then
   codesign --sign "$identity" --timestamp "$output"
 fi
 if [[ -n "${TEXE_MACOS_NOTARY_PROFILE:-}" ]]; then
-  xcrun notarytool submit "$output" --keychain-profile "$TEXE_MACOS_NOTARY_PROFILE" --wait
+  xcrun notarytool submit "$output" "${notary[@]}" --wait
   xcrun stapler staple "$output"
 fi
 hdiutil verify "$output"

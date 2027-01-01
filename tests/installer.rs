@@ -17,6 +17,7 @@ fn bundle_name() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Some("texe-x86_64-linux"),
         ("macos", "aarch64") => Some("texe-aarch64-macos"),
+        ("macos", "x86_64") => Some("texe-x86_64-macos"),
         _ => None,
     }
 }

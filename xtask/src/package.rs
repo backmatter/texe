@@ -275,6 +275,7 @@ fn release_target() -> Result<(&'static str, ArchiveKind)> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Ok(("x86_64-linux", ArchiveKind::TarGz)),
         ("macos", "aarch64") => Ok(("aarch64-macos", ArchiveKind::TarGz)),
+        ("macos", "x86_64") => Ok(("x86_64-macos", ArchiveKind::TarGz)),
         ("windows", "x86_64") => Ok(("x86_64-windows", ArchiveKind::Zip)),
         (os, arch) => Err(message(format!("unsupported release host {os} {arch}"))),
     }

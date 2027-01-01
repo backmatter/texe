@@ -1,0 +1,79 @@
+# Installs a published release as docs/install.md says and builds papers with it.
+name: Check installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release to install
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TEXE_RELEASE_BASE_URL: https://github.com/backmatter/texe/releases/download/${{ inputs.tag }}
+    steps:
+      - name: Install in a Unix terminal
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -LsSf "$TEXE_RELEASE_BASE_URL/install.sh" | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Both the PowerShell of Windows and the newer one.
+      - name: Install in PowerShell
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          for shell in powershell pwsh; do
+            "$shell" -ExecutionPolicy ByPass -c "irm $TEXE_RELEASE_BASE_URL/install.ps1 | iex"
+          done
+          echo "$LOCALAPPDATA\\Programs\\texe\\bin" >> "$GITHUB_PATH"
+
+      - name: Build a paper with every engine
+        shell: bash
+        run: |
+          texe --version
+          for engine in shipout pdflatex lualatex; do
+            texe init "$RUNNER_TEMP/$engine" --yes --title Test --author Tester --engine "$engine"
+            (cd "$RUNNER_TEMP/$engine" && texe build)
+            test -n "$(find "$RUNNER_TEMP/$engine" -name '*.pdf' -size +1k)"
+          done
+
+      - name: Open the Mac app as a downloaded one and build a paper with it
+        if: runner.os == 'macOS'
+        run: |
+          image="texe-$([ "$(uname -m)" = arm64 ] && echo aarch64 || echo x86_64)-macos.dmg"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$TEXE_RELEASE_BASE_URL/$image"
+          xattr -w com.apple.quarantine "0081;00000000;Safari;" "$image"
+          xcrun stapler validate "$image"
+          spctl --assess --verbose --type open --context context:primary-signature "$image"
+          mkdir image
+          hdiutil attach "$image" -nobrowse -readonly -mountpoint image
+          ditto image/texe.app ~/Applications/texe.app
+          hdiutil detach image
+          spctl --assess --verbose --type execute ~/Applications/texe.app
+          ~/Applications/texe.app/Contents/MacOS/texe init app --yes --title Test --author Tester
+          cd app
+          ~/Applications/texe.app/Contents/MacOS/texe build
+
+      - name: Uninstall
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell -ExecutionPolicy ByPass -c "irm $TEXE_RELEASE_BASE_URL/uninstall-windows.ps1 | iex"
+          else
+            curl -LsSf "$TEXE_RELEASE_BASE_URL/uninstall-unix.sh" | bash
+          fi
+          ! command -v texe

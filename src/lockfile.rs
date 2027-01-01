@@ -41,8 +41,8 @@ fn target_key(target: &str) -> &str {
     match target {
         "x86_64-linux" => "linux-x64",
         "aarch64-linux" => "linux-arm64",
-        "universal-darwin" | "aarch64-macos" => "macos-arm64",
-        "x86_64-darwin" | "x86_64-macos" => "macos-x64",
+        "universal-darwin" if cfg!(target_arch = "x86_64") => "macos-x64",
+        "universal-darwin" => "macos-arm64",
         "windows" | "x86_64-windows" => "windows-x64",
         other => other,
     }

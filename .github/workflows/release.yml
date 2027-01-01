@@ -27,6 +27,8 @@ jobs:
   suite:
     name: Suite (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
+    # It holds what signs the Mac app, for tags only.
+    environment: ${{ matrix.macos && github.ref_type == 'tag' && 'apple' || '' }}
     timeout-minutes: 180
     permissions:
       attestations: write
@@ -45,6 +47,11 @@ jobs:
           - platform: aarch64-macos
             os: macos-15
             archive: texe-aarch64-macos.tar.gz
+            macos: true
+          - platform: x86_64-macos
+            os: macos-15-intel
+            archive: texe-x86_64-macos.tar.gz
+            macos: true
 
     steps:
       - name: Check out texe
@@ -116,7 +123,7 @@ jobs:
           done
 
       - name: Test downloaded installer
-        if: matrix.platform == 'aarch64-macos' || matrix.platform == 'x86_64-linux'
+        if: matrix.macos || matrix.platform == 'x86_64-linux'
         shell: bash
         run: |
           (cd dist && shasum -a 256 "${{ matrix.archive }}" > SHA256SUMS)
@@ -231,13 +238,59 @@ jobs:
             Remove-Item Env:TEXE_RELEASE_BASE_URL, Env:TEXE_INSTALL_TEST_ALLOW_HTTP -ErrorAction SilentlyContinue
           }
 
+      - name: Take the signature of the Mac app
+        if: matrix.macos && github.ref_type == 'tag'
+        shell: bash
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          KEY: ${{ secrets.APPLE_API_KEY }}
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 -d <<< "$CERTIFICATE" > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/notary.p8"
+          xcrun notarytool store-credentials texe --keychain "$keychain" \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$KEY_ID" --issuer "$ISSUER"
+          rm "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/notary.p8"
+          identity="$(security find-identity -v -p codesigning "$keychain" | grep -Eo '[0-9A-F]{40}' | head -1)"
+          {
+            echo "TEXE_MACOS_SIGN_IDENTITY=$identity"
+            echo "TEXE_MACOS_NOTARY_PROFILE=texe"
+            echo "TEXE_MACOS_NOTARY_KEYCHAIN=$keychain"
+          } >> "$GITHUB_ENV"
+
       - name: Build native macOS app and disk image
-        if: matrix.platform == 'aarch64-macos'
+        if: matrix.macos
         shell: bash
         run: |
           ./scripts/package-macos-app.sh \
-            "$RUNNER_TEMP/native-suite/texe-aarch64-macos/bin" \
-            dist/texe-aarch64-macos.dmg "${{ steps.version.outputs.version }}"
+            "$RUNNER_TEMP/native-suite/texe-${{ matrix.platform }}/bin" \
+            "dist/texe-${{ matrix.platform }}.dmg" "${{ steps.version.outputs.version }}"
+
+      # The hardened runtime of a signed app allows less.
+      - name: Build a paper with the macOS app
+        if: matrix.macos
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          hdiutil attach "dist/texe-${{ matrix.platform }}.dmg" -nobrowse -readonly \
+            -mountpoint "$RUNNER_TEMP/image"
+          texe="$RUNNER_TEMP/image/texe.app/Contents/MacOS/texe"
+          for engine in shipout pdflatex; do
+            "$texe" init "$RUNNER_TEMP/$engine" --yes --title Test --author Tester --engine "$engine"
+            (cd "$RUNNER_TEMP/$engine" && "$texe" build)
+          done
 
       - name: Build and test native Windows installer
         if: matrix.platform == 'x86_64-windows'
@@ -246,18 +299,6 @@ jobs:
           ./scripts/package-windows-app.ps1 `
             -SuiteBin "$env:RUNNER_TEMP/native-suite/texe-x86_64-windows/bin" `
             -OutputDir dist -Version "${{ steps.version.outputs.version }}" -TestInstall
-
-      - name: Render Homebrew formula
-        if: matrix.platform == 'aarch64-macos'
-        shell: bash
-        run: |
-          digest="$(shasum -a 256 "dist/${{ matrix.archive }}" | awk '{print $1}')"
-          cargo xtask render homebrew \
-            --version "${{ steps.version.outputs.version }}" \
-            --sha256 "$digest" \
-            --output dist/texe.rb
-          ruby -c dist/texe.rb
-          ! grep -q '@VERSION@\|@SHA256@' dist/texe.rb
 
       - name: Render WinGet submission
         if: matrix.platform == 'x86_64-windows'
