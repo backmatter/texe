@@ -40,7 +40,9 @@ cp "$repo/assets/pdfjs/LICENSE" "$app/Contents/Resources/PDFJS-LICENSE"
 identity="${TEXE_MACOS_SIGN_IDENTITY:--}"
 sign_options=(--force --options runtime --sign "$identity")
 if [[ "$identity" != - ]]; then sign_options+=(--timestamp); fi
-for tool in pqty pqty-fls texe-desktop; do
+# texe-desktop comes last, with the app: codesign refuses it while another program beside it has no
+# signature, and only a Mac with an Apple processor gives each program one when it compiles it.
+for tool in pqty pqty-fls; do
   codesign "${sign_options[@]}" "$app/Contents/MacOS/$tool"
 done
 codesign "${sign_options[@]}" --entitlements "$repo/packaging/macos/entitlements.plist" \
