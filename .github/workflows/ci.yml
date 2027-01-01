@@ -77,7 +77,7 @@ jobs:
           case "$RUNNER_OS" in
             Linux) [[ "$(uname -s):$(uname -m)" == "Linux:x86_64" ]] ;;
             Windows) [[ "$PROCESSOR_ARCHITECTURE" == "AMD64" ]] ;;
-            macOS) [[ "$(uname -s):$(uname -m)" == "Darwin:${{ matrix.machine }}" ]] ;;
+            macOS) [[ "$(uname -s):$(uname -m)" == "Darwin:${{ endsWith(matrix.os, '-intel') && 'x86_64' || 'arm64' }}" ]] ;;
           esac
 
       - name: Show pinned toolchain
@@ -190,14 +190,12 @@ jobs:
         include:
           - name: macOS Apple Silicon
             os: macos-26
-            machine: arm64
             suite: release
             rust: true
             journey: true
             vscode: true
           - name: macOS Intel
             os: macos-15-intel
-            machine: x86_64
             suite: release
             journey: true
     runs-on: ${{ matrix.os }}
