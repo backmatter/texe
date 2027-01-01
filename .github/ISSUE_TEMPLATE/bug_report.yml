@@ -25,7 +25,9 @@ body:
       options:
         - Linux x86-64
         - Windows x86-64
+        - Windows on ARM
         - macOS Apple Silicon
+        - macOS Intel
         - Other or unsupported
     validations:
       required: true

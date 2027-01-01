@@ -14,9 +14,10 @@ if ($Prefix -eq [System.IO.Path]::GetPathRoot($Prefix)) {
     throw "Refusing unsafe install prefix: $Prefix"
 }
 
+# Windows 11 runs programs for x86-64 on ARM too.
 $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-if ($architecture -ne [System.Runtime.InteropServices.Architecture]::X64) {
-    throw "texe supports Windows x86-64. This computer reports $architecture."
+if ("$architecture" -notin "X64", "Arm64") {
+    throw "texe supports 64-bit Windows. This computer reports $architecture."
 }
 
 $archiveName = "texe-x86_64-windows.zip"

@@ -160,8 +160,6 @@ enum PackageCommand {
 
 #[derive(Debug, Subcommand)]
 enum RenderCommand {
-    /// Render the Homebrew formula.
-    Homebrew(RenderArgs),
     /// Render the WinGet manifests.
     Winget(RenderArgs),
 }
@@ -226,9 +224,6 @@ fn run(cli: Cli) -> Result<()> {
             } => package::deb(&suite_bin, &output, &version),
         },
         XtaskCommand::Render { command } => match command {
-            RenderCommand::Homebrew(options) => {
-                render::homebrew(&options.version, &options.sha256, &options.output)
-            }
             RenderCommand::Winget(options) => {
                 render::winget(&options.version, &options.sha256, &options.output)
             }

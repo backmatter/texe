@@ -9,10 +9,10 @@ Python, or Node.js.
 | Computer | How to recognize it |
 | --- | --- |
 | Linux x86-64 | A 64-bit Intel or AMD computer with glibc 2.34 or newer. `uname -m` prints `x86_64`; `ldd --version` prints the glibc version. |
-| Windows x86-64 | Settings → System → About shows an x64-based processor, not ARM. |
-| macOS Apple Silicon | About This Mac shows an Apple chip such as M1, M2, M3, or M4, not Intel. |
+| Windows | Windows 10 or 11 with an Intel or AMD processor, or Windows 11 on ARM, which runs the same programs. |
+| macOS | A Mac with an Apple chip or an Intel processor. |
 
-Intel Macs, ARM Linux, and Windows on ARM are not supported. On Linux, glibc
+ARM Linux is not supported. On Linux, glibc
 2.34 means Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9 or newer; older
 distributions and musl-based ones such as Alpine cannot run the release
 binaries.
@@ -57,6 +57,12 @@ The installer is a plain script, so you can read it before running it:
 curl -LsSf https://github.com/backmatter/texe/releases/latest/download/install.sh | less
 ```
 
+With Homebrew on a Mac:
+
+```sh
+brew install backmatter/tap/texe
+```
+
 On Debian or Ubuntu, the `.deb` package installs the commands into `/usr/bin`
 instead:
 
@@ -93,7 +99,8 @@ instructions above as well if you want the terminal command.
 Releases that ship desktop installers list these assets:
 
 - Windows: `texe-x86_64-windows-setup.exe`. Run it, then open texe from Start.
-- macOS: `texe-aarch64-macos.dmg`. Open it and drag texe into Applications.
+- macOS: `texe-aarch64-macos.dmg` for an Apple chip, `texe-x86_64-macos.dmg` for
+  an Intel processor. Open it and drag texe into Applications.
 
 In the app, click **New paper**, enter the title and author, and confirm the
 editor, engine, and location. **Change…** picks the parent folder; texe creates
@@ -107,9 +114,8 @@ rebuilds it, and **Show files** opens its folder.
 ## Verify a release
 
 Every release includes `SHA256SUMS` and GitHub build provenance, which verify
-file integrity and build origin. They are not Apple or Windows code signatures:
-the Windows installer is unsigned, and the Mac app is ad-hoc signed but not
-notarized.
+file integrity and build origin. The Mac app is also signed and checked by Apple
+(notarized). The Windows installer is unsigned.
 
 ```sh
 gh attestation verify <archive> -R backmatter/texe   # check a downloaded archive
@@ -119,7 +125,7 @@ texe doctor --verify-toolchain                       # recheck an installation
 ## Upgrade and uninstall
 
 texe never updates itself. To upgrade, run the install command again; it
-replaces the commands in place. With the Debian package or a desktop app,
+replaces the commands in place. With Homebrew, the Debian package or a desktop app,
 upgrade the same way you installed it.
 
 A suite managed in Citet extension storage uses Citet's update check and
@@ -133,6 +139,7 @@ runtimes and caches, so a reinstall does not download them again. Run
 
 - Windows app: **Settings → Apps → Installed apps → texe → Uninstall**.
 - macOS app: quit texe and move **texe.app** to the Trash.
+- Homebrew: `brew uninstall texe`.
 - Debian or Ubuntu: `sudo apt remove texe`.
 
 If you used the install command, run the matching uninstall script. It removes

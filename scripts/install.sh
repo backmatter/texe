@@ -46,14 +46,16 @@ case "$system:$machine" in
     ;;
   Darwin:arm64|Darwin:x86_64)
     # A shell that Rosetta translates says x86_64 on an Apple Silicon Mac.
-    [[ "$machine" == "arm64" \
-        || "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" == "1" ]] \
-      || fail "texe supports Apple Silicon Macs, not Intel Macs" 2
-    bundle_name="texe-aarch64-macos"
+    if [[ "$machine" == "arm64" \
+        || "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" == "1" ]]; then
+      bundle_name="texe-aarch64-macos"
+    else
+      bundle_name="texe-x86_64-macos"
+    fi
     profile="${HOME:-}/.zprofile"
     ;;
   *)
-    fail "unsupported computer: $system $machine. texe supports Linux x86-64, Windows x86-64, and Apple Silicon macOS" 2
+    fail "unsupported computer: $system $machine. texe supports Linux x86-64, Windows and macOS" 2
     ;;
 esac
 archive_name="$bundle_name.tar.gz"

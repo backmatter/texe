@@ -6,6 +6,17 @@ entry is written from the Conventional Commit subjects when the release is cut.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.22](https://github.com/backmatter/texe/compare/v0.1.21...v0.1.22) - 2027-01-01
+
+### Added
+- Run on Macs with an Intel processor, and install on Windows 11 on ARM, which runs the programs for Intel and AMD
+- Sign the Mac app and have it checked by Apple, so macOS opens it without a warning
+
+### Fixed
+- Start on Macs without Homebrew. texe used its liblzma before
+- Start on new Windows computers, which do not have the C runtime of Microsoft
+- Let the Mac app run Shipout, which macOS refused to an app that is signed
+
 ## [0.1.21](https://github.com/backmatter/texe/compare/v0.1.20...v0.1.21) - 2026-12-31
 
 ### Changed
