@@ -223,8 +223,7 @@ impl PlainProgress {
         self.activity = None;
         self.stage
             .take()
-            .map(|stage| vec![stage.completed().to_string()])
-            .unwrap_or_default()
+            .map_or_default(|stage| vec![stage.completed().to_string()])
     }
 
     pub(super) fn fail(&mut self) -> Vec<String> {

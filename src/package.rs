@@ -870,13 +870,13 @@ fn locked_requirements(lock: &Path) -> LockedRequirements {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return LockedRequirements::default();
     };
-    let explicit = value
-        .get("consumer_requirements")
-        .map(|value| LockedConsumerRequirements {
-            providers: string_set(value, "providers"),
-            files: string_set(value, "files"),
-        })
-        .unwrap_or_default();
+    let explicit =
+        value
+            .get("consumer_requirements")
+            .map_or_default(|value| LockedConsumerRequirements {
+                providers: string_set(value, "providers"),
+                files: string_set(value, "files"),
+            });
     let mut runtime_files = BTreeSet::new();
     if let Some(closure) = value.get("closure").and_then(serde_json::Value::as_array) {
         for entry in closure {

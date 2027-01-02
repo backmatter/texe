@@ -380,8 +380,7 @@ impl Progress {
                 .expect("progress mutex")
                 .plain
                 .as_mut()
-                .map(|plain| plain.update(kind))
-                .unwrap_or_default();
+                .map_or_default(|plain| plain.update(kind));
             emit_plain(messages);
         }
 
