@@ -101,8 +101,7 @@ impl BuildContext<'_> {
                 &environment,
                 std::slice::from_ref(&self.build_root),
                 &managed_format
-                    .map(|format| vec![format.root.clone()])
-                    .unwrap_or_default()
+                    .map_or_default(|format| vec![format.root.clone()])
                     .into_iter()
                     .chain(super::process::source_read_roots(
                         self.project_root,

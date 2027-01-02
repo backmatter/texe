@@ -108,11 +108,7 @@ impl Waiting {
 
     fn total(waiting: &Mutex<Self>) -> Duration {
         let waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        waiting.before
-            + waiting
-                .since
-                .map(|since| since.elapsed())
-                .unwrap_or_default()
+        waiting.before + waiting.since.map_or_default(|since| since.elapsed())
     }
 }
 

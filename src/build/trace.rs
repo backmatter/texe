@@ -135,8 +135,7 @@ pub(super) fn create(request: &TraceRequest<'_>) -> Result<Vec<Probe>, TexeError
         request.log_path,
         super::generated::MAX_METADATA,
     )?
-    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-    .unwrap_or_default();
+    .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let existing = trace
         .inputs
         .iter()
@@ -154,8 +153,7 @@ pub(super) fn create(request: &TraceRequest<'_>) -> Result<Vec<Probe>, TexeError
     }
     let probes = request
         .font_definition_probes
-        .map(|absent| add_font_definition_probes(&mut trace, &log, absent))
-        .unwrap_or_default();
+        .map_or_default(|absent| add_font_definition_probes(&mut trace, &log, absent));
     write_trace(request.project_root, request.trace_path, &mut trace)?;
     Ok(probes)
 }

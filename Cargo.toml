@@ -6,12 +6,11 @@ resolver = "3"
 name = "texe"
 version = "0.1.22"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.101"
 license = "MIT"
 description = "Create, build, and work on a LaTeX paper"
 readme = "README.md"
 documentation = "https://docs.rs/texe"
-homepage = "https://github.com/backmatter/texe"
 repository = "https://github.com/backmatter/texe"
 keywords = ["latex", "tex", "toolchain", "build", "developer-tools"]
 categories = ["command-line-utilities", "development-tools"]
@@ -36,32 +35,32 @@ include = [
 ]
 
 [dependencies]
-brotli-decompressor = "5.0.3"
+brotli-decompressor = "6.4.3"
 clap = { version = "4.6", features = ["derive"] }
-cliclack = "0.5.7"
+cliclack = "0.5.8"
 ctrlc = { version = "3.5", features = ["termination"] }
-flate2 = "1.1"
+flate2 = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
-notify = "8"
-pqty-set = "0.1.15"
+notify = "9"
+pqty-set = "0.1.16"
 sha2 = "0.11"
 hex = "0.4"
 tar = "0.4"
 thiserror = "2"
-toml = "1.1"
-ureq = { version = "3.5", features = ["brotli"] }
+toml = "1.2"
+ureq = { version = "3.6", features = ["brotli"] }
 wasmtime = { version = "52", default-features = false, features = ["cranelift", "parallel-compilation", "runtime", "std"] }
 # Static, so that texe starts on a Mac without the liblzma of Homebrew.
 xz2 = { version = "0.1", features = ["static"] }
-zip = { version = "9.3", default-features = false, features = ["deflate-flate2"] }
-jsonc-parser = { version = "0.34.0", features = ["cst", "serde", "serde_json"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+jsonc-parser = { version = "0.35.0", features = ["cst", "serde", "serde_json"] }
 unicode-normalization = "0.1"
-toml_edit = "0.25.17"
+toml_edit = "0.25.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4.7"
+landlock = "0.4.8"
 libc = "0.2"
 rustix = { version = "1.1", features = ["process", "event", "fs"] }
 seccompiler = "0.5"
@@ -70,7 +69,7 @@ seccompiler = "0.5"
 same-file = "1.0"
 
 [dev-dependencies]
-jsonschema = { version = "0.60", default-features = false }
+jsonschema = { version = "0.68", default-features = false }
 tempfile = "3"
 
 [lints.rust]
